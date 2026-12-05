@@ -70,6 +70,35 @@ func TestNormalizeAndBuildPullTargets(t *testing.T) {
 	if len(targets) != 2 {
 		t.Fatalf("both targets len = %d, want 2 (%+v)", len(targets), targets)
 	}
+
+	// Instagram bare profile expands into direct /posts/ and /reels/ targets.
+	igSrc := store.Source{
+		Platform:      store.PlatformInstagram,
+		InputURL:      "https://www.instagram.com/artist/",
+		IncludeVideos: true,
+		IncludeShorts: true,
+		IncludeImages: true,
+	}
+	igTargets := BuildPullTargets(igSrc)
+	if len(igTargets) != 2 || igTargets[0].URL != "https://www.instagram.com/artist/posts/" || igTargets[1].URL != "https://www.instagram.com/artist/reels/" || igTargets[1].MediaTypeHint != store.MediaShort {
+		t.Fatalf("instagram both targets = %+v", igTargets)
+	}
+
+	igSrc.IncludeShorts = false
+	igTargets = BuildPullTargets(igSrc)
+	if len(igTargets) != 1 || igTargets[0].URL != "https://www.instagram.com/artist/posts/" {
+		t.Fatalf("instagram posts-only targets = %+v", igTargets)
+	}
+
+	igSingle := store.Source{
+		Platform:      store.PlatformInstagram,
+		InputURL:      "https://www.instagram.com/reel/XYZ999/",
+		IncludeShorts: true,
+	}
+	igTargets = BuildPullTargets(igSingle)
+	if len(igTargets) != 1 || igTargets[0].URL != "https://www.instagram.com/reel/XYZ999/" || igTargets[0].MediaTypeHint != store.MediaShort {
+		t.Fatalf("instagram single reel targets = %+v", igTargets)
+	}
 }
 
 func makePNGBytes(t *testing.T, w, h int) []byte {
@@ -679,5 +708,242 @@ printf '[[3, "%s/exact.jpg", {"tweet_id": "9001", "num": 1, "extension": "jpg", 
 	}
 	if oldRejs[0].PHash != "" || oldRejs[0].ContentSHA256 != "" {
 		t.Errorf("replaced item tombstone must not store visual hashes: sha=%q phash=%q", oldRejs[0].ContentSHA256, oldRejs[0].PHash)
+	}
+}
+
+func TestGalleryDLStreamingFallbacksAndAudioFilter(t *testing.T) {
+	tmp := t.TempDir()
+
+	// 1) Silent output.jsonl=true AuthRequired -> fast --resolve-json --range 1 probe surfaces error.
+	silentAuthStub := filepath.Join(tmp, "gdl-silent-auth.sh")
+	silentScript := `#!/bin/sh
+set -eu
+for arg in "$@"; do
+  if [ "$arg" = "--resolve-json" ]; then
+    printf '[[-1, {"error": "AuthRequired", "message": "login needed"}]]\n'
+    exit 0
+  fi
+done
+# output.jsonl=true swallows exception and exits 0 with empty stdout
+exit 0
+`
+	if err := os.WriteFile(silentAuthStub, []byte(silentScript), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.Config{GalleryDLBin: silentAuthStub, CookiesFromBrowser: "none"}
+	src := store.Source{Platform: store.PlatformInstagram, InputURL: "https://www.instagram.com/demo/"}
+	_, err := DiscoverGalleryDL(t.Context(), cfg, src, PullTarget{URL: "https://www.instagram.com/demo/posts/"})
+	if err == nil || !strings.Contains(err.Error(), "AuthRequired") {
+		t.Fatalf("expected AuthRequired from probe fallback, got err=%v", err)
+	}
+
+	// 2) Message.Queue [6, ...] triggers --resolve-json fallback, and audio-only .m4a stickers are skipped.
+	queueStub := filepath.Join(tmp, "gdl-queue-fallback.sh")
+	queueScript := `#!/bin/sh
+set -eu
+for arg in "$@"; do
+  if [ "$arg" = "--resolve-json" ]; then
+    printf '[[3, "https://cdn.example.com/audio.m4a", {"post_shortcode": "AUD1", "num": 1, "extension": "m4a"}], [3, "https://cdn.example.com/photo.jpg", {"post_shortcode": "PIC1", "num": 1, "extension": "jpg", "pinned": true}]]\n'
+    exit 0
+  fi
+done
+printf '[6, "https://www.instagram.com/demo/posts/", {}]\n'
+`
+	if err := os.WriteFile(queueStub, []byte(queueScript), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfg.GalleryDLBin = queueStub
+	entries, err := DiscoverGalleryDL(t.Context(), cfg, src, PullTarget{URL: "https://www.instagram.com/demo/"})
+	if err != nil {
+		t.Fatalf("queue fallback failed: %v", err)
+	}
+	if len(entries) != 1 || entries[0].SourceItemID != "PIC1_1" || entries[0].PostKey != "PIC1" || !entries[0].Pinned {
+		t.Fatalf("unexpected entries from queue fallback: %+v", entries)
+	}
+}
+
+func TestStreamingIncrementalEarlyStopAndFullRescan(t *testing.T) {
+	ctx := t.Context()
+	tmp := t.TempDir()
+	mediaDir := filepath.Join(tmp, "media")
+	if err := media.EnsureLayout(mediaDir); err != nil {
+		t.Fatal(err)
+	}
+	st, err := store.Open(ctx, filepath.Join(tmp, "sift.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = st.Close() }()
+
+	// Serve distinct patterned images per path so deduplication does not collapse distinct posts.
+	assetSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var seed byte
+		for i := range len(r.URL.Path) {
+			seed += r.URL.Path[i]
+		}
+		img := image.NewRGBA(image.Rect(0, 0, 32, 32))
+		for y := range 32 {
+			for x := range 32 {
+				v := byte((int(seed)*37 + x*7 + y*13) % 256)
+				img.SetRGBA(x, y, color.RGBA{R: v, G: byte(255 - v), B: seed, A: 255})
+			}
+		}
+		w.Header().Set("Content-Type", "image/png")
+		_, _ = w.Write(encodePNG(t, img))
+	}))
+	defer assetSrv.Close()
+
+	modeFile := filepath.Join(tmp, "mode.txt")
+	if err := os.WriteFile(modeFile, []byte("initial"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Streaming JSONL gallery-dl stub.
+	gdlStub := filepath.Join(tmp, "fake-gdl-stream.sh")
+	gdlScript := fmt.Sprintf(`#!/bin/sh
+set -eu
+mode=$(cat %q)
+emit() {
+  printf '[3, "%s/%s.png", {"post_shortcode": "%s", "num": %s, "extension": "png", "description": "%s", "pinned": %s}]\n' "$1" "$2" "$3" "$4" "$5"
+}
+if [ "$mode" = "initial" ]; then
+  emit pin1 PIN1 1 "Pinned old post" true
+  emit car1_1 CAR1 1 "Carousel slide 1" false
+  emit car1_2 CAR1 2 "Carousel slide 2" false
+  emit car1_3 CAR1 3 "Carousel slide 3" false
+  emit p1 P1 1 "Post one" false
+  emit p2 P2 1 "Post two" false
+  exit 0
+fi
+if [ "$mode" = "incremental" ]; then
+  emit pin1 PIN1 1 "Pinned old post" true
+  emit new1 NEW1 1 "Brand new post" false
+  emit car1_1 CAR1 1 "Carousel slide 1" false
+  emit car1_2 CAR1 2 "Carousel slide 2" false
+  emit car1_3 CAR1 3 "Carousel slide 3" false
+  emit p1 P1 1 "Post one" false
+  emit p2 P2 1 "Post two" false
+  exec sleep 20
+fi
+# full rescan mode (no sleep, reaches DEEP1)
+emit pin1 PIN1 1 "Pinned old post" true
+emit new1 NEW1 1 "Brand new post" false
+emit car1_1 CAR1 1 "Carousel slide 1" false
+emit car1_2 CAR1 2 "Carousel slide 2" false
+emit car1_3 CAR1 3 "Carousel slide 3" false
+emit p1 P1 1 "Post one" false
+emit p2 P2 1 "Post two" false
+emit old_deep DEEP1 1 "Deep historical post" false
+`, modeFile, assetSrv.URL, "%s", "%s", "%s", "%s", "%s")
+	if err := os.WriteFile(gdlStub, []byte(gdlScript), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := config.Config{
+		MediaDir:           mediaDir,
+		Workers:            2,
+		GalleryDLBin:       gdlStub,
+		CookiesFromBrowser: "none",
+	}
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	mgr := NewManager(st, cfg, logger, nil)
+	mgr.incrementalStopPosts = 3 // CAR1 (1 post across 3 slides) + P1 (2) + P2 (3) -> stop!
+	mgr.Start(ctx)
+	defer mgr.Stop()
+
+	creator, err := st.CreateCreator(ctx, "IGCreator", "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	igSrc, err := st.CreateSource(ctx, store.Source{
+		CreatorID:     creator.ID,
+		Platform:      store.PlatformInstagram,
+		Label:         "@igcreator",
+		InputURL:      "https://www.instagram.com/igcreator/",
+		IncludeImages: true,
+		IncludeVideos: false,
+		IncludeShorts: false,
+		Enabled:       true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1) Initial pull (full, never pulled before).
+	j1, err := mgr.EnqueuePullSource(ctx, igSrc.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, 5*time.Second, func() bool {
+		jobs, _ := st.ListJobs(ctx, 10)
+		for _, j := range jobs {
+			if j.ID == j1 && j.Status == store.JobCompleted {
+				return true
+			}
+		}
+		return false
+	})
+	_, total, err := st.ListItems(ctx, store.ItemFilter{Statuses: []string{store.StatusPending}})
+	if err != nil || total != 6 {
+		t.Fatalf("after initial pull: pending = %d (err=%v), want 6", total, err)
+	}
+
+	// 2) Incremental repeat pull: must ingest NEW1, ignore pinned PIN1, count CAR1's 3 slides as 1 post,
+	// and stop cleanly at P2 BEFORE the 20s sleep / DEEP1.
+	if err := os.WriteFile(modeFile, []byte("incremental"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	j2, err := mgr.EnqueuePullSource(ctx, igSrc.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var incJob store.Job
+	waitUntil(t, 5*time.Second, func() bool {
+		jobs, _ := st.ListJobs(ctx, 10)
+		for _, j := range jobs {
+			if j.ID == j2 && j.Status == store.JobCompleted {
+				incJob = j
+				return true
+			}
+		}
+		return false
+	})
+	if time.Since(start) >= 5*time.Second {
+		t.Fatalf("incremental pull did not stop early (took %s)", time.Since(start))
+	}
+	if !strings.Contains(incJob.Message, "caught up") {
+		t.Errorf("expected '(caught up)' in incremental job message, got %q", incJob.Message)
+	}
+	items, total, err := st.ListItems(ctx, store.ItemFilter{Statuses: []string{store.StatusPending}})
+	if err != nil || total != 7 {
+		t.Fatalf("after incremental pull: pending = %d (err=%v), want 7", total, err)
+	}
+	for _, it := range items {
+		if it.SourceItemID == "DEEP1_1" {
+			t.Fatalf("DEEP1_1 should not have been reached during incremental pull")
+		}
+	}
+
+	// 3) Explicit Full Rescan must bypass early-stop and pick up DEEP1.
+	if err := os.WriteFile(modeFile, []byte("full"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	j3, err := mgr.EnqueuePullSourceFull(ctx, igSrc.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, 5*time.Second, func() bool {
+		jobs, _ := st.ListJobs(ctx, 10)
+		for _, j := range jobs {
+			if j.ID == j3 && j.Status == store.JobCompleted {
+				return true
+			}
+		}
+		return false
+	})
+	_, total, err = st.ListItems(ctx, store.ItemFilter{Statuses: []string{store.StatusPending}})
+	if err != nil || total != 8 {
+		t.Fatalf("after full rescan: pending = %d (err=%v), want 8 (including DEEP1_1)", total, err)
 	}
 }

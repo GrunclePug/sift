@@ -167,8 +167,18 @@ templ CreatorsPage(d CreatorsPageData) {
 												</div>
 												<div class="flex items-center gap-2 shrink-0">
 													<form method="post" action={ templ.SafeURL(fmt.Sprintf("/sources/%d/pull", src.ID)) }>
-														<button type="submit" class="btn">Pull Now</button>
+														if src.LastPulledAt != "" && src.LastError == "" {
+															<button type="submit" class="btn" title="Fast incremental pull (stops once caught up with already-seen posts)">Pull Now</button>
+														} else {
+															<button type="submit" class="btn">Pull Now</button>
+														}
 													</form>
+													if src.LastPulledAt != "" {
+														<form method="post" action={ templ.SafeURL(fmt.Sprintf("/sources/%d/pull", src.ID)) }>
+															<input type="hidden" name="full" value="1"/>
+															<button type="submit" class="btn text-xs" title="Walk the entire source history without stopping early">Full Rescan</button>
+														</form>
+													}
 													<form method="post" action={ templ.SafeURL(fmt.Sprintf("/sources/%d/delete", src.ID)) } onsubmit="return confirm('Remove this source? Existing approved items stay.');">
 														<button type="submit" class="btn btn-bad">Remove</button>
 													</form>
@@ -199,7 +209,7 @@ templ CreatorsPage(d CreatorsPageData) {
 														</label>
 														<label class="inline-flex items-center gap-1.5 cursor-pointer">
 															<input type="checkbox" name="include_shorts" value="1" checked?={ src.IncludeShorts }/>
-															<span>Shorts</span>
+															<span>Shorts / Reels</span>
 														</label>
 														<label class="inline-flex items-center gap-1.5 cursor-pointer">
 															<input type="checkbox" name="include_images" value="1" checked?={ src.IncludeImages }/>
@@ -277,7 +287,7 @@ templ CreatorsPage(d CreatorsPageData) {
 										</label>
 										<label class="inline-flex items-center gap-1.5 cursor-pointer">
 											<input type="checkbox" name="include_shorts" value="1" checked/>
-											<span>Shorts (YouTube)</span>
+											<span>Shorts / Reels</span>
 										</label>
 										<label class="inline-flex items-center gap-1.5 cursor-pointer">
 											<input type="checkbox" name="include_images" value="1"/>

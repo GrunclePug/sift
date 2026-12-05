@@ -20,9 +20,10 @@ import (
 )
 
 const (
-	maxThumbBytes = 8 * 1024 * 1024
-	maxImageBytes = 64 * 1024 * 1024
-	maxVideoBytes = 4 * 1024 * 1024 * 1024
+	maxThumbBytes               = 8 * 1024 * 1024
+	maxImageBytes               = 64 * 1024 * 1024
+	maxVideoBytes               = 4 * 1024 * 1024 * 1024
+	defaultIncrementalStopPosts = 15
 )
 
 type taskKind int
@@ -43,16 +44,25 @@ type workerTask struct {
 	replaceItemID int64
 	rawURL        string
 	stageVideo    bool
+	fullRescan    bool
+}
+
+type ingestResult struct {
+	added          bool
+	skipped        bool
+	downloaded     bool
+	alreadyTracked bool
 }
 
 // Manager runs bounded background pull and download workers and coordinates
 // hybrid approval / rejection transitions.
 type Manager struct {
-	store           *store.Store
-	cfg             config.Config
-	logger          *slog.Logger
-	httpClient      *http.Client
-	onCatalogChange func()
+	store                *store.Store
+	cfg                  config.Config
+	logger               *slog.Logger
+	httpClient           *http.Client
+	onCatalogChange      func()
+	incrementalStopPosts int
 
 	tasks chan workerTask
 	wg    sync.WaitGroup
@@ -110,7 +120,19 @@ func (m *Manager) Stop() {
 }
 
 // EnqueuePullSource queues a background pull for one creator source.
+// When the source has already been pulled cleanly before, it runs incrementally
+// and stops once it reaches already-known posts.
 func (m *Manager) EnqueuePullSource(ctx context.Context, sourceID int64) (int64, error) {
+	return m.enqueuePullSource(ctx, sourceID, false)
+}
+
+// EnqueuePullSourceFull queues a full historical rescan for one creator source,
+// bypassing incremental early-stop.
+func (m *Manager) EnqueuePullSourceFull(ctx context.Context, sourceID int64) (int64, error) {
+	return m.enqueuePullSource(ctx, sourceID, true)
+}
+
+func (m *Manager) enqueuePullSource(ctx context.Context, sourceID int64, fullRescan bool) (int64, error) {
 	src, err := m.store.GetSource(ctx, sourceID)
 	if err != nil {
 		return 0, err
@@ -127,12 +149,16 @@ func (m *Manager) EnqueuePullSource(ctx context.Context, sourceID int64) (int64,
 	m.activeSources[sourceID] = true
 	m.mu.Unlock()
 
-	jobID, err := m.store.CreateJob(ctx, store.JobKindPull, src.CreatorID, src.ID, 0, fmt.Sprintf("Queued pull for %s (%s)", src.CreatorName, src.Platform))
+	label := "Queued pull"
+	if fullRescan {
+		label = "Queued full rescan"
+	}
+	jobID, err := m.store.CreateJob(ctx, store.JobKindPull, src.CreatorID, src.ID, 0, fmt.Sprintf("%s for %s (%s)", label, src.CreatorName, src.Platform))
 	if err != nil {
 		m.clearActiveSource(sourceID)
 		return 0, err
 	}
-	if err := m.enqueue(workerTask{kind: taskPullSource, jobID: jobID, sourceID: sourceID}); err != nil {
+	if err := m.enqueue(workerTask{kind: taskPullSource, jobID: jobID, sourceID: sourceID, fullRescan: fullRescan}); err != nil {
 		m.clearActiveSource(sourceID)
 		_ = m.store.FinishJob(ctx, jobID, store.JobFailed, 0, 0, 0, "Failed to enqueue pull", err.Error())
 		return 0, err
@@ -445,7 +471,7 @@ func (m *Manager) handleTask(ctx context.Context, task workerTask) {
 	switch task.kind {
 	case taskPullSource:
 		defer m.clearActiveSource(task.sourceID)
-		m.runPullSource(ctx, task.jobID, task.sourceID)
+		m.runPullSource(ctx, task.jobID, task.sourceID, task.fullRescan)
 	case taskPullURL:
 		m.runPullSingleURL(ctx, task)
 	case taskDownloadItem:
@@ -456,7 +482,14 @@ func (m *Manager) handleTask(ctx context.Context, task workerTask) {
 	}
 }
 
-func (m *Manager) runPullSource(ctx context.Context, jobID, sourceID int64) {
+func (m *Manager) incrementalStopLimit() int {
+	if m.incrementalStopPosts > 0 {
+		return m.incrementalStopPosts
+	}
+	return defaultIncrementalStopPosts
+}
+
+func (m *Manager) runPullSource(ctx context.Context, jobID, sourceID int64, fullRescan bool) {
 	src, err := m.store.GetSource(ctx, sourceID)
 	if err != nil {
 		_ = m.store.FinishJob(ctx, jobID, store.JobFailed, 0, 0, 0, "Source lookup failed", err.Error())
@@ -470,61 +503,107 @@ func (m *Manager) runPullSource(ctx context.Context, jobID, sourceID int64) {
 		return
 	}
 
-	_ = m.store.StartJob(ctx, jobID, fmt.Sprintf("Discovering %s (%s)", src.CreatorName, src.Label))
+	incremental := !fullRescan && src.LastPulledAt != "" && src.LastError == ""
+	modeLabel := "full"
+	if incremental {
+		modeLabel = "incremental"
+	}
+	_ = m.store.StartJob(ctx, jobID, fmt.Sprintf("Pulling %s (%s, %s)", src.CreatorName, src.Label, modeLabel))
 	extractor := ResolveExtractor(src)
 
 	var (
-		discovered int
-		skipped    int
-		downloaded int
-		errs       []string
+		discovered          int
+		skipped             int
+		downloaded          int
+		stoppedEarlyTargets int
+		errs                []string
+		addedThisJob        = make(map[string]bool)
+		lastProgress        = time.Now()
 	)
 
-	for _, target := range targets {
+	for idx, target := range targets {
 		if ctx.Err() != nil {
 			_ = m.store.FinishJob(ctx, jobID, store.JobCancelled, discovered, skipped, downloaded, "Cancelled", ctx.Err().Error())
 			return
 		}
-		var (
-			entries []DiscoveredEntry
-			dErr    error
-		)
+		targetTag := shortTargetLabel(target.URL)
+		if len(targets) > 1 {
+			_ = m.store.UpdateJobProgress(ctx, jobID, discovered, skipped, downloaded,
+				fmt.Sprintf("Scanning %d/%d (%s) — %d queued, %d skipped", idx+1, len(targets), targetTag, discovered, skipped))
+		}
+
+		seenPostKeys := make(map[string]bool)
+		knownPostStreak := 0
+		stopLimit := m.incrementalStopLimit()
+
+		onEntry := func(entry DiscoveredEntry) error {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			if !sourceAllowsMediaType(src, entry.MediaType) {
+				return nil
+			}
+			res, inErr := m.ingestDiscovered(ctx, src, entry)
+			if inErr != nil {
+				m.logger.Warn("ingest entry failed", "source_id", sourceID, "item", entry.SourceItemID, "err", inErr)
+				return nil
+			}
+			if res.skipped {
+				skipped++
+			}
+			if res.added {
+				discovered++
+				addedThisJob[entry.SourceItemID] = true
+				if entry.PostKey != "" {
+					addedThisJob[entry.PostKey] = true
+				}
+			}
+			if res.downloaded {
+				downloaded++
+			}
+
+			totalSeen := discovered + skipped
+			if totalSeen == 1 || totalSeen%5 == 0 || time.Since(lastProgress) >= 2*time.Second {
+				lastProgress = time.Now()
+				_ = m.store.UpdateJobProgress(ctx, jobID, discovered, skipped, downloaded,
+					fmt.Sprintf("Pulling %s — %d queued, %d skipped, %d staged", targetTag, discovered, skipped, downloaded))
+			}
+
+			if incremental && !entry.Pinned {
+				postKey := entry.PostKey
+				if postKey == "" {
+					postKey = entry.SourceItemID
+				}
+				if res.added {
+					knownPostStreak = 0
+					seenPostKeys[postKey] = true
+				} else if res.alreadyTracked && !addedThisJob[entry.SourceItemID] && !addedThisJob[postKey] {
+					if !seenPostKeys[postKey] {
+						seenPostKeys[postKey] = true
+						knownPostStreak++
+						if knownPostStreak >= stopLimit {
+							stoppedEarlyTargets++
+							return ErrStopDiscovery
+						}
+					}
+				}
+			}
+			return nil
+		}
+
+		var dErr error
 		if extractor == store.ExtractorGalleryDL {
-			entries, dErr = DiscoverGalleryDL(ctx, m.cfg, src, target)
+			dErr = StreamGalleryDL(ctx, m.cfg, src, target, onEntry)
 		} else {
-			entries, dErr = DiscoverYTDLP(ctx, m.cfg, src, target)
+			dErr = StreamYTDLP(ctx, m.cfg, src, target, onEntry)
+		}
+		if ctx.Err() != nil {
+			_ = m.store.FinishJob(ctx, jobID, store.JobCancelled, discovered, skipped, downloaded, "Cancelled", ctx.Err().Error())
+			return
 		}
 		if dErr != nil {
 			errs = append(errs, dErr.Error())
 			m.logger.Warn("discover failed", "source_id", sourceID, "url", target.URL, "err", dErr)
-			continue
-		}
-
-		for _, entry := range entries {
-			if ctx.Err() != nil {
-				_ = m.store.FinishJob(ctx, jobID, store.JobCancelled, discovered, skipped, downloaded, "Cancelled", ctx.Err().Error())
-				return
-			}
-			if !sourceAllowsMediaType(src, entry.MediaType) {
-				continue
-			}
-			added, wasSkipped, wasDownloaded, err := m.ingestDiscovered(ctx, src, entry)
-			if err != nil {
-				m.logger.Warn("ingest entry failed", "source_id", sourceID, "item", entry.SourceItemID, "err", err)
-				continue
-			}
-			if wasSkipped {
-				skipped++
-			}
-			if added {
-				discovered++
-			}
-			if wasDownloaded {
-				downloaded++
-			}
-			if (discovered+skipped)%10 == 0 {
-				_ = m.store.UpdateJobProgress(ctx, jobID, discovered, skipped, downloaded, fmt.Sprintf("Discovered %d new, %d skipped", discovered, skipped))
-			}
 		}
 	}
 
@@ -535,6 +614,9 @@ func (m *Manager) runPullSource(ctx context.Context, jobID, sourceID int64) {
 		return
 	}
 	msg := fmt.Sprintf("Pull finished: %d queued, %d skipped, %d staged", discovered, skipped, downloaded)
+	if stoppedEarlyTargets > 0 {
+		msg += " (caught up)"
+	}
 	if errSummary != "" {
 		msg += " (partial errors)"
 	}
@@ -566,51 +648,80 @@ func (m *Manager) runPullSingleURL(ctx context.Context, task workerTask) {
 
 	_ = m.store.StartJob(ctx, task.jobID, fmt.Sprintf("Pulling %s", norm))
 	extractor := ResolveExtractor(syntheticSrc)
-	target := PullTarget{URL: norm}
-
-	var entries []DiscoveredEntry
-	if extractor == store.ExtractorGalleryDL {
-		entries, err = DiscoverGalleryDL(ctx, m.cfg, syntheticSrc, target)
-	} else {
-		entries, err = DiscoverYTDLP(ctx, m.cfg, syntheticSrc, target)
-	}
-	if err != nil {
-		_ = m.store.FinishJob(ctx, task.jobID, store.JobFailed, 0, 0, 0, "URL pull failed", err.Error())
-		return
+	targets := BuildPullTargets(syntheticSrc)
+	if len(targets) == 0 {
+		targets = []PullTarget{{URL: norm}}
 	}
 
 	discovered, skipped, downloaded := 0, 0, 0
-	for _, entry := range entries {
-		added, wasSkipped, wasDownloaded, inErr := m.ingestDiscovered(ctx, syntheticSrc, entry)
+	var errs []string
+	lastProgress := time.Now()
+	onEntry := func(entry DiscoveredEntry) error {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		res, inErr := m.ingestDiscovered(ctx, syntheticSrc, entry)
 		if inErr != nil {
 			m.logger.Warn("ingest single url entry", "url", norm, "err", inErr)
-			continue
+			return nil
 		}
-		if wasSkipped {
+		if res.skipped {
 			skipped++
 		}
-		if added {
+		if res.added {
 			discovered++
 		}
-		if wasDownloaded {
+		if res.downloaded {
 			downloaded++
 		}
+		totalSeen := discovered + skipped
+		if totalSeen == 1 || totalSeen%5 == 0 || time.Since(lastProgress) >= 2*time.Second {
+			lastProgress = time.Now()
+			_ = m.store.UpdateJobProgress(ctx, task.jobID, discovered, skipped, downloaded,
+				fmt.Sprintf("Pulling %s — %d queued, %d skipped, %d staged", shortTargetLabel(norm), discovered, skipped, downloaded))
+		}
+		return nil
+	}
+
+	for _, target := range targets {
+		if ctx.Err() != nil {
+			_ = m.store.FinishJob(ctx, task.jobID, store.JobCancelled, discovered, skipped, downloaded, "Cancelled", ctx.Err().Error())
+			return
+		}
+		var tErr error
+		if extractor == store.ExtractorGalleryDL {
+			tErr = StreamGalleryDL(ctx, m.cfg, syntheticSrc, target, onEntry)
+		} else {
+			tErr = StreamYTDLP(ctx, m.cfg, syntheticSrc, target, onEntry)
+		}
+		if tErr != nil {
+			errs = append(errs, tErr.Error())
+		}
+	}
+	if ctx.Err() != nil {
+		_ = m.store.FinishJob(ctx, task.jobID, store.JobCancelled, discovered, skipped, downloaded, "Cancelled", ctx.Err().Error())
+		return
+	}
+	errSummary := strings.Join(errs, "; ")
+	if len(errs) > 0 && discovered == 0 && skipped == 0 {
+		_ = m.store.FinishJob(ctx, task.jobID, store.JobFailed, 0, 0, 0, "URL pull failed", errSummary)
+		return
 	}
 	_ = m.store.FinishJob(ctx, task.jobID, store.JobCompleted, discovered, skipped, downloaded,
-		fmt.Sprintf("URL pull finished: %d queued, %d skipped, %d staged", discovered, skipped, downloaded), "")
+		fmt.Sprintf("URL pull finished: %d queued, %d skipped, %d staged", discovered, skipped, downloaded), errSummary)
 }
 
 // ingestDiscovered applies rejection memory and the hybrid staging model:
 //   - Rejected or already tracked items are skipped before downloading anything.
 //   - Images are staged directly into MEDIA_DIR/staging/ on pull.
 //   - Videos/Shorts cache only a lightweight thumbnail unless src.StageVideos is true.
-func (m *Manager) ingestDiscovered(ctx context.Context, src store.Source, entry DiscoveredEntry) (added bool, skipped bool, downloaded bool, err error) {
+func (m *Manager) ingestDiscovered(ctx context.Context, src store.Source, entry DiscoveredEntry) (ingestResult, error) {
 	rejected, exists, err := m.store.IsRejectedOrTracked(ctx, entry.Platform, entry.SourceItemID, entry.SourceURL, entry.CanonicalURL)
 	if err != nil {
-		return false, false, false, err
+		return ingestResult{}, err
 	}
 	if rejected || exists {
-		return false, true, false, nil
+		return ingestResult{skipped: true, alreadyTracked: true}, nil
 	}
 
 	in := store.UpsertItemInput{
@@ -630,12 +741,13 @@ func (m *Manager) ingestDiscovered(ctx context.Context, src store.Source, entry 
 		DurationSeconds: entry.DurationSeconds,
 	}
 
+	downloaded := false
 	switch {
 	case entry.MediaType == store.MediaImage:
 		// Hybrid model: download images immediately into staging so social CDN links never expire before triage.
 		stagedRel, probeRes, dlErr := m.stageImage(ctx, src, entry)
 		if dlErr != nil {
-			return false, false, false, dlErr
+			return ingestResult{}, dlErr
 		}
 		in.StagedPath = stagedRel
 		in.ThumbPath = stagedRel
@@ -649,7 +761,7 @@ func (m *Manager) ingestDiscovered(ctx context.Context, src store.Source, entry 
 		// Per-source override: download full video upfront into staging.
 		stagedRel, thumbRel, probeRes, dlErr := m.stageVideo(ctx, src, entry)
 		if dlErr != nil {
-			return false, false, false, dlErr
+			return ingestResult{}, dlErr
 		}
 		in.StagedPath = stagedRel
 		in.ThumbPath = thumbRel
@@ -694,7 +806,7 @@ func (m *Manager) ingestDiscovered(ctx context.Context, src store.Source, entry 
 				MediaType:       entry.MediaType,
 				DurationSeconds: in.DurationSeconds,
 			})
-			return false, true, false, nil
+			return ingestResult{skipped: true}, nil
 		}
 		in.DupOfItemID = match.ItemID
 		in.DupOfRejectedID = match.RejectedID
@@ -710,15 +822,27 @@ func (m *Manager) ingestDiscovered(ctx context.Context, src store.Source, entry 
 		if in.ThumbPath != "" && in.ThumbPath != in.StagedPath {
 			_ = media.RemoveRel(m.cfg.MediaDir, in.ThumbPath)
 		}
-		return false, false, false, err
+		return ingestResult{}, err
 	}
 	if !created {
 		if in.StagedPath != "" {
 			_ = media.RemoveRel(m.cfg.MediaDir, in.StagedPath)
 		}
-		return false, true, false, nil
+		return ingestResult{skipped: true, alreadyTracked: true}, nil
 	}
-	return true, false, downloaded, nil
+	return ingestResult{added: true, downloaded: downloaded}, nil
+}
+
+func shortTargetLabel(rawURL string) string {
+	u, err := url.Parse(rawURL)
+	if err != nil || u.Host == "" {
+		return rawURL
+	}
+	p := strings.TrimRight(u.Path, "/")
+	if p == "" {
+		return u.Host
+	}
+	return u.Host + p
 }
 
 func (m *Manager) runDownloadItem(ctx context.Context, jobID, itemID, replaceItemID int64) {

@@ -8,7 +8,7 @@ sift pulls content across creator channels and social feeds (YouTube videos and 
 
 ## Features
 
-* **Multi-platform creator sources**: attach YouTube channels (with independent toggles for regular Videos and Shorts), Twitter/X handles, Instagram profiles, or generic URLs to each creator.
+* **Multi-platform creator sources**: attach YouTube channels (with independent toggles for regular Videos and Shorts), Twitter/X handles, Instagram profiles (streaming `/posts/` and `/reels/` live), or generic URLs to each creator. Repeat pulls run incrementally and stop early once caught up, with an explicit **Full Rescan** option when a full historical walk is needed.
 * **Hybrid approval queue**: videos enter the queue with metadata and cached thumbnails and download full media only when approved (with an optional per-source toggle to stage videos upfront), while images stage immediately so expiring social CDN links do not break offline review.
 * **Cross-platform deduplication**: computes SHA-256 and perceptual dHash fingerprints (64-bit image dHash and 4-frame video dHash via `ffmpeg`) across approved, queued, and rejected items; exact byte duplicates are auto-skipped, and perceptual cross-platform duplicates are flagged in the queue with side-by-side quality comparison, Replace Existing, and one-click bulk Reject All Flagged Duplicates.
 * **Persistent rejection memory**: rejecting an item deletes local files and records its canonical platform ID, normalized URL, and media fingerprint in SQLite so future pulls skip it before downloading or flag cross-posts, with a Rejected ledger to review or undo decisions.

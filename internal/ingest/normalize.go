@@ -140,7 +140,7 @@ func BuildPullTargets(src store.Source) []PullTarget {
 	case store.PlatformTwitter:
 		return []PullTarget{{URL: twitterTargetURL(norm)}}
 	case store.PlatformInstagram:
-		return []PullTarget{{URL: instagramTargetURL(norm)}}
+		return instagramTargets(norm, src.IncludeVideos, src.IncludeShorts, src.IncludeImages)
 	default:
 		return []PullTarget{{URL: norm}}
 	}
@@ -195,12 +195,55 @@ func twitterTargetURL(norm string) string {
 	return norm
 }
 
-func instagramTargetURL(norm string) string {
-	if !strings.HasSuffix(norm, "/") {
-		u, err := url.Parse(norm)
-		if err == nil && u.RawQuery == "" && u.Fragment == "" {
-			return norm + "/"
+func instagramTargets(norm string, includeVideos, includeShorts, includeImages bool) []PullTarget {
+	u, err := url.Parse(norm)
+	if err != nil {
+		return []PullTarget{{URL: ensureTrailingSlash(norm)}}
+	}
+	trimmed := strings.Trim(u.Path, "/")
+	if trimmed == "" || u.RawQuery != "" || u.Fragment != "" {
+		return []PullTarget{{URL: ensureTrailingSlash(norm)}}
+	}
+	segs := strings.Split(trimmed, "/")
+
+	// Bare Instagram profile (e.g. https://www.instagram.com/handle/):
+	// expand directly into /posts/ and /reels/ targets so gallery-dl streams
+	// each tab via direct extractors instead of buffering a nested Dispatch job.
+	if len(segs) == 1 && !isInstagramReservedSegment(segs[0]) {
+		base := u.Scheme + "://" + u.Host + "/" + segs[0]
+		var targets []PullTarget
+		if includeImages || includeVideos {
+			targets = append(targets, PullTarget{URL: base + "/posts/"})
 		}
+		if includeShorts {
+			targets = append(targets, PullTarget{URL: base + "/reels/", MediaTypeHint: store.MediaShort})
+		}
+		return targets
+	}
+
+	hint := ""
+	if (len(segs) >= 2 && strings.EqualFold(segs[1], "reels")) || strings.EqualFold(segs[0], "reel") || strings.EqualFold(segs[0], "reels") {
+		hint = store.MediaShort
+	}
+	return []PullTarget{{URL: ensureTrailingSlash(norm), MediaTypeHint: hint}}
+}
+
+func isInstagramReservedSegment(seg string) bool {
+	switch strings.ToLower(seg) {
+	case "p", "reel", "reels", "tv", "stories", "explore", "share", "accounts", "direct", "s":
+		return true
+	default:
+		return false
+	}
+}
+
+func ensureTrailingSlash(norm string) string {
+	if strings.HasSuffix(norm, "/") {
+		return norm
+	}
+	u, err := url.Parse(norm)
+	if err == nil && u.RawQuery == "" && u.Fragment == "" {
+		return norm + "/"
 	}
 	return norm
 }

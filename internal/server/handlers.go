@@ -498,13 +498,28 @@ func (s *Server) handleDeleteSource(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handlePullSource(w http.ResponseWriter, r *http.Request) {
 	id := parseInt64(r.PathValue("id"))
-	jobID, err := s.manager.EnqueuePullSource(r.Context(), id)
+	_ = r.ParseForm()
+	full := r.FormValue("full") == "1"
+
+	var (
+		jobID int64
+		err   error
+	)
+	if full {
+		jobID, err = s.manager.EnqueuePullSourceFull(r.Context(), id)
+	} else {
+		jobID, err = s.manager.EnqueuePullSource(r.Context(), id)
+	}
 	if err != nil {
 		redirectWith(w, r, "/creators", "", err.Error())
 		return
 	}
 	if jobID == 0 {
 		redirectWith(w, r, "/jobs", "Pull already running for this source", "")
+		return
+	}
+	if full {
+		redirectWith(w, r, "/jobs", fmt.Sprintf("Started full rescan job #%d", jobID), "")
 		return
 	}
 	redirectWith(w, r, "/jobs", fmt.Sprintf("Started pull job #%d", jobID), "")

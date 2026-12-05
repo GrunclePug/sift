@@ -385,4 +385,32 @@ func TestDuplicateQueueRoutes(t *testing.T) {
 	if rec.Code != http.StatusSeeOther {
 		t.Fatalf("POST /jobs/index = %d, want 303", rec.Code)
 	}
+
+	// Pulled source renders Full Rescan button on /creators and accepts full=1 POST.
+	src, err := st.CreateSource(ctx, store.Source{
+		CreatorID:     creator.ID,
+		Platform:      store.PlatformInstagram,
+		Label:         "@dupcreator",
+		InputURL:      "https://www.instagram.com/dupcreator/",
+		IncludeImages: true,
+		Enabled:       true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.MarkSourcePulled(ctx, src.ID, ""); err != nil {
+		t.Fatal(err)
+	}
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/creators", nil))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "Full Rescan") {
+		t.Fatalf("GET /creators missing Full Rescan button (code=%d)", rec.Code)
+	}
+	fullReq := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/sources/%d/pull", src.ID), strings.NewReader("full=1"))
+	fullReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, fullReq)
+	if rec.Code != http.StatusSeeOther || !strings.Contains(rec.Header().Get("Location"), "full+rescan") {
+		t.Fatalf("POST /sources/{id}/pull?full=1 = %d loc=%q", rec.Code, rec.Header().Get("Location"))
+	}
 }
