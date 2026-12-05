@@ -455,3 +455,99 @@ func TestDuplicatePairsQueueChunksAndKeptBothMemory(t *testing.T) {
 		t.Fatalf("ClearOpenSimilarPairs = %d, %v (want 1)", cleared, err)
 	}
 }
+
+func TestRejectedChunksAndFilteredListing(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+
+	creator, err := st.CreateCreator(ctx, "PhotoCreator", "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	igImg, _, err := st.InsertPendingItem(ctx, UpsertItemInput{
+		CreatorID:      creator.ID,
+		Platform:       PlatformInstagram,
+		SourceItemID:   "IG1_1",
+		SourceURL:      "https://www.instagram.com/p/IG1/",
+		CanonicalURL:   "https://www.instagram.com/p/IG1/",
+		Title:          "Manual IG photo",
+		MediaType:      MediaImage,
+		RemoteMediaURL: "https://cdn.example.com/ig1.jpg",
+		Width:          1080,
+		Height:         1350,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.RejectItem(ctx, igImg.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	ytShort, _, err := st.InsertPendingItem(ctx, UpsertItemInput{
+		CreatorID:    creator.ID,
+		Platform:     PlatformYouTube,
+		SourceItemID: "YT1",
+		SourceURL:    "https://www.youtube.com/shorts/YT1",
+		CanonicalURL: "https://www.youtube.com/shorts/YT1",
+		Title:        "Manual YT short",
+		MediaType:    MediaShort,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.RejectItem(ctx, ytShort.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	// Automatic duplicate tombstone.
+	if err := st.RecordRejectedSource(ctx, RejectedSource{
+		Platform:     PlatformInstagram,
+		SourceItemID: "IG_AUTO_1",
+		SourceURL:    "https://www.instagram.com/p/IG_AUTO/",
+		CanonicalURL: "https://www.instagram.com/p/IG_AUTO/",
+		Title:        "[Exact duplicate] Duplicate photo",
+		CreatorName:  creator.Name,
+		MediaType:    MediaImage,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	chunks, err := st.RejectedChunks(ctx, "", false)
+	if err != nil {
+		t.Fatalf("RejectedChunks: %v", err)
+	}
+	if len(chunks) != 2 {
+		t.Fatalf("expected 2 chunks (youtube/short, instagram/image), got %+v", chunks)
+	}
+	if chunks[0].Platform != PlatformYouTube || chunks[0].Count != 1 || chunks[1].Platform != PlatformInstagram || chunks[1].Count != 2 {
+		t.Fatalf("unexpected chunk counts: %+v", chunks)
+	}
+
+	// HideAutoDupes excludes the [Exact duplicate] tombstone.
+	manualItems, totalManual, err := st.ListRejectedFiltered(ctx, RejectedFilter{
+		Platform:      PlatformInstagram,
+		MediaType:     MediaImage,
+		HideAutoDupes: true,
+	})
+	if err != nil || totalManual != 1 || len(manualItems) != 1 {
+		t.Fatalf("ListRejectedFiltered(manual): total=%d len=%d err=%v", totalManual, len(manualItems), err)
+	}
+	if manualItems[0].RemoteMediaURL != "https://cdn.example.com/ig1.jpg" || manualItems[0].Width != 1080 || manualItems[0].ItemID != igImg.ID {
+		t.Errorf("joined item metadata missing on rejected source: %+v", manualItems[0])
+	}
+
+	loaded, err := st.GetRejectedSource(ctx, manualItems[0].ID)
+	if err != nil || loaded.CreatorID != creator.ID || loaded.RemoteMediaURL != "https://cdn.example.com/ig1.jpg" {
+		t.Fatalf("GetRejectedSource = %+v err=%v", loaded, err)
+	}
+
+	restoredID, err := st.PrepareRejectedForApproval(ctx, loaded, creator.ID, loaded.Title, "https://cdn.example.com/fresh.jpg")
+	if err != nil || restoredID != igImg.ID {
+		t.Fatalf("PrepareRejectedForApproval = %d, %v (want %d)", restoredID, err, igImg.ID)
+	}
+	restored, err := st.GetItem(ctx, igImg.ID)
+	if err != nil || restored.Status != StatusPending || restored.RemoteMediaURL != "https://cdn.example.com/fresh.jpg" {
+		t.Fatalf("restored item = %+v err=%v", restored, err)
+	}
+}

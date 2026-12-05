@@ -519,14 +519,14 @@ func (s *Store) ListCategories(ctx context.Context) ([]Category, error) {
 // --- Rejection memory & Items ---
 
 // IsRejectedOrTracked checks whether an item was previously rejected (by
-// platform+source_item_id, canonical URL, or source URL) or already exists in items.
+// platform+source_item_id or canonical URL) or already exists in items.
 func (s *Store) IsRejectedOrTracked(ctx context.Context, platform, sourceItemID, sourceURL, canonicalURL string) (rejected bool, exists bool, err error) {
 	var found int
 	err = s.db.QueryRowContext(ctx, `
 		SELECT 1 FROM rejected_sources
 		WHERE (platform = ? AND source_item_id = ?)
 		   OR (canonical_url <> '' AND canonical_url = ?)
-		   OR (source_url <> '' AND source_url = ?)
+		   OR (canonical_url = '' AND source_url <> '' AND source_url = ?)
 		LIMIT 1`, platform, sourceItemID, canonicalURL, sourceURL).Scan(&found)
 	if err == nil {
 		return true, false, nil

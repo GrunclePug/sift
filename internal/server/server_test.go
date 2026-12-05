@@ -461,3 +461,84 @@ func TestDuplicateQueueRoutes(t *testing.T) {
 		t.Fatalf("POST /sources/{id}/pull?full=1 = %d loc=%q", rec.Code, rec.Header().Get("Location"))
 	}
 }
+
+func TestRejectedReviewPreviewAndApproveRoutes(t *testing.T) {
+	srv, st, _ := setupTestServer(t, "", "")
+	ctx := context.Background()
+
+	// Minimal valid 1x1 PNG bytes served by a local test server.
+	png1x1 := []byte{
+		0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d,
+		0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+		0x08, 0x02, 0x00, 0x00, 0x00, 0x90, 0x77, 0x53, 0xde, 0x00, 0x00, 0x00,
+		0x0c, 0x49, 0x44, 0x41, 0x54, 0x08, 0xd7, 0x63, 0xf8, 0xcf, 0xc0, 0x00,
+		0x00, 0x03, 0x01, 0x01, 0x00, 0x18, 0xdd, 0x8d, 0xb0, 0x00, 0x00, 0x00,
+		0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+	}
+	cdn := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "image/png")
+		_, _ = w.Write(png1x1)
+	}))
+	defer cdn.Close()
+
+	creator, err := st.CreateCreator(ctx, "DeniedCreator", "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	it, _, err := st.InsertPendingItem(ctx, store.UpsertItemInput{
+		CreatorID:      creator.ID,
+		Platform:       store.PlatformInstagram,
+		SourceItemID:   "IGDENY_1",
+		SourceURL:      "https://www.instagram.com/p/IGDENY/",
+		CanonicalURL:   "https://www.instagram.com/p/IGDENY/",
+		Title:          "Denied IG Photo",
+		MediaType:      store.MediaImage,
+		RemoteMediaURL: cdn.URL + "/photo.png",
+		Width:          1080,
+		Height:         1350,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.RejectItem(ctx, it.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	rejs, _, err := st.ListRejectedFiltered(ctx, store.RejectedFilter{Platform: store.PlatformInstagram, MediaType: store.MediaImage})
+	if err != nil || len(rejs) != 1 {
+		t.Fatalf("ListRejectedFiltered = %d err=%v", len(rejs), err)
+	}
+	rejID := rejs[0].ID
+
+	// GET /rejected?platform=instagram&type=image renders the Review Deck with chunk pills.
+	rec := httptest.NewRecorder()
+	srv.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/rejected?platform=instagram&type=image", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /rejected = %d", rec.Code)
+	}
+	html := rec.Body.String()
+	for _, want := range []string{"Instagram Images", `data-deck="rejected"`, "Approve to Library (A)", fmt.Sprintf("/rejected/%d/preview", rejID)} {
+		if !strings.Contains(html, want) {
+			t.Errorf("GET /rejected missing %q", want)
+		}
+	}
+
+	// GET /rejected/{id}/preview streams PNG bytes on demand.
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, fmt.Sprintf("/rejected/%d/preview", rejID), nil))
+	if rec.Code != http.StatusOK || rec.Header().Get("Content-Type") != "image/png" || len(rec.Body.Bytes()) != len(png1x1) {
+		t.Fatalf("GET /rejected/{id}/preview = %d ct=%q len=%d", rec.Code, rec.Header().Get("Content-Type"), rec.Body.Len())
+	}
+
+	// POST /rejected/{id}/approve via HTMX restores item and returns empty 200 swap.
+	appReq := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/rejected/%d/approve", rejID), nil)
+	appReq.Header.Set("HX-Request", "true")
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, appReq)
+	if rec.Code != http.StatusOK || rec.Body.Len() != 0 {
+		t.Fatalf("POST /rejected/{id}/approve = %d body=%q", rec.Code, rec.Body.String())
+	}
+	if _, err := st.GetRejectedSource(ctx, rejID); err != store.ErrNotFound {
+		t.Errorf("rejected source should be removed after approve, err=%v", err)
+	}
+}

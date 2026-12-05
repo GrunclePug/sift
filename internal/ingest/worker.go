@@ -73,6 +73,10 @@ type Manager struct {
 	activeItems   map[int64]bool
 	activeIndex   bool
 	closed        bool
+
+	previewMu       sync.Mutex
+	previewCache    map[string]cachedPreview
+	previewInflight map[string]chan struct{}
 }
 
 // NewManager creates a Manager ready to be started with Start(ctx).
@@ -86,6 +90,8 @@ func NewManager(st *store.Store, cfg config.Config, logger *slog.Logger, onCatal
 		tasks:           make(chan workerTask, 256),
 		activeSources:   make(map[int64]bool),
 		activeItems:     make(map[int64]bool),
+		previewCache:    make(map[string]cachedPreview),
+		previewInflight: make(map[string]chan struct{}),
 	}
 }
 
@@ -901,6 +907,21 @@ func (m *Manager) downloadApprovedMedia(ctx context.Context, src store.Source, i
 			dst := filepath.Join(tmpDir, media.SafeFilename(item.SourceItemID)+"."+ext)
 			if _, err := DownloadDirect(ctx, m.httpClient, item.RemoteMediaURL, dst, item.SourceURL, maxImageBytes); err == nil {
 				return dst, "", nil
+			}
+		}
+		// Refresh single-post metadata to download the exact matching carousel slide if the CDN URL expired.
+		if ResolveExtractor(src) == store.ExtractorGalleryDL && item.SourceURL != "" {
+			if entries, err := DiscoverGalleryDL(ctx, m.cfg, src, PullTarget{URL: item.SourceURL}); err == nil {
+				for _, e := range entries {
+					if e.SourceItemID == item.SourceItemID && e.RemoteMediaURL != "" && !strings.HasPrefix(e.RemoteMediaURL, "ytdl:") {
+						ext := extFromURLOrDefault(e.RemoteMediaURL, "jpg")
+						dst := filepath.Join(tmpDir, media.SafeFilename(item.SourceItemID)+"."+ext)
+						if _, dErr := DownloadDirect(ctx, m.httpClient, e.RemoteMediaURL, dst, item.SourceURL, maxImageBytes); dErr == nil {
+							return dst, "", nil
+						}
+						break
+					}
+				}
 			}
 		}
 		return DownloadMediaGalleryDL(ctx, m.cfg, src, item.SourceURL, tmpDir)

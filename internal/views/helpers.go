@@ -113,9 +113,24 @@ type CategoriesPageData struct {
 
 // RejectedPageData backs /rejected.
 type RejectedPageData struct {
-	Layout LayoutData
-	Items  []store.RejectedSource
-	Query  string
+	Layout     LayoutData
+	Items      []store.RejectedSource
+	Total      int
+	HasMore    bool
+	Chunks     []store.QueueChunk
+	Creators   []store.Creator
+	Categories []store.Category
+	Filter     RejectedFilterState
+}
+
+// RejectedFilterState tracks active chunk, view mode, and filters on /rejected.
+type RejectedFilterState struct {
+	View          string // "review" (default) or "table"
+	Platform      string
+	MediaType     string
+	CreatorName   string
+	HideAutoDupes bool
+	Query         string
 }
 
 // JobsPageData backs /jobs.
@@ -453,4 +468,31 @@ func DupMatchBadge(kind string) string {
 	default:
 		return "Duplicate"
 	}
+}
+
+// RejectedURL builds a /rejected URL applying filter overrides.
+func RejectedURL(f RejectedFilterState, platform, mediaType, view string, hideAutoDupes bool) string {
+	q := url.Values{}
+	if view != "" && view != "review" {
+		q.Set("view", view)
+	}
+	if platform != "" {
+		q.Set("platform", platform)
+	}
+	if mediaType != "" {
+		q.Set("type", mediaType)
+	}
+	if f.CreatorName != "" {
+		q.Set("creator", f.CreatorName)
+	}
+	if hideAutoDupes {
+		q.Set("manual", "1")
+	}
+	if f.Query != "" {
+		q.Set("q", f.Query)
+	}
+	if enc := q.Encode(); enc != "" {
+		return "/rejected?" + enc
+	}
+	return "/rejected"
 }

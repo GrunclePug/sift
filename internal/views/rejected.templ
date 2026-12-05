@@ -1,0 +1,330 @@
+package views
+
+import (
+	"fmt"
+	"strconv"
+
+	"github.com/grunclepug/sift/internal/store"
+)
+
+templ RejectedPage(d RejectedPageData) {
+	@Layout(d.Layout) {
+		<div class="flex flex-wrap items-center justify-between gap-3 mb-3">
+			<div>
+				<h1 class="text-lg font-semibold">Rejected Sources</h1>
+				<p class="text-xs text-mute font-mono">
+					if d.Filter.View == "table" {
+						{ strconv.Itoa(d.Total) } denied item(s) · previews stream on demand in Review mode without saving files to disk
+					} else {
+						{ strconv.Itoa(d.Total) } denied item(s) · keys: j/k prev/next · a approve to library · remote previews only (no disk download unless approved)
+					}
+				</p>
+			</div>
+			<div class="flex flex-wrap items-center gap-2">
+				<a
+					href={ templ.SafeURL(RejectedURL(d.Filter, d.Filter.Platform, d.Filter.MediaType, d.Filter.View, !d.Filter.HideAutoDupes)) }
+					class={
+						"btn text-xs",
+						templ.KV("border-accent bg-accent/15 text-ink", d.Filter.HideAutoDupes),
+					}
+					title="Hide automatic [Exact duplicate] and [Replaced] tombstones"
+				>
+					if d.Filter.HideAutoDupes {
+						Showing: Manual Only
+					} else {
+						Hide Auto-Dupes
+					}
+				</a>
+				<div class="inline-flex border border-line-strong bg-well">
+					<a
+						href={ templ.SafeURL(RejectedURL(d.Filter, d.Filter.Platform, d.Filter.MediaType, "review", d.Filter.HideAutoDupes)) }
+						class={
+							"px-2.5 py-1 text-xs font-medium",
+							templ.KV("bg-accent text-white", d.Filter.View != "table"),
+							templ.KV("text-mute hover:text-ink", d.Filter.View == "table"),
+						}
+					>
+						Review
+					</a>
+					<a
+						href={ templ.SafeURL(RejectedURL(d.Filter, d.Filter.Platform, d.Filter.MediaType, "table", d.Filter.HideAutoDupes)) }
+						class={
+							"px-2.5 py-1 text-xs font-medium",
+							templ.KV("bg-accent text-white", d.Filter.View == "table"),
+							templ.KV("text-mute hover:text-ink", d.Filter.View != "table"),
+						}
+					>
+						Table
+					</a>
+				</div>
+			</div>
+		</div>
+		<!-- Chunks split by Source × Media Type -->
+		<section class="mb-4 p-3 bg-panel border border-line space-y-2.5">
+			<div class="flex flex-wrap items-center gap-1.5">
+				<span class="text-[11px] font-mono uppercase text-faint mr-1">Chunks:</span>
+				<a
+					href={ templ.SafeURL(RejectedURL(d.Filter, "", "", d.Filter.View, d.Filter.HideAutoDupes)) }
+					class={
+						"inline-flex items-center gap-1.5 px-2.5 py-1 text-xs border transition-colors",
+						templ.KV("border-accent bg-accent/15 text-ink font-medium", d.Filter.Platform == "" && d.Filter.MediaType == ""),
+						templ.KV("border-line bg-well text-mute hover:text-ink hover:border-line-strong", d.Filter.Platform != "" || d.Filter.MediaType != ""),
+					}
+				>
+					<span>All Rejected</span>
+					<span class="font-mono text-[11px] text-faint">{ strconv.Itoa(chunkTotal(d.Chunks)) }</span>
+				</a>
+				for _, ch := range d.Chunks {
+					<a
+						href={ templ.SafeURL(RejectedURL(d.Filter, ch.Platform, ch.MediaType, d.Filter.View, d.Filter.HideAutoDupes)) }
+						class={
+							"inline-flex items-center gap-1.5 px-2.5 py-1 text-xs border transition-colors",
+							templ.KV("border-accent bg-accent/15 text-ink font-medium", d.Filter.Platform == ch.Platform && d.Filter.MediaType == ch.MediaType),
+							templ.KV("border-line bg-well text-mute hover:text-ink hover:border-line-strong", d.Filter.Platform != ch.Platform || d.Filter.MediaType != ch.MediaType),
+						}
+					>
+						<span>{ ChunkLabel(ch.Platform, ch.MediaType) }</span>
+						<span class="font-mono text-[11px] text-faint">{ strconv.Itoa(ch.Count) }</span>
+					</a>
+				}
+			</div>
+			<form method="get" action="/rejected" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2 pt-2 border-t border-line">
+				<input type="hidden" name="view" value={ d.Filter.View }/>
+				if d.Filter.Platform != "" {
+					<input type="hidden" name="platform" value={ d.Filter.Platform }/>
+				}
+				if d.Filter.MediaType != "" {
+					<input type="hidden" name="type" value={ d.Filter.MediaType }/>
+				}
+				if d.Filter.HideAutoDupes {
+					<input type="hidden" name="manual" value="1"/>
+				}
+				<select name="creator" class="text-xs">
+					<option value="">All creators</option>
+					for _, c := range d.Creators {
+						<option value={ c.Name } selected?={ d.Filter.CreatorName == c.Name }>{ c.Name }</option>
+					}
+				</select>
+				<input type="search" name="q" value={ d.Filter.Query } placeholder="Search rejected URL, ID, title..." class="text-xs lg:col-span-3"/>
+				<div class="flex gap-2">
+					<button type="submit" class="btn btn-primary flex-1 justify-center">Filter</button>
+					<a href={ templ.SafeURL(RejectedURL(RejectedFilterState{}, "", "", d.Filter.View, false)) } class="btn justify-center">Reset</a>
+				</div>
+			</form>
+		</section>
+		if len(d.Items) == 0 {
+			<div class="p-8 border border-line bg-panel text-center space-y-3">
+				<p class="text-sm text-mute">No rejected items match this filter.</p>
+				if d.Filter.Platform != "" || d.Filter.MediaType != "" || d.Filter.Query != "" || d.Filter.CreatorName != "" || d.Filter.HideAutoDupes {
+					<a href="/rejected" class="btn">Show All Rejected</a>
+				}
+			</div>
+		} else if d.Filter.View == "table" {
+			@RejectedTable(d)
+		} else {
+			@RejectedReviewDeck(d)
+		}
+	}
+}
+
+templ RejectedReviewDeck(d RejectedPageData) {
+	<section
+		id="rejected-deck"
+		data-deck="rejected"
+		data-total={ strconv.Itoa(d.Total) }
+		data-has-more={ strconv.FormatBool(d.HasMore) }
+		class="border border-line bg-panel"
+	>
+		<div class="px-3 py-2 border-b border-line bg-raised flex flex-wrap items-center justify-between gap-2">
+			<div class="flex items-center gap-2.5 text-xs font-mono">
+				<span data-deck-counter class="text-ink font-semibold">1 / { strconv.Itoa(d.Total) }</span>
+				if d.Filter.Platform != "" && d.Filter.MediaType != "" {
+					<span class="badge text-accent border-accent">{ ChunkLabel(d.Filter.Platform, d.Filter.MediaType) }</span>
+				}
+				<span class="badge text-faint">Preview Only · No Disk Download</span>
+			</div>
+			<div class="flex items-center gap-2">
+				<button type="button" data-deck-prev class="btn text-xs">← Prev (K)</button>
+				<button type="button" data-deck-next class="btn text-xs">Next (J) →</button>
+			</div>
+		</div>
+		<div id="rejected-deck-slides">
+			for idx, r := range d.Items {
+				@RejectedReviewSlide(r, d.Categories, idx == 0, RejectedURL(d.Filter, d.Filter.Platform, d.Filter.MediaType, "review", d.Filter.HideAutoDupes))
+			}
+		</div>
+		<div id="deck-empty-state" class="hidden p-10 text-center space-y-3">
+			<p class="text-base font-medium text-ink">No more denied items in this view.</p>
+			<div class="flex items-center justify-center gap-2">
+				<a href="/rejected" class="btn btn-primary">All Rejected</a>
+				<a href="/library" class="btn">Open Library</a>
+			</div>
+		</div>
+	</section>
+}
+
+templ RejectedReviewSlide(r store.RejectedSource, categories []store.Category, active bool, returnURL string) {
+	<article
+		id={ fmt.Sprintf("rejected-slide-%d", r.ID) }
+		data-rejected-id={ strconv.FormatInt(r.ID, 10) }
+		class={
+			"review-slide rejected-slide",
+			templ.KV("is-active", active),
+			templ.KV("hidden", !active),
+		}
+	>
+		<!-- On-demand remote preview viewport (never downloads to disk unless approved) -->
+		<div class="relative bg-well h-[60vh] min-h-[340px] max-h-[680px] flex items-center justify-center overflow-hidden border-b border-line">
+			<div
+				class="review-media-slot w-full h-full flex items-center justify-center"
+				data-lazy-kind="image"
+				data-lazy-src={ fmt.Sprintf("/rejected/%d/preview", r.ID) }
+				data-lazy-alt={ r.Title }
+				data-lazy-url={ r.SourceURL }
+				data-hydrated="false"
+			>
+				<div class="text-xs font-mono text-faint">Loading preview...</div>
+			</div>
+			<div class="absolute top-2 left-2 flex flex-wrap items-center gap-1.5 pointer-events-none">
+				<span class="badge bg-black/80 text-bad border-bad/70">Denied</span>
+				<span class="badge bg-black/80 text-ink border-line-strong">{ PlatformLabel(r.Platform) }</span>
+				<span class="badge bg-black/80 text-ink border-line-strong">{ MediaTypeLabelForPlatform(r.Platform, r.MediaType) }</span>
+				if r.Width > 0 && r.Height > 0 {
+					<span class="badge bg-black/85 text-ink border-accent font-semibold text-xs">{ FormatResolutionPretty(r.Width, r.Height) }</span>
+				}
+				if r.MediaType != store.MediaImage {
+					<span class="badge bg-black/80 text-warn border-warn/60">Thumbnail Preview</span>
+				}
+			</div>
+			<div class="absolute top-2 right-2 flex items-center gap-1.5 pointer-events-none">
+				if dur := FormatDuration(r.DurationSeconds); dur != "" {
+					<span class="badge bg-black/85 text-ink border-line-strong text-xs">{ dur }</span>
+				}
+			</div>
+		</div>
+		<!-- Direct decision bar -->
+		<div class="p-3 bg-raised border-b border-line flex flex-wrap items-center justify-center gap-3">
+			<form
+				id={ fmt.Sprintf("rejected-approve-form-%d", r.ID) }
+				method="post"
+				action={ templ.SafeURL(fmt.Sprintf("/rejected/%d/approve", r.ID)) }
+				hx-post={ fmt.Sprintf("/rejected/%d/approve", r.ID) }
+				hx-target={ fmt.Sprintf("#rejected-slide-%d", r.ID) }
+				hx-swap="outerHTML"
+				class="flex-1 max-w-xs"
+			>
+				<input type="hidden" name="categories_submitted" value="1"/>
+				<input type="hidden" name="return_to" value={ returnURL }/>
+				<button
+					type="submit"
+					data-action="approve"
+					class="btn btn-good w-full justify-center py-2.5 text-sm font-semibold"
+					title="Remove from deny list and download straight into Library"
+				>
+					Approve to Library (A)
+				</button>
+			</form>
+			<button
+				type="button"
+				data-deck-next
+				class="btn flex-1 max-w-xs justify-center py-2.5 text-sm font-semibold"
+				title="Leave denied and advance to next preview"
+			>
+				Keep Denied / Next (J) →
+			</button>
+			<form
+				method="post"
+				action={ templ.SafeURL(fmt.Sprintf("/rejected/%d/restore", r.ID)) }
+				hx-post={ fmt.Sprintf("/rejected/%d/restore", r.ID) }
+				hx-target={ fmt.Sprintf("#rejected-slide-%d", r.ID) }
+				hx-swap="outerHTML"
+			>
+				<input type="hidden" name="return_to" value={ returnURL }/>
+				<button
+					type="submit"
+					class="btn text-xs"
+					title="Remove tombstone only (will be eligible on future pulls without downloading now)"
+				>
+					Un-reject Only
+				</button>
+			</form>
+		</div>
+		<!-- Metadata & optional category assignment -->
+		<div class="p-3 space-y-2">
+			<div class="flex flex-wrap items-center justify-between gap-2">
+				<div class="min-w-0 flex items-center gap-2 flex-wrap">
+					if r.CreatorName != "" {
+						<span class="text-sm font-semibold text-ink">{ r.CreatorName }</span>
+					}
+					<span class="text-xs font-mono text-faint">Denied { FormatDateTime(r.RejectedAt) }</span>
+				</div>
+				<a href={ templ.SafeURL(r.SourceURL) } target="_blank" rel="noopener noreferrer" class="text-xs font-mono text-faint hover:text-accent underline truncate max-w-md">
+					{ r.SourceURL }
+				</a>
+			</div>
+			<h2 class="text-sm font-medium text-ink break-words">{ r.Title }</h2>
+			if len(categories) > 0 {
+				<div class="flex flex-wrap gap-1.5 pt-1">
+					for _, cat := range categories {
+						<label class="inline-flex items-center gap-1.5 px-2 py-0.5 text-xs border border-line bg-well cursor-pointer hover:border-line-strong">
+							<input
+								type="checkbox"
+								name="category_id"
+								value={ strconv.FormatInt(cat.ID, 10) }
+								form={ fmt.Sprintf("rejected-approve-form-%d", r.ID) }
+							/>
+							<span class="w-2 h-2 inline-block" style={ "background-color:" + cat.Color }></span>
+							<span>{ cat.Name }</span>
+						</label>
+					}
+				</div>
+			}
+		</div>
+	</article>
+}
+
+templ RejectedTable(d RejectedPageData) {
+	<div class="border border-line bg-panel overflow-x-auto">
+		<table class="w-full text-left text-xs">
+			<thead class="bg-raised border-b border-line font-mono text-mute uppercase">
+				<tr>
+					<th class="px-3 py-2">Source</th>
+					<th class="px-3 py-2">Creator</th>
+					<th class="px-3 py-2">Title / Source</th>
+					<th class="px-3 py-2">Rejected</th>
+					<th class="px-3 py-2 text-right">Actions</th>
+				</tr>
+			</thead>
+			<tbody class="divide-y divide-line">
+				for _, r := range d.Items {
+					<tr class="hover:bg-raised/60">
+						<td class="px-3 py-2 font-mono whitespace-nowrap">
+							<span class="badge">{ PlatformLabel(r.Platform) }</span>
+							<span class="badge ml-1">{ MediaTypeLabelForPlatform(r.Platform, r.MediaType) }</span>
+						</td>
+						<td class="px-3 py-2 whitespace-nowrap">{ r.CreatorName }</td>
+						<td class="px-3 py-2 max-w-md">
+							<div class="text-ink font-medium truncate">{ r.Title }</div>
+							<a href={ templ.SafeURL(r.SourceURL) } target="_blank" rel="noopener noreferrer" class="font-mono text-faint hover:text-accent underline break-all">
+								{ r.SourceURL }
+							</a>
+						</td>
+						<td class="px-3 py-2 font-mono text-mute whitespace-nowrap">{ FormatDateTime(r.RejectedAt) }</td>
+						<td class="px-3 py-2 text-right whitespace-nowrap">
+							<div class="inline-flex items-center gap-1.5">
+								<form method="post" action={ templ.SafeURL(fmt.Sprintf("/rejected/%d/approve", r.ID)) }>
+									<input type="hidden" name="return_to" value={ RejectedURL(d.Filter, d.Filter.Platform, d.Filter.MediaType, "table", d.Filter.HideAutoDupes) }/>
+									<button type="submit" class="btn btn-good text-xs">Approve</button>
+								</form>
+								<form method="post" action={ templ.SafeURL(fmt.Sprintf("/rejected/%d/restore", r.ID)) }>
+									<input type="hidden" name="return_to" value={ RejectedURL(d.Filter, d.Filter.Platform, d.Filter.MediaType, "table", d.Filter.HideAutoDupes) }/>
+									<button type="submit" class="btn text-xs">Un-reject</button>
+								</form>
+							</div>
+						</td>
+					</tr>
+				}
+			</tbody>
+		</table>
+	</div>
+}

@@ -763,26 +763,123 @@ func (s *Server) handleDeleteCategory(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleRejected(w http.ResponseWriter, r *http.Request) {
-	query := strings.TrimSpace(r.URL.Query().Get("q"))
-	items, err := s.store.ListRejected(r.Context(), query, 250)
+	q := r.URL.Query()
+	viewMode := strings.TrimSpace(q.Get("view"))
+	if viewMode != "table" {
+		viewMode = "review"
+	}
+	hideAutoDupes := q.Get("manual") == "1"
+	filter := store.RejectedFilter{
+		Platform:      strings.TrimSpace(q.Get("platform")),
+		MediaType:     strings.TrimSpace(q.Get("type")),
+		CreatorName:   strings.TrimSpace(q.Get("creator")),
+		HideAutoDupes: hideAutoDupes,
+		Query:         strings.TrimSpace(q.Get("q")),
+		Limit:         250,
+	}
+
+	items, total, err := s.store.ListRejectedFiltered(r.Context(), filter)
 	if err != nil {
 		http.Error(w, "failed to load rejected sources", http.StatusInternalServerError)
 		return
 	}
+	chunks, _ := s.store.RejectedChunks(r.Context(), filter.CreatorName, hideAutoDupes)
+	creators, _ := s.store.ListCreators(r.Context())
+	categories, _ := s.store.ListCategories(r.Context())
+
 	s.render(w, r, views.RejectedPage(views.RejectedPageData{
-		Layout: s.layoutData(r, "Rejected Sources", "rejected"),
-		Items:  items,
-		Query:  query,
+		Layout:     s.layoutData(r, "Rejected Sources", "rejected"),
+		Items:      items,
+		Total:      total,
+		HasMore:    total > len(items),
+		Chunks:     chunks,
+		Creators:   creators,
+		Categories: categories,
+		Filter: views.RejectedFilterState{
+			View:          viewMode,
+			Platform:      filter.Platform,
+			MediaType:     filter.MediaType,
+			CreatorName:   filter.CreatorName,
+			HideAutoDupes: hideAutoDupes,
+			Query:         filter.Query,
+		},
 	}))
+}
+
+func (s *Server) handleRejectedPreview(w http.ResponseWriter, r *http.Request) {
+	id := parseInt64(r.PathValue("id"))
+	if id <= 0 {
+		http.NotFound(w, r)
+		return
+	}
+	data, contentType, err := s.manager.FetchRejectedPreview(r.Context(), id)
+	if errors.Is(err, store.ErrNotFound) {
+		http.NotFound(w, r)
+		return
+	}
+	if err != nil {
+		s.logger.Debug("rejected preview unavailable", "rejected_id", id, "err", err)
+		http.Error(w, "preview unavailable", http.StatusBadGateway)
+		return
+	}
+	w.Header().Set("Content-Type", contentType)
+	w.Header().Set("Cache-Control", "private, max-age=1800")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	_, _ = w.Write(data)
+}
+
+func (s *Server) handleApproveRejected(w http.ResponseWriter, r *http.Request) {
+	id := parseInt64(r.PathValue("id"))
+	if id <= 0 {
+		http.Error(w, "invalid rejected id", http.StatusBadRequest)
+		return
+	}
+	_ = r.ParseForm()
+	catIDs := parseInt64Slice(r.Form["category_id"])
+	replaceCats := r.FormValue("categories_submitted") == "1" && len(catIDs) > 0
+	retURL := safeReturnPath(r.FormValue("return_to"), "/rejected")
+
+	item, err := s.manager.ApproveRejectedSource(r.Context(), id, catIDs, replaceCats)
+	if errors.Is(err, store.ErrNotFound) {
+		if isHTMX(r) {
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		redirectWith(w, r, retURL, "Item already restored", "")
+		return
+	}
+	if err != nil {
+		if isHTMX(r) {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		redirectWith(w, r, retURL, "", err.Error())
+		return
+	}
+	if isHTMX(r) {
+		w.WriteHeader(http.StatusOK)
+		return
+	}
+	redirectWith(w, r, retURL, fmt.Sprintf("Restored %q and queued download into Library", item.Title), "")
 }
 
 func (s *Server) handleRestoreRejected(w http.ResponseWriter, r *http.Request) {
 	id := parseInt64(r.PathValue("id"))
+	_ = r.ParseForm()
+	retURL := safeReturnPath(r.FormValue("return_to"), "/rejected")
 	if err := s.store.Unreject(r.Context(), id); err != nil {
-		redirectWith(w, r, "/rejected", "", err.Error())
+		if isHTMX(r) {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		redirectWith(w, r, retURL, "", err.Error())
 		return
 	}
-	redirectWith(w, r, "/rejected", "Removed from rejected list; future pulls may include it again", "")
+	if isHTMX(r) {
+		w.WriteHeader(http.StatusOK)
+		return
+	}
+	redirectWith(w, r, retURL, "Removed from rejected list; future pulls may include it again", "")
 }
 
 func (s *Server) handleJobs(w http.ResponseWriter, r *http.Request) {

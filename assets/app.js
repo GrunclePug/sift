@@ -96,9 +96,44 @@
           slot.appendChild(v);
         } else {
           var img = document.createElement("img");
-          img.src = src;
           img.alt = slot.getAttribute("data-lazy-alt") || "";
           img.className = "max-h-full max-w-full object-contain";
+          img.addEventListener("error", function () {
+            var sourceUrl = slot.getAttribute("data-lazy-url") || "";
+            slot.innerHTML = "";
+            var box = document.createElement("div");
+            box.className = "text-center p-6 space-y-2";
+            var msg = document.createElement("div");
+            msg.className = "text-xs font-mono text-mute";
+            msg.textContent = "Remote preview unavailable";
+            box.appendChild(msg);
+            var actions = document.createElement("div");
+            actions.className = "flex items-center justify-center gap-2";
+            var retry = document.createElement("button");
+            retry.type = "button";
+            retry.className = "btn text-xs";
+            retry.textContent = "Retry Preview";
+            retry.addEventListener("click", function () {
+              slot.setAttribute("data-hydrated", "false");
+              var base = src.replace(/([?&])retry=\d+/, "");
+              var sep = base.indexOf("?") >= 0 ? "&" : "?";
+              slot.setAttribute("data-lazy-src", base + sep + "retry=" + Date.now());
+              hydrateSlide(slide, deckKind);
+            });
+            actions.appendChild(retry);
+            if (sourceUrl) {
+              var link = document.createElement("a");
+              link.href = sourceUrl;
+              link.target = "_blank";
+              link.rel = "noopener noreferrer";
+              link.className = "btn text-xs";
+              link.textContent = "Open Original";
+              actions.appendChild(link);
+            }
+            box.appendChild(actions);
+            slot.appendChild(box);
+          });
+          img.src = src;
           slot.appendChild(img);
         }
         slot.setAttribute("data-hydrated", "true");
@@ -211,7 +246,7 @@
 
     // HTMX outerHTML swaps with an empty 200 response remove the slide without
     // firing htmx:afterSwap (o.elts is empty), so observe slide removals directly.
-    var container = deck.querySelector("#review-deck-slides, #dup-deck-slides") || deck;
+    var container = deck.querySelector("#review-deck-slides, #dup-deck-slides, #rejected-deck-slides") || deck;
     if (typeof MutationObserver === "function" && !container._siftObserved) {
       container._siftObserved = true;
       var observer = new MutationObserver(function (mutations) {
@@ -475,6 +510,19 @@
           ev.preventDefault();
           var rejectBtn = activeSlide.querySelector("[data-action='reject']");
           if (rejectBtn) rejectBtn.click();
+        }
+        return;
+      }
+
+      if (deckKind === "rejected") {
+        if (activeSlide.getAttribute("data-submitting") === "1") return;
+        if (ev.key === "a") {
+          ev.preventDefault();
+          var restoreApproveBtn = activeSlide.querySelector("[data-action='approve']");
+          if (restoreApproveBtn && !restoreApproveBtn.disabled) restoreApproveBtn.click();
+        } else if (ev.key === "r") {
+          ev.preventDefault();
+          showDeckSlide(deck, sIdx + 1);
         }
         return;
       }

@@ -47,60 +47,6 @@ templ CategoriesPage(d CategoriesPageData) {
 	}
 }
 
-templ RejectedPage(d RejectedPageData) {
-	@Layout(d.Layout) {
-		<div class="flex flex-wrap items-center justify-between gap-3 mb-4">
-			<div>
-				<h1 class="text-lg font-semibold">Rejected Sources</h1>
-				<p class="text-xs text-mute">Rejected links and source IDs are remembered here so future creator pulls skip them without downloading.</p>
-			</div>
-			<form method="get" action="/rejected" class="flex gap-2">
-				<input type="search" name="q" value={ d.Query } placeholder="Search rejected URL, ID, title..."/>
-				<button type="submit" class="btn btn-primary">Search</button>
-			</form>
-		</div>
-		if len(d.Items) == 0 {
-			<div class="p-8 border border-line bg-panel text-center text-sm text-mute">
-				No rejected items recorded.
-			</div>
-		} else {
-			<div class="border border-line bg-panel overflow-x-auto">
-				<table class="w-full text-left text-xs">
-					<thead class="bg-raised border-b border-line font-mono text-mute uppercase">
-						<tr>
-							<th class="px-3 py-2">Platform</th>
-							<th class="px-3 py-2">Creator</th>
-							<th class="px-3 py-2">Title / Source</th>
-							<th class="px-3 py-2">Rejected</th>
-							<th class="px-3 py-2 text-right">Action</th>
-						</tr>
-					</thead>
-					<tbody class="divide-y divide-line">
-						for _, r := range d.Items {
-							<tr class="hover:bg-raised/60">
-								<td class="px-3 py-2 font-mono"><span class="badge">{ PlatformLabel(r.Platform) }</span></td>
-								<td class="px-3 py-2">{ r.CreatorName }</td>
-								<td class="px-3 py-2 max-w-md">
-									<div class="text-ink font-medium truncate">{ r.Title }</div>
-									<a href={ templ.SafeURL(r.SourceURL) } target="_blank" rel="noopener noreferrer" class="font-mono text-faint hover:text-accent underline break-all">
-										{ r.SourceURL }
-									</a>
-								</td>
-								<td class="px-3 py-2 font-mono text-mute whitespace-nowrap">{ FormatDateTime(r.RejectedAt) }</td>
-								<td class="px-3 py-2 text-right whitespace-nowrap">
-									<form method="post" action={ templ.SafeURL(fmt.Sprintf("/rejected/%d/restore", r.ID)) }>
-										<button type="submit" class="btn text-xs">Un-reject</button>
-									</form>
-								</td>
-							</tr>
-						}
-					</tbody>
-				</table>
-			</div>
-		}
-	}
-}
-
 templ JobsPage(d JobsPageData) {
 	@Layout(d.Layout) {
 		<div class="flex flex-wrap items-center justify-between gap-2 mb-4">

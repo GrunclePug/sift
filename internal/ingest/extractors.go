@@ -1104,8 +1104,9 @@ func firstLineTruncated(s string, maxLen int) string {
 
 func truncateText(s string, maxLen int) string {
 	s = strings.TrimSpace(s)
-	if len(s) <= maxLen || maxLen <= 3 {
+	runes := []rune(s)
+	if len(runes) <= maxLen || maxLen <= 3 {
 		return s
 	}
-	return strings.TrimSpace(s[:maxLen-3]) + "..."
+	return strings.TrimSpace(string(runes[:maxLen-3])) + "..."
 }

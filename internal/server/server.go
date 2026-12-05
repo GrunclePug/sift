@@ -80,6 +80,8 @@ func New(st *store.Store, mgr *ingest.Manager, cfg config.Config, version string
 	mux.HandleFunc("POST /categories", s.handleCreateCategory)
 	mux.HandleFunc("POST /categories/{id}/delete", s.handleDeleteCategory)
 	mux.HandleFunc("GET /rejected", s.handleRejected)
+	mux.HandleFunc("GET /rejected/{id}/preview", s.handleRejectedPreview)
+	mux.HandleFunc("POST /rejected/{id}/approve", s.handleApproveRejected)
 	mux.HandleFunc("POST /rejected/{id}/restore", s.handleRestoreRejected)
 	mux.HandleFunc("GET /jobs", s.handleJobs)
 	mux.HandleFunc("GET /jobs/table", s.handleJobsTable)

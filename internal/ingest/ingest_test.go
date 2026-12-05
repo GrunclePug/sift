@@ -1081,3 +1081,152 @@ func TestLibraryDuplicateAndSimilarityScanAndResolution(t *testing.T) {
 		t.Fatalf("kept_both pair reopened after rescan: open pairs = %d (err=%v)", afterRescanTotal, err)
 	}
 }
+
+func TestRejectedPreviewZeroDiskAndDirectApprove(t *testing.T) {
+	ctx := t.Context()
+	tmp := t.TempDir()
+	mediaDir := filepath.Join(tmp, "media")
+	if err := media.EnsureLayout(mediaDir); err != nil {
+		t.Fatal(err)
+	}
+	st, err := store.Open(ctx, filepath.Join(tmp, "sift.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = st.Close() }()
+
+	pngBytes := encodePNG(t, makePatternImage(64, 64, 0))
+
+	assetSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/live1.png", "/fresh2.png":
+			w.Header().Set("Content-Type", "image/png")
+			_, _ = w.Write(pngBytes)
+		case "/expired2.png":
+			http.Error(w, "expired signature", http.StatusForbidden)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer assetSrv.Close()
+
+	// gallery-dl stub resolves both carousel slides in one call when slide 2's stored URL is expired.
+	gdlStub := filepath.Join(tmp, "fake-gdl-preview.sh")
+	gdlScript := fmt.Sprintf(`#!/bin/sh
+set -eu
+printf '[3, "%s/live1.png", {"post_shortcode": "CAR9", "num": 1, "extension": "png", "display_url": "%s/live1.png"}]\n'
+printf '[3, "%s/fresh2.png", {"post_shortcode": "CAR9", "num": 2, "extension": "png", "display_url": "%s/fresh2.png"}]\n'
+`, assetSrv.URL, assetSrv.URL, assetSrv.URL, assetSrv.URL)
+	if err := os.WriteFile(gdlStub, []byte(gdlScript), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := config.Config{
+		MediaDir:           mediaDir,
+		Workers:            2,
+		GalleryDLBin:       gdlStub,
+		CookiesFromBrowser: "none",
+	}
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	mgr := NewManager(st, cfg, logger, nil)
+	mgr.Start(ctx)
+	defer mgr.Stop()
+
+	creator, err := st.CreateCreator(ctx, "IGCreator", "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	it1, _, err := st.InsertPendingItem(ctx, store.UpsertItemInput{
+		CreatorID:      creator.ID,
+		Platform:       store.PlatformInstagram,
+		SourceItemID:   "CAR9_1",
+		SourceURL:      "https://www.instagram.com/p/CAR9/",
+		CanonicalURL:   "https://www.instagram.com/p/CAR9/",
+		Title:          "Slide One",
+		MediaType:      store.MediaImage,
+		RemoteMediaURL: assetSrv.URL + "/live1.png",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	it2, _, err := st.InsertPendingItem(ctx, store.UpsertItemInput{
+		CreatorID:      creator.ID,
+		Platform:       store.PlatformInstagram,
+		SourceItemID:   "CAR9_2",
+		SourceURL:      "https://www.instagram.com/p/CAR9/",
+		CanonicalURL:   "https://www.instagram.com/p/CAR9/#2",
+		Title:          "Slide Two (expired stored CDN)",
+		MediaType:      store.MediaImage,
+		RemoteMediaURL: assetSrv.URL + "/expired2.png",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := mgr.RejectItem(ctx, it1.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := mgr.RejectItem(ctx, it2.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	rejs, totalRej, err := st.ListRejectedFiltered(ctx, store.RejectedFilter{Platform: store.PlatformInstagram, MediaType: store.MediaImage})
+	if err != nil || totalRej != 2 {
+		t.Fatalf("ListRejectedFiltered = %d err=%v, want 2", totalRej, err)
+	}
+	var rej1, rej2 store.RejectedSource
+	for _, r := range rejs {
+		if r.SourceItemID == "CAR9_1" {
+			rej1 = r
+		} else {
+			rej2 = r
+		}
+	}
+
+	// 1) Slide 1 streams directly from live RemoteMediaURL with zero files created on disk.
+	data1, ct1, err := mgr.FetchRejectedPreview(ctx, rej1.ID)
+	if err != nil || ct1 != "image/png" || len(data1) != len(pngBytes) {
+		t.Fatalf("FetchRejectedPreview(slide1): ct=%q len=%d err=%v", ct1, len(data1), err)
+	}
+
+	// 2) Slide 2 falls back to single-post gallery-dl resolution on 403 and streams fresh PNG with zero files on disk.
+	data2, ct2, err := mgr.FetchRejectedPreview(ctx, rej2.ID)
+	if err != nil || ct2 != "image/png" || len(data2) != len(pngBytes) {
+		t.Fatalf("FetchRejectedPreview(slide2): ct=%q len=%d err=%v", ct2, len(data2), err)
+	}
+
+	// Confirm ZERO media files were saved anywhere under staging/, library/, or thumbs/ while previewing.
+	for _, sub := range []string{"staging", "library", "thumbs"} {
+		entries, err := os.ReadDir(filepath.Join(mediaDir, sub))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(entries) != 0 {
+			t.Errorf("previewing rejected items must not write files to %s/, found %d entries", sub, len(entries))
+		}
+	}
+
+	// 3) Approve slide 2 directly from Rejected -> unblocks tombstone, uses fresh cached CDN URL,
+	// downloads straight to /library as approved (never sitting pending in /queue).
+	if _, err := mgr.ApproveRejectedSource(ctx, rej2.ID, nil, false); err != nil {
+		t.Fatalf("ApproveRejectedSource: %v", err)
+	}
+	waitUntil(t, 5*time.Second, func() bool {
+		it, err := st.GetItem(ctx, it2.ID)
+		return err == nil && it.Status == store.StatusApproved && it.LibraryPath != ""
+	})
+	if _, err := st.GetRejectedSource(ctx, rej2.ID); err != store.ErrNotFound {
+		t.Errorf("approved rejected source should be removed from rejected_sources, err=%v", err)
+	}
+	_, pendingCount, err := st.ListItems(ctx, store.ItemFilter{Statuses: []string{store.StatusPending}})
+	if err != nil || pendingCount != 0 {
+		t.Errorf("approving from rejected should not leave items in pending queue, got %d (err=%v)", pendingCount, err)
+	}
+
+	// 4) UTF-8 rune-safe truncation must never split multi-byte Japanese characters.
+	jp := "問題！わたしは何を聞いているでしょうか？これ聞くとクラス1のマドンナになれるらしい"
+	tr := truncateText(jp, 20)
+	if !strings.HasSuffix(tr, "...") || strings.ContainsRune(tr, '\uFFFD') {
+		t.Errorf("truncateText corrupted UTF-8: %q", tr)
+	}
+}
