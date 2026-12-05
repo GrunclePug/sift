@@ -105,7 +105,11 @@ templ JobsPage(d JobsPageData) {
 	@Layout(d.Layout) {
 		<div class="flex flex-wrap items-center justify-between gap-2 mb-4">
 			<h1 class="text-lg font-semibold">Jobs &amp; System Status</h1>
-			<form method="post" action="/jobs/index">
+			<form method="post" action="/jobs/index" class="flex items-center gap-2">
+				<select name="mode" class="text-xs">
+					<option value="duplicates">Duplicates (Strict)</option>
+					<option value="similar">Duplicates + Similar</option>
+				</select>
 				<button type="submit" class="btn btn-primary">Scan &amp; Index Library</button>
 			</form>
 		</div>

@@ -19,12 +19,13 @@ templ Layout(d LayoutData) {
 					<div class="flex items-center gap-5 min-w-0">
 						<a href="/queue" class="font-mono font-semibold tracking-tight text-ink text-base">sift</a>
 						<nav class="flex items-center gap-1 text-sm overflow-x-auto">
-							@navLink("/queue", "Queue", d.ActiveNav == "queue", d.Counts.Pending+d.Counts.Downloading+d.Counts.Failed)
-							@navLink("/library", "Library", d.ActiveNav == "library", d.Counts.Approved)
-							@navLink("/creators", "Creators", d.ActiveNav == "creators", d.Counts.Creators)
-							@navLink("/categories", "Categories", d.ActiveNav == "categories", d.Counts.Categories)
-							@navLink("/rejected", "Rejected", d.ActiveNav == "rejected", d.Counts.Rejected)
-							@navLink("/jobs", "Jobs", d.ActiveNav == "jobs", 0)
+							@navLink("/queue", "Queue", d.ActiveNav == "queue", d.Counts.QueueClean, false)
+							@navLink("/duplicates", "Duplicates", d.ActiveNav == "duplicates", d.Counts.OpenDuplicatePairs, d.Counts.OpenDuplicatePairs > 0)
+							@navLink("/library", "Library", d.ActiveNav == "library", d.Counts.Approved, false)
+							@navLink("/creators", "Creators", d.ActiveNav == "creators", d.Counts.Creators, false)
+							@navLink("/categories", "Categories", d.ActiveNav == "categories", d.Counts.Categories, false)
+							@navLink("/rejected", "Rejected", d.ActiveNav == "rejected", d.Counts.Rejected, false)
+							@navLink("/jobs", "Jobs", d.ActiveNav == "jobs", 0, false)
 						</nav>
 					</div>
 					<div class="flex items-center gap-2 shrink-0">
@@ -82,19 +83,27 @@ templ Layout(d LayoutData) {
 	</html>
 }
 
-templ navLink(href, label string, active bool, count int) {
+templ navLink(href, label string, active bool, count int, warn bool) {
 	if active {
 		<a href={ templ.SafeURL(href) } class="px-2.5 py-1 bg-raised border border-line-strong text-ink font-medium inline-flex items-center gap-1.5">
 			<span>{ label }</span>
 			if count > 0 {
-				<span class="font-mono text-xs text-mute">{ strconv.Itoa(count) }</span>
+				if warn {
+					<span class="font-mono text-xs text-warn font-semibold">{ strconv.Itoa(count) }</span>
+				} else {
+					<span class="font-mono text-xs text-mute">{ strconv.Itoa(count) }</span>
+				}
 			}
 		</a>
 	} else {
 		<a href={ templ.SafeURL(href) } class="px-2.5 py-1 border border-transparent text-mute hover:text-ink hover:bg-raised inline-flex items-center gap-1.5">
 			<span>{ label }</span>
 			if count > 0 {
-				<span class="font-mono text-xs text-faint">{ strconv.Itoa(count) }</span>
+				if warn {
+					<span class="font-mono text-xs text-warn font-semibold">{ strconv.Itoa(count) }</span>
+				} else {
+					<span class="font-mono text-xs text-faint">{ strconv.Itoa(count) }</span>
+				}
 			}
 		</a>
 	}

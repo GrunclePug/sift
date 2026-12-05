@@ -38,7 +38,17 @@ func (s *Store) Counts(ctx context.Context) (Counts, error) {
 		return c, err
 	}
 	_ = s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM rejected_sources`).Scan(&c.Rejected)
-	_ = s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM items WHERE status IN ('pending','downloading','failed') AND (dup_of_item_id IS NOT NULL OR dup_of_rejected_id IS NOT NULL)`).Scan(&c.FlaggedDuplicates)
+	_ = s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM duplicate_pairs WHERE status = ?`, DupStatusOpen).Scan(&c.OpenDuplicatePairs)
+	c.FlaggedDuplicates = c.OpenDuplicatePairs
+	_ = s.db.QueryRowContext(ctx, `
+		SELECT COUNT(*) FROM items i
+		WHERE i.status IN ('pending','downloading','failed')
+		  AND i.dup_of_item_id IS NULL
+		  AND i.dup_of_rejected_id IS NULL
+		  AND NOT EXISTS (
+		      SELECT 1 FROM duplicate_pairs dp
+		      WHERE dp.status = 'open' AND (dp.left_item_id = i.id OR dp.right_item_id = i.id)
+		  )`).Scan(&c.QueueClean)
 	_ = s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM creators`).Scan(&c.Creators)
 	_ = s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM sources`).Scan(&c.Sources)
 	_ = s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM categories`).Scan(&c.Categories)
@@ -602,6 +612,33 @@ func (s *Store) InsertPendingItem(ctx context.Context, in UpsertItemInput) (Item
 		return Item{}, false, fmt.Errorf("apply default categories: %w", err)
 	}
 
+	// Mirror any initial duplicate match into the unified duplicate_pairs table.
+	if in.DupOfItemID > 0 && in.DupOfItemID != id {
+		leftID, rightID := in.DupOfItemID, id
+		if leftID > rightID {
+			leftID, rightID = rightID, leftID
+		}
+		if _, err := tx.ExecContext(ctx, `
+			INSERT OR IGNORE INTO duplicate_pairs (
+				left_item_id, right_item_id, score, reason, match_kind, status, created_at, updated_at
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+			leftID, rightID, in.DupScore, strings.TrimSpace(in.DupReason), inferMatchKind(in.DupScore, in.DupReason), DupStatusOpen, now, now,
+		); err != nil {
+			_ = tx.Rollback()
+			return Item{}, false, fmt.Errorf("record duplicate pair: %w", err)
+		}
+	} else if in.DupOfRejectedID > 0 {
+		if _, err := tx.ExecContext(ctx, `
+			INSERT OR IGNORE INTO duplicate_pairs (
+				left_item_id, right_rejected_id, score, reason, match_kind, status, created_at, updated_at
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+			id, in.DupOfRejectedID, in.DupScore, strings.TrimSpace(in.DupReason), inferMatchKind(in.DupScore, in.DupReason), DupStatusOpen, now, now,
+		); err != nil {
+			_ = tx.Rollback()
+			return Item{}, false, fmt.Errorf("record rejected duplicate pair: %w", err)
+		}
+	}
+
 	if err := tx.Commit(); err != nil {
 		return Item{}, false, err
 	}
@@ -930,6 +967,15 @@ func (s *Store) RejectItem(ctx context.Context, itemID int64) (RejectCleanup, er
 		WHERE id = ?`, StatusRejected, now, itemID); err != nil {
 		_ = tx.Rollback()
 		return RejectCleanup{}, fmt.Errorf("mark item rejected: %w", err)
+	}
+
+	if _, err := tx.ExecContext(ctx, `
+		DELETE FROM duplicate_pairs
+		WHERE status = ? AND (left_item_id = ? OR right_item_id = ?)`,
+		DupStatusOpen, itemID, itemID,
+	); err != nil {
+		_ = tx.Rollback()
+		return RejectCleanup{}, fmt.Errorf("clear duplicate pairs on reject: %w", err)
 	}
 
 	if err := tx.Commit(); err != nil {
@@ -1265,7 +1311,10 @@ func buildItemWhere(f ItemFilter) (string, []any) {
 		args = append(args, like, like, like, like, like)
 	}
 	if f.OnlyDuplicates {
-		clauses = append(clauses, "(i.dup_of_item_id IS NOT NULL OR i.dup_of_rejected_id IS NOT NULL)")
+		clauses = append(clauses, `(i.dup_of_item_id IS NOT NULL OR i.dup_of_rejected_id IS NOT NULL OR EXISTS (SELECT 1 FROM duplicate_pairs dp WHERE dp.status = 'open' AND (dp.left_item_id = i.id OR dp.right_item_id = i.id)))`)
+	}
+	if f.ExcludeDuplicates {
+		clauses = append(clauses, `(i.dup_of_item_id IS NULL AND i.dup_of_rejected_id IS NULL AND NOT EXISTS (SELECT 1 FROM duplicate_pairs dp WHERE dp.status = 'open' AND (dp.left_item_id = i.id OR dp.right_item_id = i.id)))`)
 	}
 	if len(clauses) == 0 {
 		return "", nil

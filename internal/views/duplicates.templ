@@ -1,0 +1,435 @@
+package views
+
+import (
+	"fmt"
+	"strconv"
+
+	"github.com/grunclepug/sift/internal/store"
+)
+
+templ DuplicatesPage(d DuplicatesPageData) {
+	@Layout(d.Layout) {
+		<div class="flex flex-wrap items-center justify-between gap-3 mb-3">
+			<div>
+				<h1 class="text-lg font-semibold">Duplicate Review</h1>
+				<p class="text-xs text-mute font-mono">
+					{ strconv.Itoa(d.Total) } pair(s) · keys: j/k prev/next · 1 keep left · 2 keep both · 3 keep right · r reject both · space play/pause
+				</p>
+			</div>
+			<div class="flex flex-wrap items-center gap-2">
+				<form method="post" action="/duplicates/scan" class="flex items-center gap-1.5">
+					<select name="mode" class="text-xs">
+						<option value="duplicates">Duplicates (Strict)</option>
+						<option value="similar">Duplicates + Similar</option>
+					</select>
+					<button type="submit" class="btn btn-primary">Scan Library</button>
+				</form>
+				if d.PairCounts.Similar > 0 {
+					<form method="post" action="/duplicates/clear-similar">
+						<button type="submit" class="btn text-xs" title="Dismiss open similar pairs without marking Keep Both">Clear Similar ({ strconv.Itoa(d.PairCounts.Similar) })</button>
+					</form>
+				}
+				if d.PairCounts.Queue > 0 && d.PairCounts.Duplicates > 0 {
+					<form method="post" action="/duplicates/reject-incoming" onsubmit="return confirm('Reject incoming queue items that are exact or perceptual duplicates of items already in your library or rejected list? Library-vs-library and similar pairs will not be touched.');">
+						<input type="hidden" name="creator" value={ strconv.FormatInt(d.Filter.CreatorID, 10) }/>
+						<button type="submit" class="btn btn-bad text-xs">Reject Incoming Duplicates</button>
+					</form>
+				}
+			</div>
+		</div>
+		<!-- Scope & sensitivity filter bar -->
+		<section class="mb-4 p-3 bg-panel border border-line flex flex-wrap items-center justify-between gap-2">
+			<div class="flex flex-wrap items-center gap-1.5">
+				<a
+					href={ templ.SafeURL(DuplicatesURL(d.Filter, "", "", d.Filter.View)) }
+					class={
+						"inline-flex items-center gap-1.5 px-2.5 py-1 text-xs border",
+						templ.KV("border-accent bg-accent/15 text-ink font-medium", d.Filter.Kind == "" && d.Filter.Scope == ""),
+						templ.KV("border-line bg-well text-mute hover:text-ink", d.Filter.Kind != "" || d.Filter.Scope != ""),
+					}
+				>
+					<span>All Open</span>
+					<span class="font-mono text-[11px] text-faint">{ strconv.Itoa(d.PairCounts.Total) }</span>
+				</a>
+				<a
+					href={ templ.SafeURL(DuplicatesURL(d.Filter, store.DupMatchDuplicate, d.Filter.Scope, d.Filter.View)) }
+					class={
+						"inline-flex items-center gap-1.5 px-2.5 py-1 text-xs border",
+						templ.KV("border-warn bg-warn/15 text-warn font-medium", d.Filter.Kind == store.DupMatchDuplicate),
+						templ.KV("border-line bg-well text-mute hover:text-ink", d.Filter.Kind != store.DupMatchDuplicate),
+					}
+				>
+					<span>Exact &amp; Duplicates</span>
+					<span class="font-mono text-[11px] text-faint">{ strconv.Itoa(d.PairCounts.Duplicates) }</span>
+				</a>
+				<a
+					href={ templ.SafeURL(DuplicatesURL(d.Filter, store.DupMatchSimilar, d.Filter.Scope, d.Filter.View)) }
+					class={
+						"inline-flex items-center gap-1.5 px-2.5 py-1 text-xs border",
+						templ.KV("border-accent bg-accent/15 text-ink font-medium", d.Filter.Kind == store.DupMatchSimilar),
+						templ.KV("border-line bg-well text-mute hover:text-ink", d.Filter.Kind != store.DupMatchSimilar),
+					}
+				>
+					<span>Similar</span>
+					<span class="font-mono text-[11px] text-faint">{ strconv.Itoa(d.PairCounts.Similar) }</span>
+				</a>
+				<span class="text-line-strong mx-1">|</span>
+				<a
+					href={ templ.SafeURL(DuplicatesURL(d.Filter, d.Filter.Kind, "queue", d.Filter.View)) }
+					class={
+						"inline-flex items-center gap-1.5 px-2.5 py-1 text-xs border",
+						templ.KV("border-accent bg-accent/15 text-ink font-medium", d.Filter.Scope == "queue"),
+						templ.KV("border-line bg-well text-mute hover:text-ink", d.Filter.Scope != "queue"),
+					}
+				>
+					<span>Incoming</span>
+					<span class="font-mono text-[11px] text-faint">{ strconv.Itoa(d.PairCounts.Queue) }</span>
+				</a>
+				<a
+					href={ templ.SafeURL(DuplicatesURL(d.Filter, d.Filter.Kind, "library", d.Filter.View)) }
+					class={
+						"inline-flex items-center gap-1.5 px-2.5 py-1 text-xs border",
+						templ.KV("border-accent bg-accent/15 text-ink font-medium", d.Filter.Scope == "library"),
+						templ.KV("border-line bg-well text-mute hover:text-ink", d.Filter.Scope != "library"),
+					}
+				>
+					<span>Library vs Library</span>
+					<span class="font-mono text-[11px] text-faint">{ strconv.Itoa(d.PairCounts.LibraryOnly) }</span>
+				</a>
+			</div>
+			if len(d.Creators) > 1 {
+				<form method="get" action="/duplicates" class="flex items-center gap-1.5">
+					if d.Filter.Kind != "" {
+						<input type="hidden" name="kind" value={ d.Filter.Kind }/>
+					}
+					if d.Filter.Scope != "" {
+						<input type="hidden" name="scope" value={ d.Filter.Scope }/>
+					}
+					<select name="creator" class="text-xs" onchange="this.form.submit()">
+						<option value="">All creators</option>
+						for _, c := range d.Creators {
+							<option value={ strconv.FormatInt(c.ID, 10) } selected?={ d.Filter.CreatorID == c.ID }>{ c.Name }</option>
+						}
+					</select>
+				</form>
+			}
+		</section>
+		if len(d.Pairs) == 0 {
+			<div class="p-8 border border-line bg-panel text-center space-y-3">
+				<p class="text-sm text-mute">No open duplicate or similar pairs to review.</p>
+				<p class="text-xs text-faint">Run <span class="font-mono text-ink">Scan Library</span> above in either <span class="font-mono">Duplicates</span> or <span class="font-mono">Duplicates + Similar</span> mode to check your library and queue.</p>
+				<div class="flex items-center justify-center gap-2 pt-1">
+					<a href="/queue" class="btn btn-primary">Back to Queue</a>
+					<a href="/library" class="btn">Open Library</a>
+				</div>
+			</div>
+		} else {
+			<section
+				id="dup-deck"
+				data-deck="duplicates"
+				data-total={ strconv.Itoa(d.Total) }
+				data-has-more={ strconv.FormatBool(d.HasMore) }
+				class="border border-line bg-panel"
+			>
+				<div class="px-3 py-2 border-b border-line bg-raised flex flex-wrap items-center justify-between gap-2">
+					<div class="flex items-center gap-2.5 text-xs font-mono">
+						<span data-deck-counter class="text-ink font-semibold">Pair 1 / { strconv.Itoa(d.Total) }</span>
+					</div>
+					<div class="flex items-center gap-2">
+						<button type="button" data-deck-mute class="btn text-xs">Sound: On (M)</button>
+						<button type="button" data-deck-prev class="btn text-xs">← Prev (K)</button>
+						<button type="button" data-deck-next class="btn text-xs">Next (J) →</button>
+					</div>
+				</div>
+				<div id="dup-deck-slides">
+					for idx, p := range d.Pairs {
+						@DuplicatePairSlide(p, idx == 0, DuplicatesURL(d.Filter, d.Filter.Kind, d.Filter.Scope, d.Filter.View))
+					}
+				</div>
+				<div id="deck-empty-state" class="hidden p-10 text-center space-y-3">
+					<p class="text-base font-medium text-ink">All duplicate pairs resolved!</p>
+					<div class="flex items-center justify-center gap-2">
+						<a href="/queue" class="btn btn-primary">Back to Queue</a>
+						<a href="/library" class="btn">Open Library</a>
+					</div>
+				</div>
+			</section>
+		}
+	}
+}
+
+templ DuplicatePairSlide(p store.DuplicatePair, active bool, returnURL string) {
+	if p.LeftItem != nil {
+		<article
+			id={ fmt.Sprintf("dup-pair-%d", p.ID) }
+			data-pair-id={ strconv.FormatInt(p.ID, 10) }
+			data-left-id={ strconv.FormatInt(p.LeftItemID, 10) }
+			data-right-id={ strconv.FormatInt(p.RightItemID, 10) }
+			class={
+				"review-slide dup-slide",
+				templ.KV("is-active", active),
+				templ.KV("hidden", !active),
+			}
+		>
+			<!-- Match summary banner -->
+			<div class="px-3 py-2 border-b border-line bg-canvas flex flex-wrap items-center justify-between gap-2 text-xs">
+				<div class="flex items-center gap-2 flex-wrap">
+					if p.MatchKind == store.DupMatchExact {
+						<span class="badge text-bad border-bad font-semibold">{ DupMatchBadge(p.MatchKind) } · { strconv.Itoa(p.Score) }%</span>
+					} else if p.MatchKind == store.DupMatchSimilar {
+						<span class="badge text-accent border-accent font-semibold">{ DupMatchBadge(p.MatchKind) } · { strconv.Itoa(p.Score) }%</span>
+					} else {
+						<span class="badge text-warn border-warn font-semibold">{ DupMatchBadge(p.MatchKind) } · { strconv.Itoa(p.Score) }%</span>
+					}
+					<span class="text-ink font-medium">{ p.Reason }</span>
+				</div>
+				<span class="font-mono text-[11px] text-mute">{ dupPairScopeLabel(p) }</span>
+			</div>
+			<!-- Side-by-side comparison panels -->
+			<div class="p-3 grid grid-cols-1 lg:grid-cols-2 gap-4">
+				@duplicateSidePanel("LEFT", p.LeftItem, p.RightItem, active)
+				if p.RightItem != nil {
+					@duplicateSidePanel("RIGHT", p.RightItem, p.LeftItem, active)
+				} else if p.RightRejected != nil {
+					@duplicateRejectedPanel(p.RightRejected)
+				}
+			</div>
+			<!-- Decision buttons: Keep Left | Keep Both | Keep Right -->
+			<div class="px-3 pb-3 pt-1 space-y-2">
+				<div class="grid grid-cols-1 sm:grid-cols-[1fr_auto_1fr] gap-3 items-center">
+					<form
+						method="post"
+						action={ templ.SafeURL(fmt.Sprintf("/duplicates/%d/resolve", p.ID)) }
+						hx-post={ fmt.Sprintf("/duplicates/%d/resolve", p.ID) }
+						hx-target={ fmt.Sprintf("#dup-pair-%d", p.ID) }
+						hx-swap="outerHTML"
+					>
+						<input type="hidden" name="action" value="keep_left"/>
+						<input type="hidden" name="return_to" value={ returnURL }/>
+						<button type="submit" data-action="keep-left" class="btn btn-good w-full justify-center py-2.5 text-sm font-semibold">
+							if p.RightItem != nil {
+								Keep Left · { FormatResolutionPretty(p.LeftItem.Width, p.LeftItem.Height) } (1)
+							} else {
+								Keep Incoming · { FormatResolutionPretty(p.LeftItem.Width, p.LeftItem.Height) } (1)
+							}
+						</button>
+					</form>
+					if p.RightItem != nil {
+						<form
+							method="post"
+							action={ templ.SafeURL(fmt.Sprintf("/duplicates/%d/resolve", p.ID)) }
+							hx-post={ fmt.Sprintf("/duplicates/%d/resolve", p.ID) }
+							hx-target={ fmt.Sprintf("#dup-pair-%d", p.ID) }
+							hx-swap="outerHTML"
+						>
+							<input type="hidden" name="action" value="keep_both"/>
+							<input type="hidden" name="return_to" value={ returnURL }/>
+							<button type="submit" data-action="keep-both" class="btn btn-primary w-full sm:w-auto justify-center px-5 py-2.5 text-sm font-semibold whitespace-nowrap">
+								Keep Both (2)
+							</button>
+						</form>
+					} else {
+						<div class="hidden sm:block text-xs font-mono text-faint px-2">or</div>
+					}
+					<form
+						method="post"
+						action={ templ.SafeURL(fmt.Sprintf("/duplicates/%d/resolve", p.ID)) }
+						hx-post={ fmt.Sprintf("/duplicates/%d/resolve", p.ID) }
+						hx-target={ fmt.Sprintf("#dup-pair-%d", p.ID) }
+						hx-swap="outerHTML"
+					>
+						<input type="hidden" name="action" value="keep_right"/>
+						<input type="hidden" name="return_to" value={ returnURL }/>
+						if p.RightItem != nil {
+							<button type="submit" data-action="keep-right" class="btn btn-good w-full justify-center py-2.5 text-sm font-semibold">
+								Keep Right · { FormatResolutionPretty(p.RightItem.Width, p.RightItem.Height) } (3)
+							</button>
+						} else {
+							<button type="submit" data-action="keep-right" class="btn btn-bad w-full justify-center py-2.5 text-sm font-semibold">
+								Reject Incoming (3)
+							</button>
+						}
+					</form>
+				</div>
+				if p.RightItem != nil {
+					<div class="flex justify-center pt-1">
+						<form
+							method="post"
+							action={ templ.SafeURL(fmt.Sprintf("/duplicates/%d/resolve", p.ID)) }
+							hx-post={ fmt.Sprintf("/duplicates/%d/resolve", p.ID) }
+							hx-target={ fmt.Sprintf("#dup-pair-%d", p.ID) }
+							hx-swap="outerHTML"
+						>
+							<input type="hidden" name="action" value="reject_both"/>
+							<input type="hidden" name="return_to" value={ returnURL }/>
+							<button type="submit" data-action="reject-both" class="btn btn-bad text-xs">
+								Reject Both (R)
+							</button>
+						</form>
+					</div>
+				}
+			</div>
+		</article>
+	}
+}
+
+templ duplicateSidePanel(sideLabel string, item *store.Item, other *store.Item, active bool) {
+	<div class="border border-line bg-well flex flex-col">
+		<!-- Prominent resolution & quality header -->
+		<div class="px-3 py-2 border-b border-line bg-raised space-y-1.5">
+			<div class="flex flex-wrap items-center justify-between gap-2">
+				<div class="flex items-center gap-1.5 flex-wrap">
+					<span class="font-mono text-[11px] font-bold text-faint">{ sideLabel }</span>
+					if item.Status == store.StatusApproved {
+						<span class="badge text-good border-good/60">In Library #{ strconv.FormatInt(item.ID, 10) }</span>
+					} else {
+						<span class="badge text-accent border-accent">Incoming #{ strconv.FormatInt(item.ID, 10) }</span>
+					}
+					<span class="badge">{ PlatformLabel(item.Platform) }</span>
+					<span class="badge">{ MediaTypeLabelForPlatform(item.Platform, item.MediaType) }</span>
+				</div>
+				if dt := FormatDate(item.PublishedAt); dt != "" {
+					<span class="text-[11px] font-mono text-faint">{ dt }</span>
+				}
+			</div>
+			<div class="flex flex-wrap items-center gap-2">
+				<span
+					class={
+						"font-mono text-base font-bold px-2 py-0.5 border",
+						templ.KV("border-good bg-good/15 text-good", isHigherRes(item, other)),
+						templ.KV("border-line-strong bg-well text-ink", !isHigherRes(item, other)),
+					}
+				>
+					{ FormatResolutionPretty(item.Width, item.Height) }
+				</span>
+				if isHigherRes(item, other) {
+					<span class="badge text-good border-good bg-good/15 font-semibold">Higher Res</span>
+				} else if isLargerFileOnTie(item, other) {
+					<span class="badge text-good border-good/70">Larger File</span>
+				}
+				if sz := FormatBytes(item.FileSize); sz != "" {
+					<span class="font-mono text-xs text-ink font-medium">{ sz }</span>
+				}
+				if dur := FormatDuration(item.DurationSeconds); dur != "" {
+					<span class="font-mono text-xs text-mute">{ dur }</span>
+				}
+				if item.LibraryPath == "" && item.StagedPath == "" {
+					<span class="badge text-warn border-warn/60">Thumb Only</span>
+				}
+			</div>
+		</div>
+		<!-- Inline media viewport -->
+		<div class="h-[46vh] min-h-[280px] max-h-[500px] flex items-center justify-center bg-well overflow-hidden">
+			if ItemMediaSrc(item) != "" {
+				<div
+					class="review-media-slot w-full h-full flex items-center justify-center"
+					data-lazy-kind={ ItemPreviewKind(item) }
+					data-lazy-src={ ItemMediaSrc(item) }
+					data-lazy-poster={ thumbURLIfAny(*item) }
+					data-lazy-alt={ item.Title }
+					data-hydrated={ strconv.FormatBool(active) }
+				>
+					if active {
+						if ItemPreviewKind(item) == "video" {
+							<video
+								src={ ItemMediaSrc(item) }
+								poster={ thumbURLIfAny(*item) }
+								controls
+								loop
+								playsinline
+								class="max-h-full max-w-full bg-black"
+							></video>
+						} else {
+							<img
+								src={ ItemMediaSrc(item) }
+								alt={ item.Title }
+								class="max-h-full max-w-full object-contain"
+							/>
+						}
+					}
+				</div>
+			} else {
+				<div class="text-xs font-mono text-mute">No local preview available</div>
+			}
+		</div>
+		<!-- Footer info -->
+		<div class="px-3 py-2 border-t border-line bg-panel text-xs space-y-1">
+			<div class="flex items-center justify-between gap-2">
+				<span class="font-medium text-ink truncate">{ item.Title }</span>
+				if item.Status == store.StatusApproved {
+					<a href={ templ.SafeURL(fmt.Sprintf("/library/%d", item.ID)) } target="_blank" class="font-mono text-[11px] text-accent hover:underline shrink-0">Open in Library</a>
+				}
+			</div>
+			<div class="flex items-center justify-between gap-2 text-[11px] font-mono text-faint">
+				<span>{ item.CreatorName }</span>
+				<a href={ templ.SafeURL(item.SourceURL) } target="_blank" rel="noopener noreferrer" class="hover:text-accent underline truncate max-w-[70%]">
+					{ item.SourceURL }
+				</a>
+			</div>
+		</div>
+	</div>
+}
+
+templ duplicateRejectedPanel(rej *store.RejectedSource) {
+	<div class="border border-bad/60 bg-bad/5 flex flex-col">
+		<div class="px-3 py-2 border-b border-bad/40 bg-bad/10 flex items-center justify-between gap-2">
+			<div class="flex items-center gap-1.5">
+				<span class="font-mono text-[11px] font-bold text-bad">RIGHT</span>
+				<span class="badge text-bad border-bad">Previously Rejected</span>
+				<span class="badge">{ PlatformLabel(rej.Platform) }</span>
+			</div>
+			<span class="text-[11px] font-mono text-faint">{ FormatDateTime(rej.RejectedAt) }</span>
+		</div>
+		<div class="flex-1 min-h-[280px] p-6 flex flex-col items-center justify-center text-center space-y-2">
+			<div class="text-sm font-medium text-ink">{ rej.Title }</div>
+			if rej.CreatorName != "" {
+				<div class="text-xs text-mute">{ rej.CreatorName }</div>
+			}
+			if dur := FormatDuration(rej.DurationSeconds); dur != "" {
+				<div class="text-xs font-mono text-faint">Duration: { dur }</div>
+			}
+			<a href={ templ.SafeURL(rej.SourceURL) } target="_blank" rel="noopener noreferrer" class="text-xs font-mono text-accent hover:underline break-all">
+				{ rej.SourceURL }
+			</a>
+			<p class="text-xs text-mute max-w-sm pt-2">
+				The original file was deleted when rejected, but its perceptual fingerprint matched this incoming item.
+			</p>
+		</div>
+	</div>
+}
+
+func isHigherRes(a, b *store.Item) bool {
+	if a == nil || b == nil {
+		return false
+	}
+	pa := PixelCount(a.Width, a.Height)
+	pb := PixelCount(b.Width, b.Height)
+	return pa > 0 && pb > 0 && pa > pb
+}
+
+func isLargerFileOnTie(a, b *store.Item) bool {
+	if a == nil || b == nil {
+		return false
+	}
+	pa := PixelCount(a.Width, a.Height)
+	pb := PixelCount(b.Width, b.Height)
+	return pa == pb && a.FileSize > 0 && b.FileSize > 0 && a.FileSize > b.FileSize
+}
+
+func dupPairScopeLabel(p store.DuplicatePair) string {
+	if p.RightRejected != nil {
+		return "Incoming vs Rejected"
+	}
+	if p.LeftItem != nil && p.RightItem != nil {
+		lApp := p.LeftItem.Status == store.StatusApproved
+		rApp := p.RightItem.Status == store.StatusApproved
+		if lApp && rApp {
+			return "Library vs Library"
+		}
+		if lApp || rApp {
+			return "Library vs Incoming"
+		}
+		return "Incoming vs Incoming"
+	}
+	return "Duplicate Pair"
+}

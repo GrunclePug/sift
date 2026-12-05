@@ -50,6 +50,13 @@ func New(st *store.Store, mgr *ingest.Manager, cfg config.Config, version string
 	mux.HandleFunc("POST /queue/approve-all", s.handleApproveAll)
 	mux.HandleFunc("POST /queue/reject-duplicates", s.handleRejectDuplicates)
 
+	// Unified duplicate & similarity review
+	mux.HandleFunc("GET /duplicates", s.handleDuplicates)
+	mux.HandleFunc("POST /duplicates/{id}/resolve", s.handleResolveDuplicate)
+	mux.HandleFunc("POST /duplicates/scan", s.handleScanDuplicates)
+	mux.HandleFunc("POST /duplicates/clear-similar", s.handleClearSimilar)
+	mux.HandleFunc("POST /duplicates/reject-incoming", s.handleRejectDuplicates)
+
 	// Approved library
 	mux.HandleFunc("GET /library", s.handleLibrary)
 	mux.HandleFunc("GET /library/{id}", s.handleItemDetail)

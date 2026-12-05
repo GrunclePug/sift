@@ -1,11 +1,206 @@
 (function () {
   "use strict";
 
-  function isEditable(el) {
+  function isTextInput(el) {
     if (!el) return false;
+    if (el.isContentEditable) return true;
     var tag = el.tagName;
-    return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || el.isContentEditable;
+    if (tag === "TEXTAREA" || tag === "SELECT") return true;
+    if (tag === "INPUT") {
+      var t = (el.type || "text").toLowerCase();
+      return t !== "checkbox" && t !== "radio" && t !== "button" && t !== "submit";
+    }
+    return false;
   }
+
+  function getMutedPref() {
+    try {
+      return window.localStorage.getItem("sift_muted") === "1";
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function setMutedPref(muted) {
+    try {
+      window.localStorage.setItem("sift_muted", muted ? "1" : "0");
+    } catch (_) {
+      // ignore storage errors
+    }
+  }
+
+  function updateMuteButtons(muted) {
+    document.querySelectorAll("[data-deck-mute]").forEach(function (btn) {
+      btn.textContent = muted ? "Sound: Off (M)" : "Sound: On (M)";
+    });
+  }
+
+  // --- Direct Review & Side-by-Side Duplicate Decks ---
+
+  function getActiveDeck() {
+    return document.querySelector("[data-deck]");
+  }
+
+  function getDeckSlides(deck) {
+    return deck ? Array.from(deck.querySelectorAll(".review-slide")) : [];
+  }
+
+  function activeSlideIndex(deck) {
+    var slides = getDeckSlides(deck);
+    for (var i = 0; i < slides.length; i++) {
+      if (slides[i].classList.contains("is-active")) return i;
+    }
+    return slides.length > 0 ? 0 : -1;
+  }
+
+  function teardownVideos(slide) {
+    if (!slide) return;
+    slide.querySelectorAll(".review-media-slot").forEach(function (slot) {
+      if (slot.getAttribute("data-lazy-kind") === "video") {
+        var vid = slot.querySelector("video");
+        if (vid) {
+          try {
+            vid.pause();
+            vid.removeAttribute("src");
+            vid.load();
+          } catch (_) {
+            // ignore
+          }
+        }
+        slot.innerHTML = "";
+        slot.setAttribute("data-hydrated", "false");
+      }
+    });
+  }
+
+  function hydrateSlide(slide, deckKind) {
+    if (!slide) return;
+    var muted = getMutedPref();
+    slide.querySelectorAll(".review-media-slot").forEach(function (slot) {
+      var kind = slot.getAttribute("data-lazy-kind") || "image";
+      var src = slot.getAttribute("data-lazy-src") || "";
+      if (!src) return;
+
+      if (slot.getAttribute("data-hydrated") !== "true") {
+        slot.innerHTML = "";
+        if (kind === "video") {
+          var v = document.createElement("video");
+          v.src = src;
+          var poster = slot.getAttribute("data-lazy-poster");
+          if (poster) v.poster = poster;
+          v.controls = true;
+          v.loop = true;
+          v.playsInline = true;
+          v.muted = muted;
+          v.className = "max-h-full max-w-full bg-black";
+          slot.appendChild(v);
+        } else {
+          var img = document.createElement("img");
+          img.src = src;
+          img.alt = slot.getAttribute("data-lazy-alt") || "";
+          img.className = "max-h-full max-w-full object-contain";
+          slot.appendChild(img);
+        }
+        slot.setAttribute("data-hydrated", "true");
+      }
+
+      if (kind === "video") {
+        var videoEl = slot.querySelector("video");
+        if (videoEl) {
+          videoEl.muted = muted;
+          if (deckKind === "queue") {
+            var p = videoEl.play();
+            if (p && typeof p.catch === "function") {
+              p.catch(function () {
+                videoEl.muted = true;
+                videoEl.play().catch(function () {});
+              });
+            }
+          }
+        }
+      }
+    });
+  }
+
+  function preloadSlideImages(slide) {
+    if (!slide) return;
+    slide.querySelectorAll(".review-media-slot").forEach(function (slot) {
+      var kind = slot.getAttribute("data-lazy-kind");
+      var src = slot.getAttribute("data-lazy-src");
+      var poster = slot.getAttribute("data-lazy-poster");
+      if (kind === "image" && src) {
+        var img = new Image();
+        img.src = src;
+      } else if (poster) {
+        var pImg = new Image();
+        pImg.src = poster;
+      }
+    });
+  }
+
+  function showDeckSlide(deck, index) {
+    if (!deck) return;
+    var slides = getDeckSlides(deck);
+    var counter = deck.querySelector("[data-deck-counter]");
+    var emptyEl = deck.querySelector("#deck-empty-state");
+    var deckKind = deck.getAttribute("data-deck") || "queue";
+
+    if (typeof deck._totalRemaining !== "number") {
+      deck._totalRemaining = parseInt(deck.getAttribute("data-total") || String(slides.length), 10);
+      if (isNaN(deck._totalRemaining)) deck._totalRemaining = slides.length;
+    }
+
+    if (slides.length === 0) {
+      if (deck.getAttribute("data-has-more") === "true") {
+        window.location.reload();
+        return;
+      }
+      if (counter) {
+        counter.textContent = deckKind === "duplicates" ? "Pair 0 / 0" : "0 / 0";
+      }
+      if (emptyEl) emptyEl.classList.remove("hidden");
+      return;
+    }
+
+    if (index < 0) index = 0;
+    if (index >= slides.length) index = slides.length - 1;
+
+    slides.forEach(function (s, i) {
+      if (i === index) {
+        s.classList.remove("hidden");
+        s.classList.add("is-active");
+      } else {
+        if (s.classList.contains("is-active")) {
+          teardownVideos(s);
+        }
+        s.classList.remove("is-active");
+        s.classList.add("hidden");
+      }
+    });
+
+    hydrateSlide(slides[index], deckKind);
+    if (index + 1 < slides.length) {
+      preloadSlideImages(slides[index + 1]);
+    }
+
+    var totalShown = Math.max(deck._totalRemaining, slides.length);
+    if (counter) {
+      if (deckKind === "duplicates") {
+        counter.textContent = "Pair " + (index + 1) + " / " + totalShown;
+      } else {
+        counter.textContent = (index + 1) + " / " + totalShown;
+      }
+    }
+  }
+
+  function initDeck() {
+    var deck = getActiveDeck();
+    if (!deck) return;
+    updateMuteButtons(getMutedPref());
+    showDeckSlide(deck, activeSlideIndex(deck));
+  }
+
+  // --- List View Queue Cards ---
 
   function getQueueCards() {
     return Array.from(document.querySelectorAll(".queue-card"));
@@ -30,7 +225,8 @@
     return cards.length > 0 ? 0 : -1;
   }
 
-  // Lightbox preview modal
+  // --- Lightbox preview modal (for List view & Library) ---
+
   function openLightbox(kind, src, title, sourceUrl) {
     var modal = document.getElementById("sift-lightbox");
     var body = document.getElementById("sift-lightbox-body");
@@ -76,7 +272,61 @@
     modal.classList.remove("flex");
   }
 
+  function toggleDeckMute(deck) {
+    var nextMuted = !getMutedPref();
+    setMutedPref(nextMuted);
+    updateMuteButtons(nextMuted);
+    if (!deck) return;
+    var slides = getDeckSlides(deck);
+    var idx = activeSlideIndex(deck);
+    if (idx >= 0 && slides[idx]) {
+      slides[idx].querySelectorAll("video").forEach(function (v) {
+        v.muted = nextMuted;
+      });
+    }
+  }
+
+  function toggleSlidePlayback(slide) {
+    if (!slide) return false;
+    var vids = Array.from(slide.querySelectorAll("video"));
+    if (vids.length === 0) return false;
+    var anyPlaying = vids.some(function (v) {
+      return !v.paused && !v.ended;
+    });
+    vids.forEach(function (v) {
+      if (anyPlaying) {
+        v.pause();
+      } else {
+        v.play().catch(function () {
+          v.muted = true;
+          v.play().catch(function () {});
+        });
+      }
+    });
+    return true;
+  }
+
   document.addEventListener("click", function (ev) {
+    var prevBtn = ev.target.closest("[data-deck-prev]");
+    if (prevBtn) {
+      var deckPrev = getActiveDeck();
+      if (deckPrev) showDeckSlide(deckPrev, activeSlideIndex(deckPrev) - 1);
+      return;
+    }
+
+    var nextBtn = ev.target.closest("[data-deck-next]");
+    if (nextBtn) {
+      var deckNext = getActiveDeck();
+      if (deckNext) showDeckSlide(deckNext, activeSlideIndex(deckNext) + 1);
+      return;
+    }
+
+    var muteBtn = ev.target.closest("[data-deck-mute]");
+    if (muteBtn) {
+      toggleDeckMute(getActiveDeck());
+      return;
+    }
+
     var trigger = ev.target.closest("[data-preview-src]");
     if (trigger) {
       ev.preventDefault();
@@ -115,8 +365,10 @@
     }
   });
 
-  // Keyboard triage shortcuts on the approval queue page.
+  // Keyboard shortcuts across Review Deck, Duplicate Deck, and List view.
   document.addEventListener("keydown", function (ev) {
+    if (ev.ctrlKey || ev.metaKey || ev.altKey) return;
+
     var modal = document.getElementById("sift-lightbox");
     if (modal && !modal.classList.contains("hidden")) {
       if (ev.key === "Escape") {
@@ -124,8 +376,75 @@
       }
       return;
     }
-    if (isEditable(document.activeElement)) return;
+    if (isTextInput(document.activeElement)) return;
 
+    var deck = getActiveDeck();
+    if (deck) {
+      var slides = getDeckSlides(deck);
+      if (slides.length === 0) return;
+      var sIdx = activeSlideIndex(deck);
+      if (sIdx < 0) return;
+      var activeSlide = slides[sIdx];
+      var deckKind = deck.getAttribute("data-deck") || "queue";
+
+      if (ev.key === "j" || ev.key === "ArrowRight" || ev.key === "ArrowDown") {
+        ev.preventDefault();
+        showDeckSlide(deck, sIdx + 1);
+        return;
+      }
+      if (ev.key === "k" || ev.key === "ArrowLeft" || ev.key === "ArrowUp") {
+        ev.preventDefault();
+        showDeckSlide(deck, sIdx - 1);
+        return;
+      }
+      if (ev.key === "m") {
+        ev.preventDefault();
+        toggleDeckMute(deck);
+        return;
+      }
+      if (ev.key === " ") {
+        if (toggleSlidePlayback(activeSlide)) {
+          ev.preventDefault();
+        }
+        return;
+      }
+
+      if (deckKind === "queue") {
+        if (ev.key === "a") {
+          ev.preventDefault();
+          var approveBtn = activeSlide.querySelector("[data-action='approve']");
+          if (approveBtn && !approveBtn.disabled) approveBtn.click();
+        } else if (ev.key === "r" || ev.key === "x") {
+          ev.preventDefault();
+          var rejectBtn = activeSlide.querySelector("[data-action='reject']");
+          if (rejectBtn) rejectBtn.click();
+        }
+        return;
+      }
+
+      if (deckKind === "duplicates") {
+        if (ev.key === "1") {
+          ev.preventDefault();
+          var leftBtn = activeSlide.querySelector("[data-action='keep-left']");
+          if (leftBtn) leftBtn.click();
+        } else if (ev.key === "2" || ev.key === "b") {
+          ev.preventDefault();
+          var bothBtn = activeSlide.querySelector("[data-action='keep-both']");
+          if (bothBtn) bothBtn.click();
+        } else if (ev.key === "3") {
+          ev.preventDefault();
+          var rightBtn = activeSlide.querySelector("[data-action='keep-right']");
+          if (rightBtn) rightBtn.click();
+        } else if (ev.key === "r" || ev.key === "x") {
+          ev.preventDefault();
+          var rejBoth = activeSlide.querySelector("[data-action='reject-both']") || activeSlide.querySelector("[data-action='keep-right']");
+          if (rejBoth) rejBoth.click();
+        }
+        return;
+      }
+    }
+
+    // Fallback: List view keyboard navigation.
     var cards = getQueueCards();
     if (cards.length === 0) return;
 
@@ -140,12 +459,12 @@
       focusCard(idx - 1);
     } else if (ev.key === "a") {
       ev.preventDefault();
-      var approveBtn = cards[idx].querySelector("[data-action='approve']");
-      if (approveBtn) approveBtn.click();
+      var listApprove = cards[idx].querySelector("[data-action='approve']");
+      if (listApprove) listApprove.click();
     } else if (ev.key === "r" || ev.key === "x") {
       ev.preventDefault();
-      var rejectBtn = cards[idx].querySelector("[data-action='reject']");
-      if (rejectBtn) rejectBtn.click();
+      var listReject = cards[idx].querySelector("[data-action='reject']");
+      if (listReject) listReject.click();
     } else if (ev.key === " " || ev.key === "Enter") {
       var preview = cards[idx].querySelector("[data-preview-src]");
       if (preview) {
@@ -169,18 +488,49 @@
       if (vBox) vBox.checked = true;
       if (sBox) sBox.checked = true;
       if (iBox) iBox.checked = false;
-    } else if (p === "twitter" || p === "instagram") {
+    } else if (p === "twitter") {
       if (vBox) vBox.checked = true;
       if (sBox) sBox.checked = false;
+      if (iBox) iBox.checked = true;
+    } else if (p === "instagram") {
+      if (vBox) vBox.checked = true;
+      if (sBox) sBox.checked = true;
       if (iBox) iBox.checked = true;
     }
   });
 
-  // Keep focus pinned to a valid queue card after HTMX swaps out a triaged card.
+  // Capture slide index & stop video immediately before HTMX removes a triaged slide.
+  document.body.addEventListener("htmx:beforeRequest", function (ev) {
+    var deck = getActiveDeck();
+    if (!deck) return;
+    var slide = ev.target && ev.target.closest ? ev.target.closest(".review-slide") : null;
+    if (!slide) return;
+    deck._pendingIndex = activeSlideIndex(deck);
+    teardownVideos(slide);
+  });
+
+  // Advance deck cleanly or re-focus list card after HTMX swaps out a triaged item/pair.
   document.body.addEventListener("htmx:afterSwap", function () {
+    var deck = getActiveDeck();
+    if (deck) {
+      if (typeof deck._totalRemaining === "number" && deck._totalRemaining > 0) {
+        deck._totalRemaining--;
+      }
+      var targetIdx = typeof deck._pendingIndex === "number" ? deck._pendingIndex : activeSlideIndex(deck);
+      deck._pendingIndex = undefined;
+      showDeckSlide(deck, targetIdx);
+      return;
+    }
+
     var cards = getQueueCards();
     if (cards.length > 0 && !document.querySelector(".queue-card.is-focused")) {
       focusCard(0);
     }
   });
+
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", initDeck);
+  } else {
+    initDeck();
+  }
 })();

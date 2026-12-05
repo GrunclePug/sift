@@ -947,3 +947,137 @@ emit old_deep DEEP1 1 "Deep historical post" false
 		t.Fatalf("after full rescan: pending = %d (err=%v), want 8 (including DEEP1_1)", total, err)
 	}
 }
+
+func TestLibraryDuplicateAndSimilarityScanAndResolution(t *testing.T) {
+	ctx := t.Context()
+	tmp := t.TempDir()
+	mediaDir := filepath.Join(tmp, "media")
+	if err := media.EnsureLayout(mediaDir); err != nil {
+		t.Fatal(err)
+	}
+	st, err := store.Open(ctx, filepath.Join(tmp, "sift.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = st.Close() }()
+
+	cfg := config.Config{MediaDir: mediaDir, Workers: 2}
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	mgr := NewManager(st, cfg, logger, nil)
+	mgr.Start(ctx)
+	defer mgr.Stop()
+
+	catA, _ := st.CreateCategory(ctx, "CatA", "#22c55e")
+	catB, _ := st.CreateCategory(ctx, "CatB", "#2f7cf6")
+	creator, err := st.CreateCreator(ctx, "LibArtist", "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	addApproved := func(id, sha, phash string, w, h int, cats []int64) store.Item {
+		t.Helper()
+		rel := "library/libartist/youtube/image/" + id + ".png"
+		abs, _ := media.ResolveContained(mediaDir, rel)
+		_ = os.MkdirAll(filepath.Dir(abs), 0o755)
+		_ = os.WriteFile(abs, []byte("img-"+id), 0o644)
+		it, _, err := st.InsertPendingItem(ctx, store.UpsertItemInput{
+			CreatorID:    creator.ID,
+			Platform:     store.PlatformYouTube,
+			SourceItemID: id,
+			SourceURL:    "https://example.com/" + id,
+			CanonicalURL: "https://example.com/" + id,
+			Title:        "Title " + id,
+			MediaType:    store.MediaImage,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := st.MarkItemApproved(ctx, it.ID, rel, rel, w, h, 0, 100, "image/png", sha, phash, cats, true); err != nil {
+			t.Fatal(err)
+		}
+		loaded, _ := st.GetItem(ctx, it.ID)
+		return loaded
+	}
+
+	// Pair 1: near-duplicate in library (2 bits diff) — low res vs high res.
+	lowRes := addApproved("dup_low", "sha-low", "i:0000000000000000", 640, 360, []int64{catA.ID})
+	highRes := addApproved("dup_high", "sha-high", "i:0000000000000003", 1920, 1080, []int64{catB.ID})
+	// Pair 2: visually similar in library (11 bits diff — only found in similar mode).
+	simA := addApproved("sim_a", "sha-sa", "i:ffff0000ffff0000", 1080, 1080, nil)
+	simB := addApproved("sim_b", "sha-sb", "i:ffff0000ffff07ff", 1080, 1080, nil)
+
+	// 1) Strict library scan finds ONLY (lowRes, highRes), not (simA, simB).
+	j1, err := mgr.EnqueueScanDuplicates(ctx, false)
+	if err != nil || j1 <= 0 {
+		t.Fatalf("EnqueueScanDuplicates(strict) = %d, %v", j1, err)
+	}
+	waitUntil(t, 5*time.Second, func() bool {
+		jobs, _ := st.ListJobs(ctx, 10)
+		for _, j := range jobs {
+			if j.ID == j1 && j.Status == store.JobCompleted {
+				return true
+			}
+		}
+		return false
+	})
+	pairs, total, err := st.ListDuplicatePairs(ctx, store.DuplicatePairFilter{Scope: "library"})
+	if err != nil || total != 1 {
+		t.Fatalf("strict scan library pairs = %d (err=%v), want 1", total, err)
+	}
+	if pairs[0].LeftItemID != lowRes.ID || pairs[0].RightItemID != highRes.ID || pairs[0].MatchKind != store.DupMatchDuplicate {
+		t.Fatalf("unexpected strict pair: %+v", pairs[0])
+	}
+
+	// 2) Keep Right (highRes) -> deletes lowRes, merges CatA into highRes, tombstones lowRes URL without visual hash.
+	if _, err := mgr.ResolveDuplicatePair(ctx, pairs[0].ID, "keep_right"); err != nil {
+		t.Fatalf("ResolveDuplicatePair(keep_right): %v", err)
+	}
+	if _, err := st.GetItem(ctx, lowRes.ID); err != store.ErrNotFound {
+		t.Errorf("lowRes should be removed after keep_right, err=%v", err)
+	}
+	keptHigh, err := st.GetItem(ctx, highRes.ID)
+	if err != nil || len(keptHigh.Categories) != 2 {
+		t.Errorf("highRes should inherit CatA + keep CatB (2 cats), got %+v err=%v", keptHigh.Categories, err)
+	}
+
+	// 3) Similar library scan finds (simA, simB) as match_kind='similar'.
+	j2, err := mgr.EnqueueScanDuplicates(ctx, true)
+	if err != nil || j2 <= 0 {
+		t.Fatalf("EnqueueScanDuplicates(similar) = %d, %v", j2, err)
+	}
+	waitUntil(t, 5*time.Second, func() bool {
+		jobs, _ := st.ListJobs(ctx, 10)
+		for _, j := range jobs {
+			if j.ID == j2 && j.Status == store.JobCompleted {
+				return true
+			}
+		}
+		return false
+	})
+	simPairs, simTotal, err := st.ListDuplicatePairs(ctx, store.DuplicatePairFilter{MatchKind: store.DupMatchSimilar})
+	if err != nil || simTotal != 1 || simPairs[0].LeftItemID != simA.ID || simPairs[0].RightItemID != simB.ID {
+		t.Fatalf("similar scan pairs = %+v (total=%d err=%v)", simPairs, simTotal, err)
+	}
+
+	// 4) Keep Both dismisses (simA, simB) permanently — re-running similar scan must NOT reopen it!
+	if _, err := mgr.ResolveDuplicatePair(ctx, simPairs[0].ID, "keep_both"); err != nil {
+		t.Fatalf("ResolveDuplicatePair(keep_both): %v", err)
+	}
+	j3, err := mgr.EnqueueScanDuplicates(ctx, true)
+	if err != nil || j3 <= 0 {
+		t.Fatalf("second similar scan = %d, %v", j3, err)
+	}
+	waitUntil(t, 5*time.Second, func() bool {
+		jobs, _ := st.ListJobs(ctx, 10)
+		for _, j := range jobs {
+			if j.ID == j3 && j.Status == store.JobCompleted {
+				return true
+			}
+		}
+		return false
+	})
+	_, afterRescanTotal, err := st.ListDuplicatePairs(ctx, store.DuplicatePairFilter{})
+	if err != nil || afterRescanTotal != 0 {
+		t.Fatalf("kept_both pair reopened after rescan: open pairs = %d (err=%v)", afterRescanTotal, err)
+	}
+}

@@ -36,15 +36,16 @@ const (
 )
 
 type workerTask struct {
-	kind          taskKind
-	jobID         int64
-	sourceID      int64
-	creatorID     int64
-	itemID        int64
-	replaceItemID int64
-	rawURL        string
-	stageVideo    bool
-	fullRescan    bool
+	kind           taskKind
+	jobID          int64
+	sourceID       int64
+	creatorID      int64
+	itemID         int64
+	replaceItemID  int64
+	rawURL         string
+	stageVideo     bool
+	fullRescan     bool
+	includeSimilar bool
 }
 
 type ingestResult struct {
@@ -478,7 +479,7 @@ func (m *Manager) handleTask(ctx context.Context, task workerTask) {
 		defer m.clearActiveItem(task.itemID)
 		m.runDownloadItem(ctx, task.jobID, task.itemID, task.replaceItemID)
 	case taskIndexLibrary:
-		m.runIndexLibrary(ctx, task.jobID)
+		m.runIndexLibrary(ctx, task.jobID, task.includeSimilar)
 	}
 }
 

@@ -44,6 +44,17 @@ const (
 	JobCancelled = "cancelled"
 )
 
+// Duplicate match kinds and review statuses for duplicate_pairs.
+const (
+	DupMatchExact     = "exact"
+	DupMatchDuplicate = "duplicate"
+	DupMatchSimilar   = "similar"
+
+	DupStatusOpen     = "open"
+	DupStatusKeptBoth = "kept_both"
+	DupStatusResolved = "resolved"
+)
+
 // Creator represents a content creator tracked by sift.
 type Creator struct {
 	ID            int64
@@ -202,20 +213,71 @@ type Job struct {
 	FinishedAt   string
 }
 
+// DuplicatePair represents a pair of suspected duplicate or similar items
+// (or a pending item matching a previously rejected source) awaiting review.
+type DuplicatePair struct {
+	ID              int64
+	LeftItemID      int64
+	RightItemID     int64
+	RightRejectedID int64
+	Score           int
+	Reason          string
+	MatchKind       string // exact, duplicate, similar
+	Status          string // open, kept_both, resolved
+	CreatedAt       string
+	UpdatedAt       string
+	LeftItem        *Item
+	RightItem       *Item
+	RightRejected   *RejectedSource
+}
+
+// DuplicatePairFilter filters /duplicates listings.
+type DuplicatePairFilter struct {
+	Status    string // defaults to open
+	MatchKind string // "", "duplicate" (exact+duplicate), "similar"
+	Scope     string // "", "library" (both approved), "queue" (involves non-approved)
+	CreatorID int64
+	Limit     int
+	Offset    int
+}
+
+// DuplicateCounts summarizes open duplicate pairs across match kinds and scopes.
+type DuplicateCounts struct {
+	Total       int
+	Duplicates  int
+	Similar     int
+	LibraryOnly int
+	Queue       int
+}
+
+// QueueChunk counts non-duplicate active queue items for one (platform, media_type) bucket.
+type QueueChunk struct {
+	Platform  string
+	MediaType string
+	Count     int
+}
+
+// CategoryChunk counts non-duplicate active queue items belonging to one category.
+type CategoryChunk struct {
+	Category Category
+	Count    int
+}
+
 // ItemFilter filters queue or library item listings.
 type ItemFilter struct {
-	Statuses       []string
-	CreatorID      int64
-	CreatorSlug    string
-	Platform       string
-	MediaType      string
-	CategoryIDs    []int64
-	Category       string // category slug
-	Query          string
-	Sort           string // newest, approved, oldest, title, creator
-	OnlyDuplicates bool
-	Limit          int
-	Offset         int
+	Statuses          []string
+	CreatorID         int64
+	CreatorSlug       string
+	Platform          string
+	MediaType         string
+	CategoryIDs       []int64
+	Category          string // category slug
+	Query             string
+	Sort              string // newest, approved, oldest, title, creator
+	OnlyDuplicates    bool
+	ExcludeDuplicates bool
+	Limit             int
+	Offset            int
 }
 
 // UpsertItemInput holds metadata discovered for a new incoming item.
@@ -248,15 +310,17 @@ type UpsertItemInput struct {
 
 // Counts summarizes item counts across statuses for navigation badges.
 type Counts struct {
-	Pending           int
-	Downloading       int
-	Approved          int
-	Failed            int
-	Rejected          int
-	FlaggedDuplicates int
-	Creators          int
-	Sources           int
-	Categories        int
+	Pending            int
+	Downloading        int
+	Approved           int
+	Failed             int
+	Rejected           int
+	QueueClean         int
+	OpenDuplicatePairs int
+	FlaggedDuplicates  int
+	Creators           int
+	Sources            int
+	Categories         int
 }
 
 // RejectCleanup lists relative paths under MEDIA_DIR to remove after rejection.

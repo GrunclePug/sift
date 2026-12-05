@@ -172,6 +172,24 @@ func TestComparePerceptualVideoRules(t *testing.T) {
 	if ok, _, _ := ComparePerceptual("bad", 10, vOrig, 10); ok {
 		t.Errorf("malformed hash should not match")
 	}
+
+	// Similarity mode catches moderate differences (11-bit image diff, trimmed video) while strict mode skips them.
+	imgA := "i:0000000000000000"
+	imgSimilar := "i:00000000000007ff" // 11 bits different (outside <=8 duplicate, inside <=14 similar)
+	if ok, _, _, _ := ComparePerceptualMode(imgA, 0, imgSimilar, 0, false); ok {
+		t.Errorf("strict mode should not match 11-bit diff image")
+	}
+	if ok, score, kind, _ := ComparePerceptualMode(imgA, 0, imgSimilar, 0, true); !ok || kind != "similar" || score < 80 {
+		t.Errorf("similar mode should match 11-bit diff image: ok=%v kind=%q score=%d", ok, kind, score)
+	}
+
+	// Trimmed video (4.5s duration gap on 20s clip, identical frames) rejected by strict duplicate mode, matched by similar mode.
+	if ok, _, _, _ := ComparePerceptualMode(vOrig, 20.0, vOrig, 15.5, false); ok {
+		t.Errorf("strict mode should reject 4.5s duration gap on 20s video")
+	}
+	if ok, _, kind, _ := ComparePerceptualMode(vOrig, 20.0, vOrig, 15.5, true); !ok || kind != "similar" {
+		t.Errorf("similar mode should match trimmed video: ok=%v kind=%q", ok, kind)
+	}
 }
 
 func TestVideoPHashWithFFmpeg(t *testing.T) {

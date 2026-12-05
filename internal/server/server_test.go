@@ -328,62 +328,109 @@ func TestDuplicateQueueRoutes(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// GET /queue?status=duplicates shows flagged items and excludes unique ones.
+	// GET /queue shows clean chunks and Review Deck, completely excluding flagged duplicates.
 	rec := httptest.NewRecorder()
-	srv.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/queue?status=duplicates", nil))
+	srv.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/queue", nil))
 	if rec.Code != http.StatusOK {
-		t.Fatalf("GET /queue?status=duplicates = %d", rec.Code)
+		t.Fatalf("GET /queue = %d", rec.Code)
 	}
-	html := rec.Body.String()
-	if !strings.Contains(html, "Higher Quality Crosspost") || !strings.Contains(html, "Original Copy") || !strings.Contains(html, "Reject All Flagged Duplicates") {
-		t.Errorf("duplicates queue page missing expected comparison content")
+	qHTML := rec.Body.String()
+	if !strings.Contains(qHTML, "Brand New Post") || !strings.Contains(qHTML, "X Images") || !strings.Contains(qHTML, `data-deck="queue"`) {
+		t.Errorf("clean queue review page missing expected chunk or review deck content")
 	}
-	if strings.Contains(html, "Brand New Post") {
-		t.Errorf("duplicates filter should exclude non-duplicate items")
+	if strings.Contains(qHTML, "Higher Quality Crosspost") || strings.Contains(qHTML, "Redundant Copy") {
+		t.Errorf("flagged duplicates must be excluded from main /queue chunks")
 	}
 
-	// POST /queue/{id}/replace via HTMX approves dup1 and retires orig.
-	repReq := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/queue/%d/replace", dup1.ID), nil)
-	repReq.Header.Set("HX-Request", "true")
+	// Legacy GET /queue?status=duplicates redirects cleanly to /duplicates.
 	rec = httptest.NewRecorder()
-	srv.ServeHTTP(rec, repReq)
-	if rec.Code != http.StatusOK || rec.Body.Len() != 0 {
-		t.Fatalf("POST /queue/{id}/replace = %d body=%q", rec.Code, rec.Body.String())
+	srv.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/queue?status=duplicates", nil))
+	if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/duplicates" {
+		t.Fatalf("GET /queue?status=duplicates = %d loc=%q, want 303 /duplicates", rec.Code, rec.Header().Get("Location"))
+	}
+
+	// GET /duplicates renders side-by-side comparison deck with prominent resolutions and Keep Left / Keep Both / Keep Right.
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/duplicates", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /duplicates = %d", rec.Code)
+	}
+	dHTML := rec.Body.String()
+	for _, want := range []string{"Higher Quality Crosspost", "Original Copy", "640 × 360", "Keep Left", "Keep Both", "Keep Right", "Scan Library"} {
+		if !strings.Contains(dHTML, want) {
+			t.Errorf("/duplicates missing %q", want)
+		}
+	}
+
+	// Resolve first pair (orig vs dup1) via POST /duplicates/{id}/resolve with action=keep_right.
+	pairs, _, err := st.ListDuplicatePairs(ctx, store.DuplicatePairFilter{})
+	if err != nil || len(pairs) != 2 {
+		t.Fatalf("expected 2 open duplicate pairs, got %d err=%v", len(pairs), err)
+	}
+	var pair1 store.DuplicatePair
+	for _, p := range pairs {
+		if p.RightItemID == dup1.ID {
+			pair1 = p
+		}
+	}
+	if pair1.ID == 0 {
+		t.Fatalf("did not find pair for dup1 in %+v", pairs)
+	}
+
+	resReq := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/duplicates/%d/resolve", pair1.ID), strings.NewReader("action=keep_right"))
+	resReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	resReq.Header.Set("HX-Request", "true")
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, resReq)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /duplicates/{id}/resolve = %d body=%q", rec.Code, rec.Body.String())
+	}
+	// orig was also referenced by dup2's pair, so HX-Refresh should trigger cleanly!
+	if rec.Header().Get("HX-Refresh") != "true" {
+		t.Errorf("expected HX-Refresh=true when retiring item referenced by another open pair")
 	}
 	if _, err := st.GetItem(ctx, orig.ID); err != store.ErrNotFound {
-		t.Errorf("orig item %d should be removed after replace, err=%v", orig.ID, err)
+		t.Errorf("orig item %d should be removed after keep_right, err=%v", orig.ID, err)
 	}
 	gotDup1, err := st.GetItem(ctx, dup1.ID)
 	if err != nil || gotDup1.Status != store.StatusApproved {
 		t.Fatalf("dup1 status = %q err=%v, want approved", gotDup1.Status, err)
 	}
 
-	// dup2 should automatically repoint from retired orig to the replacement dup1.
-	gotDup2Before, err := st.GetItem(ctx, dup2.ID)
-	if err != nil || gotDup2Before.DupOfItemID != dup1.ID {
-		t.Fatalf("dup2 should repoint to replacement %d, got dup_of_item_id=%d err=%v", dup1.ID, gotDup2Before.DupOfItemID, err)
+	// dup2's pair should have repointed cleanly onto dup1.
+	remPairs, _, err := st.ListDuplicatePairs(ctx, store.DuplicatePairFilter{})
+	if err != nil || len(remPairs) != 1 || remPairs[0].LeftItemID != dup1.ID || remPairs[0].RightItemID != dup2.ID {
+		t.Fatalf("expected remaining pair (dup1=%d, dup2=%d), got %+v err=%v", dup1.ID, dup2.ID, remPairs, err)
 	}
 
-	// POST /queue/reject-duplicates rejects dup2 and leaves unique pending.
+	// POST /duplicates/reject-incoming rejects dup2 (since dup1 is approved) and leaves unique pending.
 	rec = httptest.NewRecorder()
-	srv.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/queue/reject-duplicates", nil))
+	srv.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/duplicates/reject-incoming", nil))
 	if rec.Code != http.StatusSeeOther {
-		t.Fatalf("POST /queue/reject-duplicates = %d, want 303", rec.Code)
+		t.Fatalf("POST /duplicates/reject-incoming = %d, want 303", rec.Code)
 	}
-	gotDup2, err := st.GetItem(ctx, dup2.ID)
-	if err != nil || gotDup2.Status != store.StatusRejected {
-		t.Errorf("dup2 status = %q err=%v, want rejected", gotDup2.Status, err)
+	if _, err := st.GetItem(ctx, dup2.ID); err != store.ErrNotFound {
+		t.Errorf("dup2 should be retired after reject-incoming, err=%v", err)
 	}
 	gotUnique, err := st.GetItem(ctx, unique.ID)
 	if err != nil || gotUnique.Status != store.StatusPending {
 		t.Errorf("unique item should remain pending, got status=%q err=%v", gotUnique.Status, err)
 	}
 
-	// POST /jobs/index queues a background index job and redirects.
+	// POST /duplicates/scan with mode=similar queues a background scan job and redirects.
+	scanReq := httptest.NewRequest(http.MethodPost, "/duplicates/scan", strings.NewReader("mode=similar"))
+	scanReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	rec = httptest.NewRecorder()
-	srv.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/jobs/index", nil))
+	srv.ServeHTTP(rec, scanReq)
 	if rec.Code != http.StatusSeeOther {
-		t.Fatalf("POST /jobs/index = %d, want 303", rec.Code)
+		t.Fatalf("POST /duplicates/scan = %d, want 303", rec.Code)
+	}
+
+	// POST /duplicates/clear-similar redirects cleanly.
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/duplicates/clear-similar", nil))
+	if rec.Code != http.StatusSeeOther {
+		t.Fatalf("POST /duplicates/clear-similar = %d, want 303", rec.Code)
 	}
 
 	// Pulled source renders Full Rescan button on /creators and accepts full=1 POST.

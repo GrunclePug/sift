@@ -9,92 +9,383 @@ import (
 
 templ QueuePage(d QueuePageData) {
 	@Layout(d.Layout) {
-		<div class="flex flex-wrap items-center justify-between gap-3 mb-4">
+		<div class="flex flex-wrap items-center justify-between gap-3 mb-3">
 			<div>
 				<h1 class="text-lg font-semibold">Approval Queue</h1>
 				<p class="text-xs text-mute font-mono">
-					{ strconv.Itoa(d.Total) } item(s) · keys: j/k move · a approve · r reject · space preview
+					if d.Filter.View == "list" {
+						{ strconv.Itoa(d.Total) } item(s) · keys: j/k move · a approve · r reject · space preview
+					} else {
+						{ strconv.Itoa(d.Total) } item(s) · keys: j/k prev/next · a approve · r reject · space play/pause · m mute
+					}
 				</p>
 			</div>
 			<div class="flex flex-wrap items-center gap-2">
-				<form method="post" action="/jobs/index">
-					<button type="submit" class="btn">Scan Duplicates</button>
-				</form>
-				if d.Layout.Counts.FlaggedDuplicates > 0 {
-					<form method="post" action="/queue/reject-duplicates" onsubmit="return confirm('Reject all flagged duplicates matching this filter and block their links?');">
-						<input type="hidden" name="creator" value={ strconv.FormatInt(d.Filter.CreatorID, 10) }/>
-						<input type="hidden" name="platform" value={ d.Filter.Platform }/>
-						<input type="hidden" name="type" value={ d.Filter.MediaType }/>
-						<input type="hidden" name="q" value={ d.Filter.Query }/>
-						<button type="submit" class="btn btn-bad">Reject All Flagged Duplicates ({ strconv.Itoa(d.Layout.Counts.FlaggedDuplicates) })</button>
-					</form>
+				<div class="inline-flex border border-line-strong bg-well">
+					<a
+						href={ templ.SafeURL(QueueURL(d.Filter, d.Filter.Platform, d.Filter.MediaType, d.Filter.CategoryID, "review")) }
+						class={
+							"px-2.5 py-1 text-xs font-medium",
+							templ.KV("bg-accent text-white", d.Filter.View != "list"),
+							templ.KV("text-mute hover:text-ink", d.Filter.View == "list"),
+						}
+					>
+						Review
+					</a>
+					<a
+						href={ templ.SafeURL(QueueURL(d.Filter, d.Filter.Platform, d.Filter.MediaType, d.Filter.CategoryID, "list")) }
+						class={
+							"px-2.5 py-1 text-xs font-medium",
+							templ.KV("bg-accent text-white", d.Filter.View == "list"),
+							templ.KV("text-mute hover:text-ink", d.Filter.View != "list"),
+						}
+					>
+						List
+					</a>
+				</div>
+				if d.Layout.Counts.OpenDuplicatePairs > 0 {
+					<a href="/duplicates" class="btn border-warn text-warn hover:bg-warn/10">
+						Duplicates ({ strconv.Itoa(d.Layout.Counts.OpenDuplicatePairs) }) →
+					</a>
 				}
 				if d.Total > 0 {
-					<form method="post" action="/queue/approve-all" onsubmit="return confirm('Approve all matching pending items?');">
+					<form method="post" action="/queue/approve-all" onsubmit="return confirm('Approve all clean pending items in this chunk?');">
 						<input type="hidden" name="creator" value={ strconv.FormatInt(d.Filter.CreatorID, 10) }/>
+						<input type="hidden" name="cat" value={ strconv.FormatInt(d.Filter.CategoryID, 10) }/>
 						<input type="hidden" name="platform" value={ d.Filter.Platform }/>
 						<input type="hidden" name="type" value={ d.Filter.MediaType }/>
 						<input type="hidden" name="q" value={ d.Filter.Query }/>
-						<button type="submit" class="btn btn-good">Approve All Shown</button>
+						<input type="hidden" name="return_to" value={ QueueURL(d.Filter, d.Filter.Platform, d.Filter.MediaType, d.Filter.CategoryID, d.Filter.View) }/>
+						<button type="submit" class="btn btn-good">Approve Chunk ({ strconv.Itoa(d.Total) })</button>
 					</form>
 				}
 			</div>
 		</div>
-		<form method="get" action="/queue" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-2 mb-4 p-3 bg-panel border border-line">
-			<select name="status">
-				<option value="active" selected?={ d.Filter.Status == "" || d.Filter.Status == "active" }>Pending / Downloading / Failed</option>
-				<option value="duplicates" selected?={ d.Filter.Status == "duplicates" }>Flagged duplicates ({ strconv.Itoa(d.Layout.Counts.FlaggedDuplicates) })</option>
-				<option value="pending" selected?={ d.Filter.Status == "pending" }>Pending only</option>
-				<option value="downloading" selected?={ d.Filter.Status == "downloading" }>Downloading</option>
-				<option value="failed" selected?={ d.Filter.Status == "failed" }>Failed</option>
-			</select>
-			<select name="creator">
-				<option value="">All creators</option>
-				for _, c := range d.Creators {
-					<option value={ strconv.FormatInt(c.ID, 10) } selected?={ d.Filter.CreatorID == c.ID }>{ c.Name }</option>
+		<!-- Chunks split by Source × Media Type and Categories -->
+		<section class="mb-4 p-3 bg-panel border border-line space-y-2.5">
+			<div class="flex flex-wrap items-center gap-1.5">
+				<span class="text-[11px] font-mono uppercase text-faint mr-1">Chunks:</span>
+				<a
+					href={ templ.SafeURL(QueueURL(d.Filter, "", "", d.Filter.CategoryID, d.Filter.View)) }
+					class={
+						"inline-flex items-center gap-1.5 px-2.5 py-1 text-xs border transition-colors",
+						templ.KV("border-accent bg-accent/15 text-ink font-medium", d.Filter.Platform == "" && d.Filter.MediaType == ""),
+						templ.KV("border-line bg-well text-mute hover:text-ink hover:border-line-strong", d.Filter.Platform != "" || d.Filter.MediaType != ""),
+					}
+				>
+					<span>All Clean</span>
+					<span class="font-mono text-[11px] text-faint">{ strconv.Itoa(chunkTotal(d.Chunks)) }</span>
+				</a>
+				for _, ch := range d.Chunks {
+					<a
+						href={ templ.SafeURL(QueueURL(d.Filter, ch.Platform, ch.MediaType, d.Filter.CategoryID, d.Filter.View)) }
+						class={
+							"inline-flex items-center gap-1.5 px-2.5 py-1 text-xs border transition-colors",
+							templ.KV("border-accent bg-accent/15 text-ink font-medium", d.Filter.Platform == ch.Platform && d.Filter.MediaType == ch.MediaType),
+							templ.KV("border-line bg-well text-mute hover:text-ink hover:border-line-strong", d.Filter.Platform != ch.Platform || d.Filter.MediaType != ch.MediaType),
+						}
+					>
+						<span>{ ChunkLabel(ch.Platform, ch.MediaType) }</span>
+						<span class="font-mono text-[11px] text-faint">{ strconv.Itoa(ch.Count) }</span>
+					</a>
 				}
-			</select>
-			<select name="platform">
-				<option value="">All platforms</option>
-				<option value="youtube" selected?={ d.Filter.Platform == "youtube" }>YouTube</option>
-				<option value="twitter" selected?={ d.Filter.Platform == "twitter" }>Twitter / X</option>
-				<option value="instagram" selected?={ d.Filter.Platform == "instagram" }>Instagram</option>
-				<option value="generic" selected?={ d.Filter.Platform == "generic" }>Generic</option>
-			</select>
-			<select name="type">
-				<option value="">All types</option>
-				<option value="video" selected?={ d.Filter.MediaType == "video" }>Videos</option>
-				<option value="short" selected?={ d.Filter.MediaType == "short" }>Shorts</option>
-				<option value="image" selected?={ d.Filter.MediaType == "image" }>Images</option>
-			</select>
-			<input type="search" name="q" value={ d.Filter.Query } placeholder="Search title, creator, URL..."/>
-			<div class="flex gap-2">
-				<button type="submit" class="btn btn-primary flex-1 justify-center">Filter</button>
-				<a href="/queue" class="btn justify-center">Reset</a>
 			</div>
-		</form>
+			if len(d.CategoryChunks) > 0 {
+				<div class="flex flex-wrap items-center gap-1.5 pt-2 border-t border-line">
+					<span class="text-[11px] font-mono uppercase text-faint mr-1">Categories:</span>
+					<a
+						href={ templ.SafeURL(QueueURL(d.Filter, d.Filter.Platform, d.Filter.MediaType, 0, d.Filter.View)) }
+						class={
+							"inline-flex items-center gap-1.5 px-2 py-0.5 text-xs border",
+							templ.KV("border-accent bg-accent/15 text-ink font-medium", d.Filter.CategoryID == 0),
+							templ.KV("border-line bg-well text-mute hover:text-ink", d.Filter.CategoryID != 0),
+						}
+					>
+						All
+					</a>
+					for _, cc := range d.CategoryChunks {
+						<a
+							href={ templ.SafeURL(QueueURL(d.Filter, d.Filter.Platform, d.Filter.MediaType, cc.Category.ID, d.Filter.View)) }
+							class={
+								"inline-flex items-center gap-1.5 px-2 py-0.5 text-xs border",
+								templ.KV("border-accent bg-accent/15 text-ink font-medium", d.Filter.CategoryID == cc.Category.ID),
+								templ.KV("border-line bg-well text-mute hover:text-ink", d.Filter.CategoryID != cc.Category.ID),
+							}
+						>
+							<span class="w-2 h-2 inline-block" style={ "background-color:" + cc.Category.Color }></span>
+							<span>{ cc.Category.Name }</span>
+							<span class="font-mono text-[11px] text-faint">{ strconv.Itoa(cc.Count) }</span>
+						</a>
+					}
+				</div>
+			}
+			<form method="get" action="/queue" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2 pt-2 border-t border-line">
+				<input type="hidden" name="view" value={ d.Filter.View }/>
+				if d.Filter.Platform != "" {
+					<input type="hidden" name="platform" value={ d.Filter.Platform }/>
+				}
+				if d.Filter.MediaType != "" {
+					<input type="hidden" name="type" value={ d.Filter.MediaType }/>
+				}
+				if d.Filter.CategoryID > 0 {
+					<input type="hidden" name="cat" value={ strconv.FormatInt(d.Filter.CategoryID, 10) }/>
+				}
+				<select name="creator" class="text-xs">
+					<option value="">All creators</option>
+					for _, c := range d.Creators {
+						<option value={ strconv.FormatInt(c.ID, 10) } selected?={ d.Filter.CreatorID == c.ID }>{ c.Name }</option>
+					}
+				</select>
+				<select name="status" class="text-xs">
+					<option value="active" selected?={ d.Filter.Status == "" || d.Filter.Status == "active" }>Pending / Downloading / Failed</option>
+					<option value="pending" selected?={ d.Filter.Status == "pending" }>Pending only</option>
+					<option value="downloading" selected?={ d.Filter.Status == "downloading" }>Downloading</option>
+					<option value="failed" selected?={ d.Filter.Status == "failed" }>Failed</option>
+				</select>
+				<input type="search" name="q" value={ d.Filter.Query } placeholder="Search title, creator, URL..." class="text-xs lg:col-span-2"/>
+				<div class="flex gap-2">
+					<button type="submit" class="btn btn-primary flex-1 justify-center">Filter</button>
+					<a href={ templ.SafeURL(QueueURL(QueueFilterState{}, "", "", 0, d.Filter.View)) } class="btn justify-center">Reset</a>
+				</div>
+			</form>
+		</section>
 		if len(d.Items) == 0 {
-			<div class="p-8 border border-line bg-panel text-center">
-				<p class="text-sm text-mute mb-3">Queue is empty for the current filter.</p>
-				<a href="/creators" class="btn btn-primary">Manage Creators &amp; Sources</a>
+			<div class="p-8 border border-line bg-panel text-center space-y-3">
+				<p class="text-sm text-mute">No clean items waiting in this chunk.</p>
+				<div class="flex flex-wrap items-center justify-center gap-2">
+					if d.Layout.Counts.OpenDuplicatePairs > 0 {
+						<a href="/duplicates" class="btn border-warn text-warn hover:bg-warn/10">Review { strconv.Itoa(d.Layout.Counts.OpenDuplicatePairs) } Duplicate Pair(s)</a>
+					}
+					if d.Filter.Platform != "" || d.Filter.MediaType != "" || d.Filter.CategoryID > 0 || d.Filter.CreatorID > 0 || d.Filter.Query != "" {
+						<a href="/queue" class="btn">Show All Clean</a>
+					}
+					<a href="/creators" class="btn btn-primary">Manage Creators &amp; Sources</a>
+				</div>
 			</div>
-		} else {
+		} else if d.Filter.View == "list" {
 			<div id="queue-list" class="space-y-3">
 				for idx, it := range d.Items {
 					@QueueCard(it, d.Categories, idx == 0)
 				}
 			</div>
+		} else {
+			@QueueReviewDeck(d)
 		}
 	}
+}
+
+templ QueueReviewDeck(d QueuePageData) {
+	<section
+		id="review-deck"
+		data-deck="queue"
+		data-total={ strconv.Itoa(d.Total) }
+		data-has-more={ strconv.FormatBool(d.HasMore) }
+		class="border border-line bg-panel"
+	>
+		<div class="px-3 py-2 border-b border-line bg-raised flex flex-wrap items-center justify-between gap-2">
+			<div class="flex items-center gap-2.5 text-xs font-mono">
+				<span data-deck-counter class="text-ink font-semibold">1 / { strconv.Itoa(d.Total) }</span>
+				if d.Filter.Platform != "" && d.Filter.MediaType != "" {
+					<span class="badge text-accent border-accent">{ ChunkLabel(d.Filter.Platform, d.Filter.MediaType) }</span>
+				} else if d.Filter.Platform != "" {
+					<span class="badge text-accent border-accent">{ PlatformLabel(d.Filter.Platform) }</span>
+				}
+			</div>
+			<div class="flex items-center gap-2">
+				<button type="button" data-deck-mute class="btn text-xs">Sound: On (M)</button>
+				<button type="button" data-deck-prev class="btn text-xs">← Prev (K)</button>
+				<button type="button" data-deck-next class="btn text-xs">Next (J) →</button>
+			</div>
+		</div>
+		<div id="review-deck-slides">
+			for idx, it := range d.Items {
+				@QueueReviewSlide(it, d.Categories, idx == 0, QueueURL(d.Filter, d.Filter.Platform, d.Filter.MediaType, d.Filter.CategoryID, "review"))
+			}
+		</div>
+		<div id="deck-empty-state" class="hidden p-10 text-center space-y-3">
+			<p class="text-base font-medium text-ink">Chunk complete!</p>
+			<p class="text-xs text-mute">Every item in this view has been triaged.</p>
+			<div class="flex flex-wrap items-center justify-center gap-2">
+				<a href="/queue" class="btn btn-primary">Next Chunk</a>
+				if d.Layout.Counts.OpenDuplicatePairs > 0 {
+					<a href="/duplicates" class="btn border-warn text-warn hover:bg-warn/10">Review Duplicates ({ strconv.Itoa(d.Layout.Counts.OpenDuplicatePairs) })</a>
+				}
+				<a href="/library" class="btn">Open Library</a>
+			</div>
+		</div>
+	</section>
+}
+
+templ QueueReviewSlide(it store.Item, categories []store.Category, active bool, returnURL string) {
+	<article
+		id={ fmt.Sprintf("review-slide-%d", it.ID) }
+		data-item-id={ strconv.FormatInt(it.ID, 10) }
+		class={
+			"review-slide",
+			templ.KV("is-active", active),
+			templ.KV("hidden", !active),
+		}
+	>
+		<!-- Full-size inline media stage -->
+		<div class="relative bg-well h-[60vh] min-h-[340px] max-h-[680px] flex items-center justify-center overflow-hidden border-b border-line">
+			if PreviewSrc(it) != "" {
+				<div
+					class="review-media-slot w-full h-full flex items-center justify-center"
+					data-lazy-kind={ PreviewKind(it) }
+					data-lazy-src={ PreviewSrc(it) }
+					data-lazy-poster={ thumbURLIfAny(it) }
+					data-lazy-alt={ it.Title }
+					data-hydrated={ strconv.FormatBool(active) }
+				>
+					if active {
+						if PreviewKind(it) == "video" {
+							<video
+								src={ PreviewSrc(it) }
+								poster={ thumbURLIfAny(it) }
+								controls
+								loop
+								playsinline
+								class="max-h-full max-w-full bg-black"
+							></video>
+						} else {
+							<img
+								src={ PreviewSrc(it) }
+								alt={ it.Title }
+								class="max-h-full max-w-full object-contain"
+							/>
+						}
+					}
+				</div>
+			} else {
+				<div class="text-center p-6 space-y-2">
+					<div class="text-sm font-mono text-mute">{ MediaTypeLabelForPlatform(it.Platform, it.MediaType) }</div>
+					<div class="text-xs font-mono text-warn">No cached thumbnail — downloads full video on approve</div>
+				</div>
+			}
+			<!-- Corner metadata badges -->
+			<div class="absolute top-2 left-2 flex flex-wrap items-center gap-1.5 pointer-events-none">
+				<span class="badge bg-black/80 text-ink border-line-strong">{ PlatformLabel(it.Platform) }</span>
+				<span class="badge bg-black/80 text-ink border-line-strong">{ MediaTypeLabelForPlatform(it.Platform, it.MediaType) }</span>
+				if res := FormatResolutionPretty(it.Width, it.Height); it.Width > 0 && it.Height > 0 {
+					<span class="badge bg-black/85 text-ink border-accent font-semibold text-xs">{ res }</span>
+				}
+				if it.StagedPath != "" {
+					<span class="badge bg-black/80 text-good border-good/60">Staged</span>
+				} else {
+					<span class="badge bg-black/80 text-warn border-warn/60">Downloads on Approve</span>
+				}
+			</div>
+			<div class="absolute top-2 right-2 flex items-center gap-1.5 pointer-events-none">
+				if dur := FormatDuration(it.DurationSeconds); dur != "" {
+					<span class="badge bg-black/85 text-ink border-line-strong text-xs">{ dur }</span>
+				}
+				if sz := FormatBytes(it.FileSize); sz != "" {
+					<span class="badge bg-black/85 text-mute border-line-strong">{ sz }</span>
+				}
+			</div>
+		</div>
+		<!-- Primary direct triage controls -->
+		<div class="p-3 bg-raised border-b border-line flex flex-wrap items-center justify-center gap-3">
+			<form
+				id={ fmt.Sprintf("review-approve-form-%d", it.ID) }
+				method="post"
+				action={ templ.SafeURL(fmt.Sprintf("/queue/%d/approve", it.ID)) }
+				hx-post={ fmt.Sprintf("/queue/%d/approve", it.ID) }
+				hx-target={ fmt.Sprintf("#review-slide-%d", it.ID) }
+				hx-swap="outerHTML"
+				class="flex-1 max-w-xs"
+			>
+				<input type="hidden" name="categories_submitted" value="1"/>
+				<input type="hidden" name="view" value="review"/>
+				<input type="hidden" name="return_to" value={ returnURL }/>
+				<button
+					type="submit"
+					data-action="approve"
+					class="btn btn-good w-full justify-center py-2.5 text-sm font-semibold"
+					disabled?={ it.Status == store.StatusDownloading }
+				>
+					if it.Status == store.StatusFailed {
+						Retry Approve (A)
+					} else if it.Status == store.StatusDownloading {
+						Downloading...
+					} else if it.StagedPath != "" {
+						Approve (A)
+					} else {
+						Approve &amp; Download (A)
+					}
+				</button>
+			</form>
+			<form
+				method="post"
+				action={ templ.SafeURL(fmt.Sprintf("/queue/%d/reject", it.ID)) }
+				hx-post={ fmt.Sprintf("/queue/%d/reject", it.ID) }
+				hx-target={ fmt.Sprintf("#review-slide-%d", it.ID) }
+				hx-swap="outerHTML"
+				class="flex-1 max-w-xs"
+			>
+				<input type="hidden" name="return_to" value={ returnURL }/>
+				<button
+					type="submit"
+					data-action="reject"
+					class="btn btn-bad w-full justify-center py-2.5 text-sm font-semibold"
+				>
+					Reject (R)
+				</button>
+			</form>
+		</div>
+		<!-- Metadata & category tags -->
+		<div class="p-3 space-y-2">
+			<div class="flex flex-wrap items-center justify-between gap-2">
+				<div class="min-w-0 flex items-center gap-2 flex-wrap">
+					<span class="text-sm font-semibold text-ink">{ it.CreatorName }</span>
+					if dt := FormatDate(it.PublishedAt); dt != "" {
+						<span class="text-xs font-mono text-mute">{ dt }</span>
+					}
+					if it.Status == store.StatusDownloading {
+						<span class="badge text-accent border-accent">Downloading...</span>
+					} else if it.Status == store.StatusFailed {
+						<span class="badge text-bad border-bad">Failed</span>
+					}
+				</div>
+				<a href={ templ.SafeURL(it.SourceURL) } target="_blank" rel="noopener noreferrer" class="text-xs font-mono text-faint hover:text-accent underline truncate max-w-md">
+					{ it.SourceURL }
+				</a>
+			</div>
+			<h2 class="text-sm font-medium text-ink break-words">{ it.Title }</h2>
+			if it.Description != "" && it.Description != it.Title {
+				<p class="text-xs text-mute line-clamp-2 break-words">{ it.Description }</p>
+			}
+			if it.ErrorMessage != "" {
+				<div class="text-xs font-mono text-bad bg-bad/10 border border-bad/40 px-2 py-1 break-words">
+					{ it.ErrorMessage }
+				</div>
+			}
+			if len(categories) > 0 {
+				<div class="flex flex-wrap gap-1.5 pt-1">
+					for _, cat := range categories {
+						<label class="inline-flex items-center gap-1.5 px-2 py-0.5 text-xs border border-line bg-well cursor-pointer hover:border-line-strong">
+							<input
+								type="checkbox"
+								name="category_id"
+								value={ strconv.FormatInt(cat.ID, 10) }
+								form={ fmt.Sprintf("review-approve-form-%d", it.ID) }
+								checked?={ HasCategory(it.Categories, cat.ID) }
+							/>
+							<span class="w-2 h-2 inline-block" style={ "background-color:" + cat.Color }></span>
+							<span>{ cat.Name }</span>
+						</label>
+					}
+				</div>
+			}
+		</div>
+	</article>
 }
 
 templ QueueCard(it store.Item, categories []store.Category, focused bool) {
 	<article
 		id={ fmt.Sprintf("queue-item-%d", it.ID) }
 		class={
-			"queue-card border bg-panel p-3 grid grid-cols-1 md:grid-cols-[220px_1fr_190px] gap-4 items-start",
-			templ.KV("border-warn/80", it.DupOfItemID > 0 || it.DupOfRejectedID > 0),
-			templ.KV("border-line", it.DupOfItemID == 0 && it.DupOfRejectedID == 0),
+			"queue-card border border-line bg-panel p-3 grid grid-cols-1 md:grid-cols-[220px_1fr_190px] gap-4 items-start",
 			templ.KV("is-focused", focused),
 		}
 	>
@@ -116,7 +407,7 @@ templ QueueCard(it store.Item, categories []store.Category, focused bool) {
 						<div class="text-xs font-mono text-mute">Click to preview</div>
 					}
 					<div class="absolute bottom-1 left-1 flex items-center gap-1">
-						<span class="badge">{ MediaTypeLabel(it.MediaType) }</span>
+						<span class="badge">{ MediaTypeLabelForPlatform(it.Platform, it.MediaType) }</span>
 						if it.StagedPath != "" {
 							<span class="badge text-good border-good/60">Staged</span>
 						} else {
@@ -129,7 +420,7 @@ templ QueueCard(it store.Item, categories []store.Category, focused bool) {
 				</button>
 			} else {
 				<div class="text-center p-2">
-					<div class="text-xs font-mono text-faint">{ MediaTypeLabel(it.MediaType) }</div>
+					<div class="text-xs font-mono text-faint">{ MediaTypeLabelForPlatform(it.Platform, it.MediaType) }</div>
 					<div class="text-[11px] font-mono text-warn mt-1">Downloads on approve</div>
 				</div>
 			}
@@ -142,7 +433,7 @@ templ QueueCard(it store.Item, categories []store.Category, focused bool) {
 					<span class="text-xs font-mono text-mute">{ dt }</span>
 				}
 				if res := FormatResolution(it.Width, it.Height); res != "" {
-					<span class="text-xs font-mono text-faint">{ res }</span>
+					<span class="badge text-ink border-line-strong">{ res }</span>
 				}
 				if sz := FormatBytes(it.FileSize); sz != "" {
 					<span class="text-xs font-mono text-faint">{ sz }</span>
@@ -162,59 +453,6 @@ templ QueueCard(it store.Item, categories []store.Category, focused bool) {
 					{ it.SourceURL }
 				</a>
 			</div>
-			if it.DupItem != nil {
-				<div class="p-2 border border-warn/60 bg-warn/10 flex items-center gap-3">
-					<div class="w-24 aspect-video bg-well border border-line shrink-0 overflow-hidden flex items-center justify-center">
-						if it.DupItem.ThumbPath != "" {
-							<button
-								type="button"
-								class="w-full h-full block cursor-pointer"
-								data-preview-src={ fmt.Sprintf("/media/%d/file", it.DupItem.ID) }
-								data-preview-kind={ dupPreviewKind(it.DupItem) }
-								data-preview-title={ it.DupItem.Title }
-								data-preview-url={ it.DupItem.SourceURL }
-							>
-								<img src={ fmt.Sprintf("/media/%d/thumb", it.DupItem.ID) } alt={ it.DupItem.Title } class="w-full h-full object-cover" loading="lazy"/>
-							</button>
-						} else if it.DupItem.MediaType == store.MediaImage {
-							<img src={ fmt.Sprintf("/media/%d/file", it.DupItem.ID) } alt={ it.DupItem.Title } class="w-full h-full object-cover" loading="lazy"/>
-						} else {
-							<span class="text-[10px] font-mono text-faint">#{ strconv.FormatInt(it.DupItem.ID, 10) }</span>
-						}
-					</div>
-					<div class="min-w-0 text-xs space-y-0.5">
-						<div class="font-mono text-warn font-medium">
-							Possible duplicate ({ strconv.Itoa(it.DupScore) }% match) of
-							if it.DupItem.Status == store.StatusApproved {
-								<a href={ templ.SafeURL(fmt.Sprintf("/library/%d", it.DupItem.ID)) } target="_blank" class="underline hover:text-ink">#{ strconv.FormatInt(it.DupItem.ID, 10) }</a>
-							} else {
-								<span>#{ strconv.FormatInt(it.DupItem.ID, 10) } ({ it.DupItem.Status })</span>
-							}
-						</div>
-						<div class="text-ink truncate">{ it.DupItem.Title }</div>
-						<div class="font-mono text-[11px] text-mute flex flex-wrap gap-2">
-							<span>{ PlatformLabel(it.DupItem.Platform) }</span>
-							if res := FormatResolution(it.DupItem.Width, it.DupItem.Height); res != "" {
-								<span>{ res }</span>
-							}
-							if dur := FormatDuration(it.DupItem.DurationSeconds); dur != "" {
-								<span>{ dur }</span>
-							}
-							if sz := FormatBytes(it.DupItem.FileSize); sz != "" {
-								<span>{ sz }</span>
-							}
-						</div>
-					</div>
-				</div>
-			} else if it.DupRejected != nil {
-				<div class="p-2 border border-bad/60 bg-bad/10 text-xs space-y-0.5">
-					<div class="font-mono text-bad font-medium">
-						Matches previously rejected item ({ strconv.Itoa(it.DupScore) }% match · { PlatformLabel(it.DupRejected.Platform) })
-					</div>
-					<div class="text-ink truncate">{ it.DupRejected.Title }</div>
-					<div class="font-mono text-[11px] text-faint truncate">{ it.DupRejected.SourceURL }</div>
-				</div>
-			}
 			if it.ErrorMessage != "" {
 				<div class="text-xs font-mono text-bad bg-bad/10 border border-bad/40 px-2 py-1 break-words">
 					{ it.ErrorMessage }
@@ -259,8 +497,6 @@ templ QueueCard(it store.Item, categories []store.Category, focused bool) {
 						Retry Approve
 					} else if it.Status == store.StatusDownloading {
 						Downloading...
-					} else if it.DupItem != nil {
-						Keep Both (A)
 					} else if it.StagedPath != "" {
 						Approve (A)
 					} else {
@@ -268,25 +504,6 @@ templ QueueCard(it store.Item, categories []store.Category, focused bool) {
 					}
 				</button>
 			</form>
-			if it.DupItem != nil && it.DupItem.Status == store.StatusApproved {
-				<form
-					method="post"
-					action={ templ.SafeURL(fmt.Sprintf("/queue/%d/replace", it.ID)) }
-					hx-post={ fmt.Sprintf("/queue/%d/replace", it.ID) }
-					hx-target={ fmt.Sprintf("#queue-item-%d", it.ID) }
-					hx-swap="outerHTML"
-					class="flex-1"
-				>
-					<button
-						type="submit"
-						class="btn w-full justify-center border-warn text-warn hover:bg-warn/10"
-						disabled?={ it.Status == store.StatusDownloading }
-						title="Keep this copy instead and remove the older lower-quality copy"
-					>
-						Replace #{ strconv.FormatInt(it.DupItem.ID, 10) }
-					</button>
-				</form>
-			}
 			<form
 				method="post"
 				action={ templ.SafeURL(fmt.Sprintf("/queue/%d/reject", it.ID)) }
@@ -306,4 +523,19 @@ templ QueueCard(it store.Item, categories []store.Category, focused bool) {
 			</form>
 		</div>
 	</article>
+}
+
+func chunkTotal(chunks []store.QueueChunk) int {
+	n := 0
+	for _, c := range chunks {
+		n += c.Count
+	}
+	return n
+}
+
+func thumbURLIfAny(it store.Item) string {
+	if it.ThumbPath != "" {
+		return fmt.Sprintf("/media/%d/thumb", it.ID)
+	}
+	return ""
 }

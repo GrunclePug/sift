@@ -16,7 +16,11 @@ import (
 	"github.com/grunclepug/sift/internal/views"
 )
 
-const libraryPerPage = 36
+const (
+	libraryPerPage  = 36
+	queueBatchLimit = 200
+	dupsBatchLimit  = 200
+)
 
 func (s *Server) handleHealthz(w http.ResponseWriter, r *http.Request) {
 	if err := s.store.Ping(r.Context()); err != nil {
@@ -53,27 +57,40 @@ func (s *Server) render(w http.ResponseWriter, r *http.Request, comp templ.Compo
 func (s *Server) handleQueue(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	statusParam := strings.TrimSpace(q.Get("status"))
+	if statusParam == "duplicates" {
+		http.Redirect(w, r, "/duplicates", http.StatusSeeOther)
+		return
+	}
 	statuses := []string{store.StatusPending, store.StatusDownloading, store.StatusFailed}
-	onlyDuplicates := false
 	switch statusParam {
 	case store.StatusPending, store.StatusDownloading, store.StatusFailed:
 		statuses = []string{statusParam}
-	case "duplicates":
-		onlyDuplicates = true
 	default:
 		statusParam = "active"
 	}
 
+	viewMode := strings.TrimSpace(q.Get("view"))
+	if viewMode != "list" {
+		viewMode = "review"
+	}
+
 	creatorID := parseInt64(q.Get("creator"))
+	categoryID := parseInt64(q.Get("cat"))
+	var catIDs []int64
+	if categoryID > 0 {
+		catIDs = []int64{categoryID}
+	}
+
 	filter := store.ItemFilter{
-		Statuses:       statuses,
-		CreatorID:      creatorID,
-		Platform:       strings.TrimSpace(q.Get("platform")),
-		MediaType:      strings.TrimSpace(q.Get("type")),
-		Query:          strings.TrimSpace(q.Get("q")),
-		Sort:           "fetched",
-		OnlyDuplicates: onlyDuplicates,
-		Limit:          100,
+		Statuses:          statuses,
+		CreatorID:         creatorID,
+		Platform:          strings.TrimSpace(q.Get("platform")),
+		MediaType:         strings.TrimSpace(q.Get("type")),
+		CategoryIDs:       catIDs,
+		Query:             strings.TrimSpace(q.Get("q")),
+		Sort:              "fetched",
+		ExcludeDuplicates: true,
+		Limit:             queueBatchLimit,
 	}
 
 	items, total, err := s.store.ListItems(r.Context(), filter)
@@ -81,21 +98,27 @@ func (s *Server) handleQueue(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "failed to load queue", http.StatusInternalServerError)
 		return
 	}
+	chunks, catChunks, _ := s.store.QueueChunks(r.Context(), statuses, creatorID, categoryID)
 	creators, _ := s.store.ListCreators(r.Context())
 	categories, _ := s.store.ListCategories(r.Context())
 
 	data := views.QueuePageData{
-		Layout:     s.layoutData(r, "Approval Queue", "queue"),
-		Items:      items,
-		Total:      total,
-		Creators:   creators,
-		Categories: categories,
+		Layout:         s.layoutData(r, "Approval Queue", "queue"),
+		Items:          items,
+		Total:          total,
+		HasMore:        total > len(items),
+		Chunks:         chunks,
+		CategoryChunks: catChunks,
+		Creators:       creators,
+		Categories:     categories,
 		Filter: views.QueueFilterState{
-			Status:    statusParam,
-			CreatorID: creatorID,
-			Platform:  filter.Platform,
-			MediaType: filter.MediaType,
-			Query:     filter.Query,
+			Status:     statusParam,
+			View:       viewMode,
+			CreatorID:  creatorID,
+			CategoryID: categoryID,
+			Platform:   filter.Platform,
+			MediaType:  filter.MediaType,
+			Query:      filter.Query,
 		},
 	}
 	s.render(w, r, views.QueuePage(data))
@@ -110,6 +133,8 @@ func (s *Server) handleApproveItem(w http.ResponseWriter, r *http.Request) {
 	_ = r.ParseForm()
 	catIDs := parseInt64Slice(r.Form["category_id"])
 	replaceCats := r.FormValue("categories_submitted") == "1"
+	viewMode := strings.TrimSpace(r.FormValue("view"))
+	retURL := safeReturnPath(r.FormValue("return_to"), "/queue")
 
 	item, err := s.manager.ApproveItem(r.Context(), id, catIDs, replaceCats)
 	if errors.Is(err, store.ErrNotFound) {
@@ -121,13 +146,13 @@ func (s *Server) handleApproveItem(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
-		redirectWith(w, r, "/queue", "", err.Error())
+		redirectWith(w, r, retURL, "", err.Error())
 		return
 	}
 
 	if isHTMX(r) {
-		// If immediately approved, remove card from queue; if downloading in background, show updated status card.
-		if item.Status == store.StatusApproved {
+		// In direct review mode, always advance to the next item immediately (deferred videos finish in background).
+		if item.Status == store.StatusApproved || viewMode == "review" {
 			w.WriteHeader(http.StatusOK)
 			return
 		}
@@ -136,9 +161,9 @@ func (s *Server) handleApproveItem(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if item.Status == store.StatusApproved {
-		redirectWith(w, r, "/queue", fmt.Sprintf("Approved %q", item.Title), "")
+		redirectWith(w, r, retURL, fmt.Sprintf("Approved %q", item.Title), "")
 	} else {
-		redirectWith(w, r, "/queue", fmt.Sprintf("Queued download for %q", item.Title), "")
+		redirectWith(w, r, retURL, fmt.Sprintf("Queued download for %q", item.Title), "")
 	}
 }
 
@@ -183,27 +208,39 @@ func (s *Server) handleReplaceItem(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleRejectDuplicates(w http.ResponseWriter, r *http.Request) {
 	_ = r.ParseForm()
-	filter := store.ItemFilter{
-		Statuses:       []string{store.StatusPending},
-		CreatorID:      parseInt64(r.FormValue("creator")),
-		Platform:       strings.TrimSpace(r.FormValue("platform")),
-		MediaType:      strings.TrimSpace(r.FormValue("type")),
-		Query:          strings.TrimSpace(r.FormValue("q")),
-		OnlyDuplicates: true,
-		Limit:          1000,
-	}
-	items, _, err := s.store.ListItems(r.Context(), filter)
+	retURL := safeReturnPath(r.FormValue("return_to"), "/duplicates")
+	pairs, _, err := s.store.ListDuplicatePairs(r.Context(), store.DuplicatePairFilter{
+		Status:    store.DupStatusOpen,
+		MatchKind: store.DupMatchDuplicate,
+		Scope:     "queue",
+		CreatorID: parseInt64(r.FormValue("creator")),
+		Limit:     1000,
+	})
 	if err != nil {
-		redirectWith(w, r, "/queue", "", err.Error())
+		redirectWith(w, r, retURL, "", err.Error())
 		return
 	}
 	rejected := 0
-	for _, it := range items {
-		if err := s.manager.RejectItem(r.Context(), it.ID); err == nil {
-			rejected++
+	for _, p := range pairs {
+		if p.LeftItem == nil {
+			continue
+		}
+		switch {
+		case p.RightRejected != nil && p.LeftItem.Status != store.StatusApproved:
+			if _, err := s.manager.ResolveDuplicatePair(r.Context(), p.ID, "keep_right"); err == nil {
+				rejected++
+			}
+		case p.RightItem != nil && p.LeftItem.Status == store.StatusApproved && p.RightItem.Status != store.StatusApproved:
+			if _, err := s.manager.ResolveDuplicatePair(r.Context(), p.ID, "keep_left"); err == nil {
+				rejected++
+			}
+		case p.RightItem != nil && p.RightItem.Status == store.StatusApproved && p.LeftItem.Status != store.StatusApproved:
+			if _, err := s.manager.ResolveDuplicatePair(r.Context(), p.ID, "keep_right"); err == nil {
+				rejected++
+			}
 		}
 	}
-	redirectWith(w, r, "/queue", fmt.Sprintf("Rejected %d flagged duplicate(s) and tombstoned their links", rejected), "")
+	redirectWith(w, r, retURL, fmt.Sprintf("Rejected %d incoming duplicate(s) already matched in your library/rejected list", rejected), "")
 }
 
 func (s *Server) handleRejectItem(w http.ResponseWriter, r *http.Request) {
@@ -212,6 +249,9 @@ func (s *Server) handleRejectItem(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid item id", http.StatusBadRequest)
 		return
 	}
+	_ = r.ParseForm()
+	retURL := safeReturnPath(r.FormValue("return_to"), "/queue")
+
 	if err := s.manager.RejectItem(r.Context(), id); err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			http.Error(w, "item not found", http.StatusNotFound)
@@ -221,29 +261,37 @@ func (s *Server) handleRejectItem(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
-		redirectWith(w, r, "/queue", "", err.Error())
+		redirectWith(w, r, retURL, "", err.Error())
 		return
 	}
 	if isHTMX(r) {
 		w.WriteHeader(http.StatusOK)
 		return
 	}
-	redirectWith(w, r, "/queue", "Rejected item and recorded source to skip future pulls", "")
+	redirectWith(w, r, retURL, "Rejected item and recorded source to skip future pulls", "")
 }
 
 func (s *Server) handleApproveAll(w http.ResponseWriter, r *http.Request) {
 	_ = r.ParseForm()
+	retURL := safeReturnPath(r.FormValue("return_to"), "/queue")
+	catID := parseInt64(r.FormValue("cat"))
+	var catIDs []int64
+	if catID > 0 {
+		catIDs = []int64{catID}
+	}
 	filter := store.ItemFilter{
-		Statuses:  []string{store.StatusPending},
-		CreatorID: parseInt64(r.FormValue("creator")),
-		Platform:  strings.TrimSpace(r.FormValue("platform")),
-		MediaType: strings.TrimSpace(r.FormValue("type")),
-		Query:     strings.TrimSpace(r.FormValue("q")),
-		Limit:     100,
+		Statuses:          []string{store.StatusPending},
+		CreatorID:         parseInt64(r.FormValue("creator")),
+		CategoryIDs:       catIDs,
+		Platform:          strings.TrimSpace(r.FormValue("platform")),
+		MediaType:         strings.TrimSpace(r.FormValue("type")),
+		Query:             strings.TrimSpace(r.FormValue("q")),
+		ExcludeDuplicates: true,
+		Limit:             200,
 	}
 	items, _, err := s.store.ListItems(r.Context(), filter)
 	if err != nil {
-		redirectWith(w, r, "/queue", "", err.Error())
+		redirectWith(w, r, retURL, "", err.Error())
 		return
 	}
 	approved := 0
@@ -252,7 +300,131 @@ func (s *Server) handleApproveAll(w http.ResponseWriter, r *http.Request) {
 			approved++
 		}
 	}
-	redirectWith(w, r, "/queue", fmt.Sprintf("Approved %d item(s)", approved), "")
+	redirectWith(w, r, retURL, fmt.Sprintf("Approved %d item(s)", approved), "")
+}
+
+// --- Duplicates & Similarity Review ---
+
+func (s *Server) handleDuplicates(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	kind := strings.TrimSpace(q.Get("kind"))
+	if kind != store.DupMatchDuplicate && kind != store.DupMatchSimilar {
+		kind = ""
+	}
+	scope := strings.TrimSpace(q.Get("scope"))
+	if scope != "library" && scope != "queue" {
+		scope = ""
+	}
+	viewMode := strings.TrimSpace(q.Get("view"))
+	if viewMode != "list" {
+		viewMode = "deck"
+	}
+	creatorID := parseInt64(q.Get("creator"))
+
+	pairs, total, err := s.store.ListDuplicatePairs(r.Context(), store.DuplicatePairFilter{
+		Status:    store.DupStatusOpen,
+		MatchKind: kind,
+		Scope:     scope,
+		CreatorID: creatorID,
+		Limit:     dupsBatchLimit,
+	})
+	if err != nil {
+		http.Error(w, "failed to load duplicate pairs", http.StatusInternalServerError)
+		return
+	}
+	pairCounts, _ := s.store.DuplicatePairCounts(r.Context())
+	creators, _ := s.store.ListCreators(r.Context())
+
+	data := views.DuplicatesPageData{
+		Layout:     s.layoutData(r, "Duplicate Review", "duplicates"),
+		Pairs:      pairs,
+		Total:      total,
+		HasMore:    total > len(pairs),
+		PairCounts: pairCounts,
+		Creators:   creators,
+		Filter: views.DuplicatesFilterState{
+			Kind:      kind,
+			Scope:     scope,
+			CreatorID: creatorID,
+			View:      viewMode,
+		},
+	}
+	s.render(w, r, views.DuplicatesPage(data))
+}
+
+func (s *Server) handleResolveDuplicate(w http.ResponseWriter, r *http.Request) {
+	id := parseInt64(r.PathValue("id"))
+	if id <= 0 {
+		http.Error(w, "invalid duplicate pair id", http.StatusBadRequest)
+		return
+	}
+	_ = r.ParseForm()
+	action := strings.TrimSpace(r.FormValue("action"))
+	retURL := safeReturnPath(r.FormValue("return_to"), "/duplicates")
+
+	res, err := s.manager.ResolveDuplicatePair(r.Context(), id, action)
+	if errors.Is(err, store.ErrNotFound) {
+		if isHTMX(r) {
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		redirectWith(w, r, retURL, "Pair already resolved", "")
+		return
+	}
+	if err != nil {
+		if isHTMX(r) {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		redirectWith(w, r, retURL, "", err.Error())
+		return
+	}
+	if isHTMX(r) {
+		if res.NeedsRefresh {
+			w.Header().Set("HX-Refresh", "true")
+		}
+		w.WriteHeader(http.StatusOK)
+		return
+	}
+	redirectWith(w, r, retURL, res.Message, "")
+}
+
+func (s *Server) handleScanDuplicates(w http.ResponseWriter, r *http.Request) {
+	_ = r.ParseForm()
+	includeSimilar := strings.TrimSpace(r.FormValue("mode")) == "similar"
+	retURL := safeReturnPath(r.FormValue("return_to"), "/jobs")
+
+	jobID, err := s.manager.EnqueueScanDuplicates(r.Context(), includeSimilar)
+	if err != nil {
+		redirectWith(w, r, retURL, "", err.Error())
+		return
+	}
+	if jobID == 0 {
+		redirectWith(w, r, "/jobs", "Library duplicate scan is already running", "")
+		return
+	}
+	if includeSimilar {
+		redirectWith(w, r, "/jobs", fmt.Sprintf("Started library duplicate & similarity scan job #%d", jobID), "")
+		return
+	}
+	redirectWith(w, r, "/jobs", fmt.Sprintf("Started library duplicate scan job #%d", jobID), "")
+}
+
+func (s *Server) handleClearSimilar(w http.ResponseWriter, r *http.Request) {
+	n, err := s.store.ClearOpenSimilarPairs(r.Context())
+	if err != nil {
+		redirectWith(w, r, "/duplicates", "", err.Error())
+		return
+	}
+	redirectWith(w, r, "/duplicates", fmt.Sprintf("Cleared %d open similar pair(s)", n), "")
+}
+
+func safeReturnPath(raw, fallback string) string {
+	raw = strings.TrimSpace(raw)
+	if strings.HasPrefix(raw, "/") && !strings.HasPrefix(raw, "//") {
+		return raw
+	}
+	return fallback
 }
 
 // --- Library ---
@@ -637,13 +809,19 @@ func (s *Server) handleJobsTable(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleIndexLibrary(w http.ResponseWriter, r *http.Request) {
-	jobID, err := s.manager.EnqueueIndexLibrary(r.Context())
+	_ = r.ParseForm()
+	includeSimilar := strings.TrimSpace(r.FormValue("mode")) == "similar"
+	jobID, err := s.manager.EnqueueScanDuplicates(r.Context(), includeSimilar)
 	if err != nil {
 		redirectWith(w, r, "/jobs", "", err.Error())
 		return
 	}
 	if jobID == 0 {
 		redirectWith(w, r, "/jobs", "Library fingerprint scan is already running", "")
+		return
+	}
+	if includeSimilar {
+		redirectWith(w, r, "/jobs", fmt.Sprintf("Started library duplicate & similarity scan job #%d", jobID), "")
 		return
 	}
 	redirectWith(w, r, "/jobs", fmt.Sprintf("Started fingerprint & duplicate scan job #%d", jobID), "")

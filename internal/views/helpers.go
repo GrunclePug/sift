@@ -26,21 +26,45 @@ type LayoutData struct {
 
 // QueuePageData backs /queue.
 type QueuePageData struct {
-	Layout     LayoutData
-	Items      []store.Item
-	Total      int
-	Creators   []store.Creator
-	Categories []store.Category
-	Filter     QueueFilterState
+	Layout         LayoutData
+	Items          []store.Item
+	Total          int
+	HasMore        bool
+	Chunks         []store.QueueChunk
+	CategoryChunks []store.CategoryChunk
+	Creators       []store.Creator
+	Categories     []store.Category
+	Filter         QueueFilterState
 }
 
-// QueueFilterState tracks active queue filters.
+// QueueFilterState tracks active queue filters and view mode.
 type QueueFilterState struct {
-	Status    string
+	Status     string
+	View       string // "review" (default) or "list"
+	CreatorID  int64
+	CategoryID int64
+	Platform   string
+	MediaType  string
+	Query      string
+}
+
+// DuplicatesPageData backs /duplicates.
+type DuplicatesPageData struct {
+	Layout     LayoutData
+	Pairs      []store.DuplicatePair
+	Total      int
+	HasMore    bool
+	PairCounts store.DuplicateCounts
+	Creators   []store.Creator
+	Filter     DuplicatesFilterState
+}
+
+// DuplicatesFilterState tracks active filters on /duplicates.
+type DuplicatesFilterState struct {
+	Kind      string // "", "duplicate", "similar"
+	Scope     string // "", "library", "queue"
 	CreatorID int64
-	Platform  string
-	MediaType string
-	Query     string
+	View      string // "deck" (default) or "list"
 }
 
 // LibraryPageData backs /library.
@@ -282,13 +306,6 @@ func PreviewKind(it store.Item) string {
 	return "image"
 }
 
-func dupPreviewKind(d *store.DupItemSummary) string {
-	if d != nil && (d.MediaType == store.MediaVideo || d.MediaType == store.MediaShort) && (d.LibraryPath != "" || d.StagedPath != "") {
-		return "video"
-	}
-	return "image"
-}
-
 // PreviewSrc returns the best local URL for lightbox preview of an item.
 func PreviewSrc(it store.Item) string {
 	if it.LibraryPath != "" || it.StagedPath != "" {
@@ -306,4 +323,134 @@ func FormatResolution(w, h int) string {
 		return fmt.Sprintf("%dx%d", w, h)
 	}
 	return ""
+}
+
+// FormatResolutionPretty returns a prominent W × H display string (or "Unknown" when unprobed).
+func FormatResolutionPretty(w, h int) string {
+	if w > 0 && h > 0 {
+		return fmt.Sprintf("%d × %d", w, h)
+	}
+	return "Unknown res"
+}
+
+// PixelCount returns width * height for comparing item resolutions.
+func PixelCount(w, h int) int {
+	if w <= 0 || h <= 0 {
+		return 0
+	}
+	return w * h
+}
+
+// ChunkLabel returns a friendly label for a (platform, media_type) queue chunk,
+// such as "YouTube Shorts", "X Images", "Instagram Reels", or "Instagram Videos".
+func ChunkLabel(platform, mediaType string) string {
+	var pLabel string
+	switch platform {
+	case store.PlatformYouTube:
+		pLabel = "YouTube"
+	case store.PlatformTwitter:
+		pLabel = "X"
+	case store.PlatformInstagram:
+		pLabel = "Instagram"
+	default:
+		pLabel = "Generic"
+	}
+	switch mediaType {
+	case store.MediaShort:
+		if platform == store.PlatformInstagram {
+			return pLabel + " Reels"
+		}
+		return pLabel + " Shorts"
+	case store.MediaImage:
+		return pLabel + " Images"
+	default:
+		return pLabel + " Videos"
+	}
+}
+
+// MediaTypeLabelForPlatform returns "Reel" for Instagram shorts and standard labels otherwise.
+func MediaTypeLabelForPlatform(platform, mt string) string {
+	if platform == store.PlatformInstagram && mt == store.MediaShort {
+		return "Reel"
+	}
+	return MediaTypeLabel(mt)
+}
+
+// QueueURL builds a /queue URL applying overrides on top of f.
+func QueueURL(f QueueFilterState, platform, mediaType string, categoryID int64, view string) string {
+	q := url.Values{}
+	if f.Status != "" && f.Status != "active" {
+		q.Set("status", f.Status)
+	}
+	if view != "" && view != "review" {
+		q.Set("view", view)
+	}
+	if f.CreatorID > 0 {
+		q.Set("creator", strconv.FormatInt(f.CreatorID, 10))
+	}
+	if categoryID > 0 {
+		q.Set("cat", strconv.FormatInt(categoryID, 10))
+	}
+	if platform != "" {
+		q.Set("platform", platform)
+	}
+	if mediaType != "" {
+		q.Set("type", mediaType)
+	}
+	if f.Query != "" {
+		q.Set("q", f.Query)
+	}
+	if enc := q.Encode(); enc != "" {
+		return "/queue?" + enc
+	}
+	return "/queue"
+}
+
+// DuplicatesURL builds a /duplicates URL applying filter overrides.
+func DuplicatesURL(f DuplicatesFilterState, kind, scope, view string) string {
+	q := url.Values{}
+	if kind != "" {
+		q.Set("kind", kind)
+	}
+	if scope != "" {
+		q.Set("scope", scope)
+	}
+	if f.CreatorID > 0 {
+		q.Set("creator", strconv.FormatInt(f.CreatorID, 10))
+	}
+	if view != "" && view != "deck" {
+		q.Set("view", view)
+	}
+	if enc := q.Encode(); enc != "" {
+		return "/duplicates?" + enc
+	}
+	return "/duplicates"
+}
+
+// ItemMediaSrc returns the best direct preview URL for an Item (full file if staged/library, else thumb).
+func ItemMediaSrc(it *store.Item) string {
+	if it == nil {
+		return ""
+	}
+	return PreviewSrc(*it)
+}
+
+// ItemPreviewKind returns "video" when the item has a playable local video file, else "image".
+func ItemPreviewKind(it *store.Item) string {
+	if it == nil {
+		return "image"
+	}
+	return PreviewKind(*it)
+}
+
+// DupMatchBadge returns a concise uppercase label for a DuplicatePair.MatchKind.
+func DupMatchBadge(kind string) string {
+	switch kind {
+	case store.DupMatchExact:
+		return "Exact"
+	case store.DupMatchSimilar:
+		return "Similar"
+	default:
+		return "Duplicate"
+	}
 }

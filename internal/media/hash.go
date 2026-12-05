@@ -180,18 +180,27 @@ func ComputeFingerprint(ctx context.Context, ffmpegBin, absPath, mediaType strin
 	return shaHex, phash, nil
 }
 
-// ComparePerceptual compares two encoded perceptual hashes and optional durations.
-// Returns (matched, similarityPercent 0..100, humanReason).
+// ComparePerceptual compares two encoded perceptual hashes and optional durations
+// using standard duplicate thresholds. Returns (matched, similarityPercent 0..100, humanReason).
 func ComparePerceptual(hashA string, durA float64, hashB string, durB float64) (bool, int, string) {
+	ok, score, _, reason := ComparePerceptualMode(hashA, durA, hashB, durB, false)
+	return ok, score, reason
+}
+
+// ComparePerceptualMode compares two perceptual hashes, returning
+// (matched, similarityPercent 0..100, matchKind "duplicate"|"similar", humanReason).
+// When includeSimilar is true, looser thresholds also surface visually similar
+// images and clips (bursts, crops, slight edits, trimmed versions) labeled "similar".
+func ComparePerceptualMode(hashA string, durA float64, hashB string, durB float64, includeSimilar bool) (bool, int, string, string) {
 	kindA, valsA := parsePHash(hashA)
 	kindB, valsB := parsePHash(hashB)
 	if kindA == "" || kindB == "" || len(valsA) == 0 || len(valsB) == 0 {
-		return false, 0, ""
+		return false, 0, "", ""
 	}
 
 	// Never cross-match still images against videos.
 	if (kindA == "i") != (kindB == "i") {
-		return false, 0, ""
+		return false, 0, "", ""
 	}
 
 	// Image vs image.
@@ -199,21 +208,40 @@ func ComparePerceptual(hashA string, durA float64, hashB string, durB float64) (
 		dist := bits.OnesCount64(valsA[0] ^ valsB[0])
 		if dist <= 8 {
 			score := int(math.Round(float64(64-dist) * 100.0 / 64.0))
-			return true, score, fmt.Sprintf("%d%% visual image match", score)
+			return true, score, "duplicate", fmt.Sprintf("%d%% visual image match", score)
 		}
-		return false, 0, ""
+		if includeSimilar && dist <= 14 {
+			score := int(math.Round(float64(64-dist) * 100.0 / 64.0))
+			return true, score, "similar", fmt.Sprintf("%d%% similar image", score)
+		}
+		return false, 0, "", ""
 	}
 
-	// Video / thumbnail comparison: enforce duration proximity when both durations are known.
+	// Video / thumbnail comparison: try strict duplicate thresholds first.
+	if matched, score, reason := compareVideoPerceptual(kindA, valsA, durA, kindB, valsB, durB, false); matched {
+		return true, score, "duplicate", reason
+	}
+	if includeSimilar {
+		if matched, score, reason := compareVideoPerceptual(kindA, valsA, durA, kindB, valsB, durB, true); matched {
+			return true, score, "similar", reason
+		}
+	}
+	return false, 0, "", ""
+}
+
+func compareVideoPerceptual(kindA string, valsA []uint64, durA float64, kindB string, valsB []uint64, durB float64, similar bool) (bool, int, string) {
 	if durA > 0 && durB > 0 {
 		maxDur := max(durA, durB)
 		tol := max(2.5, 0.08*maxDur)
+		if similar {
+			tol = max(6.0, 0.25*maxDur)
+		}
 		if math.Abs(durA-durB) > tol {
 			return false, 0, ""
 		}
 	}
 
-	// Full 4-frame video vs 4-frame video with ±1 frame shift tolerance for minor platform trims.
+	// Full 4-frame video vs 4-frame video with ±1 frame shift tolerance.
 	if kindA == "v4" && kindB == "v4" && len(valsA) == videoFrameCnt && len(valsB) == videoFrameCnt {
 		bestAvg := 65.0
 		matched := false
@@ -226,6 +254,14 @@ func ComparePerceptual(hashA string, durA float64, hashB string, durB float64) (
 			if shift != 0 {
 				frameLimit = 9
 				avgLimit = 8.0
+			}
+			if similar {
+				frameLimit = 15
+				avgLimit = 14.0
+				if shift != 0 {
+					frameLimit = 14
+					avgLimit = 13.0
+				}
 			}
 			for i := range videoFrameCnt {
 				j := i + shift
@@ -249,12 +285,15 @@ func ComparePerceptual(hashA string, durA float64, hashB string, durB float64) (
 		}
 		if matched {
 			score := int(math.Round((64.0 - bestAvg) * 100.0 / 64.0))
+			if similar {
+				return true, score, fmt.Sprintf("%d%% similar video", score)
+			}
 			return true, score, fmt.Sprintf("%d%% video frame match", score)
 		}
 		return false, 0, ""
 	}
 
-	// Thumbnail vs 4-frame video, or thumbnail vs thumbnail (strict threshold).
+	// Thumbnail vs 4-frame video, or thumbnail vs thumbnail.
 	minDist := 65
 	for _, a := range valsA {
 		for _, b := range valsB {
@@ -263,8 +302,15 @@ func ComparePerceptual(hashA string, durA float64, hashB string, durB float64) (
 			}
 		}
 	}
-	if minDist <= 6 {
+	limit := 6
+	if similar {
+		limit = 10
+	}
+	if minDist <= limit {
 		score := int(math.Round(float64(64-minDist) * 100.0 / 64.0))
+		if similar {
+			return true, score, fmt.Sprintf("%d%% similar thumbnail", score)
+		}
 		return true, score, fmt.Sprintf("%d%% thumbnail match", score)
 	}
 	return false, 0, ""

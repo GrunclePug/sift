@@ -345,3 +345,113 @@ func TestDeduplicationFingerprintsAndHydration(t *testing.T) {
 		t.Fatalf("CreateJob(JobKindIndex) = %d, %v", jobID, err)
 	}
 }
+
+func TestDuplicatePairsQueueChunksAndKeptBothMemory(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+
+	catArt, err := st.CreateCategory(ctx, "Art", "#2f7cf6")
+	if err != nil {
+		t.Fatal(err)
+	}
+	creator, err := st.CreateCreator(ctx, "MultiSource", "", []int64{catArt.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	mkPending := func(platform, id, mediaType string) Item {
+		t.Helper()
+		it, _, err := st.InsertPendingItem(ctx, UpsertItemInput{
+			CreatorID:    creator.ID,
+			Platform:     platform,
+			SourceItemID: id,
+			SourceURL:    "https://example.com/" + id,
+			CanonicalURL: "https://example.com/" + id,
+			Title:        "Item " + id,
+			MediaType:    mediaType,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return it
+	}
+
+	libA := mkPending(PlatformYouTube, "lib_a", MediaShort)
+	libB := mkPending(PlatformTwitter, "lib_b", MediaVideo)
+	if err := st.MarkItemApproved(ctx, libA.ID, "library/m/yt/short/a.mp4", "", 1080, 1920, 15, 5000, "video/mp4", "sha-a", "v4:1,2,3,4", nil, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.MarkItemApproved(ctx, libB.ID, "library/m/tw/video/b.mp4", "", 720, 1280, 15, 2500, "video/mp4", "sha-b", "v4:1,2,3,4", nil, false); err != nil {
+		t.Fatal(err)
+	}
+
+	cleanYT := mkPending(PlatformYouTube, "clean_yt", MediaShort)
+	cleanIG := mkPending(PlatformInstagram, "clean_ig", MediaImage)
+	dupPending := mkPending(PlatformInstagram, "dup_ig", MediaShort)
+
+	// Upsert library-vs-library pair in reverse ID order -> must canonicalize left < right.
+	created, err := st.UpsertDuplicatePair(ctx, libB.ID, libA.ID, 0, 96, "96% video frame match", DupMatchDuplicate)
+	if err != nil || !created {
+		t.Fatalf("UpsertDuplicatePair lib-vs-lib: created=%v err=%v", created, err)
+	}
+	// Upsert similar pair involving dupPending.
+	if created, err := st.UpsertDuplicatePair(ctx, libA.ID, dupPending.ID, 0, 82, "82% similar video", DupMatchSimilar); err != nil || !created {
+		t.Fatalf("UpsertDuplicatePair similar: created=%v err=%v", created, err)
+	}
+
+	// QueueChunks and ExcludeDuplicates must exclude dupPending while keeping cleanYT and cleanIG.
+	chunks, catChunks, err := st.QueueChunks(ctx, nil, 0, 0)
+	if err != nil {
+		t.Fatalf("QueueChunks: %v", err)
+	}
+	if len(chunks) != 2 {
+		t.Fatalf("expected 2 clean chunks, got %+v", chunks)
+	}
+	if len(catChunks) != 1 || catChunks[0].Count != 2 {
+		t.Fatalf("expected 1 category chunk with count 2, got %+v", catChunks)
+	}
+
+	cleanItems, totalClean, err := st.ListItems(ctx, ItemFilter{
+		Statuses:          []string{StatusPending},
+		ExcludeDuplicates: true,
+	})
+	if err != nil || totalClean != 2 || len(cleanItems) != 2 {
+		t.Fatalf("ExcludeDuplicates: total=%d len=%d err=%v (want 2: %d, %d)", totalClean, len(cleanItems), err, cleanYT.ID, cleanIG.ID)
+	}
+
+	counts, err := st.Counts(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if counts.QueueClean != 2 || counts.OpenDuplicatePairs != 2 {
+		t.Errorf("Counts = QueueClean:%d OpenDuplicatePairs:%d, want 2 and 2", counts.QueueClean, counts.OpenDuplicatePairs)
+	}
+
+	// Pair scope & kind counts.
+	pc, err := st.DuplicatePairCounts(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pc.Total != 2 || pc.Duplicates != 1 || pc.Similar != 1 || pc.LibraryOnly != 1 || pc.Queue != 1 {
+		t.Errorf("DuplicatePairCounts = %+v", pc)
+	}
+
+	// Mark library pair as kept_both -> subsequent UpsertDuplicatePair must NOT reopen it!
+	libPairs, _, err := st.ListDuplicatePairs(ctx, DuplicatePairFilter{Scope: "library"})
+	if err != nil || len(libPairs) != 1 || libPairs[0].LeftItemID != libA.ID || libPairs[0].RightItemID != libB.ID {
+		t.Fatalf("ListDuplicatePairs(library) = %+v err=%v", libPairs, err)
+	}
+	if err := st.SetDuplicatePairStatus(ctx, libPairs[0].ID, DupStatusKeptBoth); err != nil {
+		t.Fatal(err)
+	}
+	recreated, err := st.UpsertDuplicatePair(ctx, libA.ID, libB.ID, 0, 99, "99% video match", DupMatchDuplicate)
+	if err != nil || recreated {
+		t.Fatalf("kept_both pair must not reopen on rescan: recreated=%v err=%v", recreated, err)
+	}
+
+	// ClearOpenSimilarPairs clears the open similar pair cleanly.
+	cleared, err := st.ClearOpenSimilarPairs(ctx)
+	if err != nil || cleared != 1 {
+		t.Fatalf("ClearOpenSimilarPairs = %d, %v (want 1)", cleared, err)
+	}
+}
