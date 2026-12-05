@@ -1,0 +1,708 @@
+package ingest
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"os/exec"
+	"path"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/grunclepug/sift/internal/config"
+	"github.com/grunclepug/sift/internal/media"
+	"github.com/grunclepug/sift/internal/store"
+)
+
+// ToolCheck reports availability of an external runtime dependency.
+type ToolCheck struct {
+	Name      string
+	Binary    string
+	Available bool
+	Path      string
+	Purpose   string
+}
+
+// CheckTools probes PATH for yt-dlp, gallery-dl, ffmpeg, and ffprobe.
+func CheckTools(cfg config.Config) []ToolCheck {
+	specs := []struct {
+		name, bin, purpose string
+	}{
+		{"yt-dlp", cfg.YTDLPBin, "YouTube videos/Shorts and video downloads"},
+		{"gallery-dl", cfg.GalleryDLBin, "Twitter/X and Instagram photos/videos"},
+		{"ffmpeg", cfg.FFmpegBin, "Video merging and thumbnail generation"},
+		{"ffprobe", cfg.FFprobeBin, "Video dimensions and duration probing"},
+	}
+	out := make([]ToolCheck, 0, len(specs))
+	for _, sp := range specs {
+		p, err := exec.LookPath(sp.bin)
+		out = append(out, ToolCheck{
+			Name:      sp.name,
+			Binary:    sp.bin,
+			Available: err == nil,
+			Path:      p,
+			Purpose:   sp.purpose,
+		})
+	}
+	return out
+}
+
+// DiscoveredEntry is a normalized item returned by yt-dlp or gallery-dl discovery.
+type DiscoveredEntry struct {
+	Platform        string
+	SourceItemID    string
+	SourceURL       string
+	CanonicalURL    string
+	Title           string
+	Description     string
+	MediaType       string // video, short, image
+	PublishedAt     string
+	ThumbURL        string
+	RemoteMediaURL  string
+	Ext             string
+	Width           int
+	Height          int
+	DurationSeconds float64
+}
+
+// DiscoverYTDLP enumerates entries via yt-dlp --flat-playlist --dump-json.
+func DiscoverYTDLP(ctx context.Context, cfg config.Config, src store.Source, target PullTarget) ([]DiscoveredEntry, error) {
+	if _, err := exec.LookPath(cfg.YTDLPBin); err != nil {
+		return nil, fmt.Errorf("yt-dlp binary %q not found on PATH: %w", cfg.YTDLPBin, err)
+	}
+	args := []string{
+		"--flat-playlist",
+		"--dump-json",
+		"--no-warnings",
+		"--ignore-errors",
+	}
+	args = appendCookieArgs(args, cfg, src, true)
+	args = append(args, target.URL)
+
+	cmd := exec.CommandContext(ctx, cfg.YTDLPBin, args...)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+
+	runErr := cmd.Run()
+	entries := parseYTDLPOutput(stdout.Bytes(), src.Platform, target)
+	if runErr != nil && len(entries) == 0 {
+		msg := strings.TrimSpace(stderr.String())
+		if msg == "" {
+			msg = runErr.Error()
+		}
+		return nil, fmt.Errorf("yt-dlp discover %s: %s", target.URL, msg)
+	}
+	return entries, nil
+}
+
+type ytdlpJSON struct {
+	ID          string  `json:"id"`
+	Title       string  `json:"title"`
+	Description string  `json:"description"`
+	WebpageURL  string  `json:"webpage_url"`
+	OriginalURL string  `json:"original_url"`
+	URL         string  `json:"url"`
+	UploadDate  string  `json:"upload_date"`
+	Timestamp   float64 `json:"timestamp"`
+	Duration    float64 `json:"duration"`
+	Width       int     `json:"width"`
+	Height      int     `json:"height"`
+	Ext         string  `json:"ext"`
+	Thumbnail   string  `json:"thumbnail"`
+	Thumbnails  []struct {
+		URL    string `json:"url"`
+		Width  int    `json:"width"`
+		Height int    `json:"height"`
+	} `json:"thumbnails"`
+	IEKey string `json:"ie_key"`
+}
+
+func parseYTDLPOutput(data []byte, platform string, target PullTarget) []DiscoveredEntry {
+	var out []DiscoveredEntry
+	scanner := bufio.NewScanner(bytes.NewReader(data))
+	scanner.Buffer(make([]byte, 0, 64*1024), 8*1024*1024)
+	for scanner.Scan() {
+		line := bytes.TrimSpace(scanner.Bytes())
+		if len(line) == 0 || line[0] != '{' {
+			continue
+		}
+		var rec ytdlpJSON
+		if err := json.Unmarshal(line, &rec); err != nil {
+			continue
+		}
+		if rec.ID == "" && rec.WebpageURL == "" && rec.URL == "" {
+			continue
+		}
+
+		sourceURL := firstNonEmpty(rec.WebpageURL, rec.OriginalURL, rec.URL)
+		if platform == store.PlatformYouTube && rec.ID != "" {
+			if sourceURL == "" || !strings.HasPrefix(sourceURL, "http") {
+				if target.MediaTypeHint == store.MediaShort {
+					sourceURL = "https://www.youtube.com/shorts/" + rec.ID
+				} else {
+					sourceURL = "https://www.youtube.com/watch?v=" + rec.ID
+				}
+			}
+		}
+		canonical := CanonicalizeURL(platform, sourceURL)
+		itemID := rec.ID
+		if itemID == "" {
+			itemID = canonical
+		}
+
+		mediaType := target.MediaTypeHint
+		if strings.Contains(strings.ToLower(sourceURL), "/shorts/") || strings.Contains(strings.ToLower(canonical), "/shorts/") {
+			mediaType = store.MediaShort
+		}
+		if mediaType == "" {
+			if media.IsSupportedImageExt(rec.Ext) {
+				mediaType = store.MediaImage
+			} else {
+				mediaType = store.MediaVideo
+			}
+		}
+
+		thumbURL := rec.Thumbnail
+		if thumbURL == "" && len(rec.Thumbnails) > 0 {
+			best := rec.Thumbnails[0]
+			for _, t := range rec.Thumbnails[1:] {
+				if t.URL != "" && (t.Width*t.Height >= best.Width*best.Height || best.URL == "") {
+					best = t
+				}
+			}
+			thumbURL = best.URL
+		}
+
+		title := strings.TrimSpace(rec.Title)
+		if title == "" {
+			title = itemID
+		}
+
+		out = append(out, DiscoveredEntry{
+			Platform:        platform,
+			SourceItemID:    itemID,
+			SourceURL:       sourceURL,
+			CanonicalURL:    canonical,
+			Title:           title,
+			Description:     strings.TrimSpace(rec.Description),
+			MediaType:       mediaType,
+			PublishedAt:     parsePublishedDate(rec.UploadDate, rec.Timestamp),
+			ThumbURL:        thumbURL,
+			RemoteMediaURL:  sourceURL,
+			Ext:             rec.Ext,
+			Width:           rec.Width,
+			Height:          rec.Height,
+			DurationSeconds: rec.Duration,
+		})
+	}
+	return out
+}
+
+// DiscoverGalleryDL enumerates entries via gallery-dl --dump-json.
+func DiscoverGalleryDL(ctx context.Context, cfg config.Config, src store.Source, target PullTarget) ([]DiscoveredEntry, error) {
+	if _, err := exec.LookPath(cfg.GalleryDLBin); err != nil {
+		return nil, fmt.Errorf("gallery-dl binary %q not found on PATH: %w", cfg.GalleryDLBin, err)
+	}
+	args := []string{
+		"--dump-json",
+		"--no-download",
+	}
+	args = appendCookieArgs(args, cfg, src, false)
+	args = append(args, target.URL)
+
+	cmd := exec.CommandContext(ctx, cfg.GalleryDLBin, args...)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+
+	runErr := cmd.Run()
+	entries := parseGalleryDLOutput(stdout.Bytes(), src.Platform, target.URL)
+	if runErr != nil && len(entries) == 0 {
+		msg := strings.TrimSpace(stderr.String())
+		if msg == "" {
+			msg = runErr.Error()
+		}
+		return nil, fmt.Errorf("gallery-dl discover %s: %s", target.URL, msg)
+	}
+	return entries, nil
+}
+
+func parseGalleryDLOutput(data []byte, platform, fallbackURL string) []DiscoveredEntry {
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 {
+		return nil
+	}
+
+	var out []DiscoveredEntry
+	// Standard gallery-dl --dump-json emits one top-level JSON array of events:
+	// [ [2, {...}], [3, "https://...", {...}], ... ]
+	var topArray []json.RawMessage
+	if err := json.Unmarshal(trimmed, &topArray); err == nil {
+		for _, elem := range topArray {
+			if entry, ok := decodeGalleryDLEvent(elem, platform, fallbackURL); ok {
+				out = append(out, entry)
+			}
+		}
+		if len(out) > 0 {
+			return out
+		}
+	}
+
+	// Fallback: NDJSON lines of tuple events or metadata objects.
+	scanner := bufio.NewScanner(bytes.NewReader(trimmed))
+	scanner.Buffer(make([]byte, 0, 64*1024), 8*1024*1024)
+	for scanner.Scan() {
+		line := bytes.TrimSpace(scanner.Bytes())
+		if len(line) == 0 {
+			continue
+		}
+		if entry, ok := decodeGalleryDLEvent(line, platform, fallbackURL); ok {
+			out = append(out, entry)
+		}
+	}
+	return out
+}
+
+func decodeGalleryDLEvent(raw json.RawMessage, platform, fallbackURL string) (DiscoveredEntry, bool) {
+	raw = bytes.TrimSpace(raw)
+	if len(raw) == 0 {
+		return DiscoveredEntry{}, false
+	}
+
+	var assetURL string
+	var meta map[string]any
+
+	if raw[0] == '[' {
+		var tuple []json.RawMessage
+		if err := json.Unmarshal(raw, &tuple); err != nil || len(tuple) < 3 {
+			return DiscoveredEntry{}, false
+		}
+		var code int
+		if err := json.Unmarshal(tuple[0], &code); err != nil || code != 3 {
+			return DiscoveredEntry{}, false
+		}
+		if err := json.Unmarshal(tuple[1], &assetURL); err != nil {
+			return DiscoveredEntry{}, false
+		}
+		if err := json.Unmarshal(tuple[2], &meta); err != nil {
+			meta = map[string]any{}
+		}
+	} else if raw[0] == '{' {
+		if err := json.Unmarshal(raw, &meta); err != nil {
+			return DiscoveredEntry{}, false
+		}
+		assetURL = stringField(meta, "file_url", "media_url", "url")
+	} else {
+		return DiscoveredEntry{}, false
+	}
+
+	if assetURL == "" {
+		return DiscoveredEntry{}, false
+	}
+
+	ext := strings.ToLower(strings.TrimPrefix(stringField(meta, "extension", "ext"), "."))
+	if ext == "" {
+		if u, err := url.Parse(assetURL); err == nil {
+			ext = strings.ToLower(strings.TrimPrefix(path.Ext(u.Path), "."))
+		}
+	}
+
+	mediaType := store.MediaImage
+	if media.IsSupportedVideoExt(ext) || strings.EqualFold(stringField(meta, "type"), "video") {
+		mediaType = store.MediaVideo
+		if platform == store.PlatformInstagram && strings.Contains(strings.ToLower(stringField(meta, "post_url", "subcategory")), "reel") {
+			mediaType = store.MediaShort
+		}
+	}
+
+	baseID := stringField(meta, "tweet_id", "post_shortcode", "shortcode", "media_id", "post_id", "id")
+	if baseID == "" {
+		baseID = CanonicalizeURL(platform, assetURL)
+	}
+	num := intField(meta, "num", "index")
+	itemID := baseID
+	if num > 0 {
+		itemID = fmt.Sprintf("%s_%d", baseID, num)
+	}
+
+	postURL := buildGalleryPostURL(platform, meta, baseID, assetURL, fallbackURL)
+	canonical := CanonicalizeURL(platform, postURL)
+	if num > 1 && canonical != "" {
+		canonical = fmt.Sprintf("%s#%d", canonical, num)
+	}
+
+	desc := strings.TrimSpace(stringField(meta, "content", "description", "caption"))
+	title := strings.TrimSpace(stringField(meta, "title"))
+	if title == "" {
+		title = firstLineTruncated(desc, 96)
+	}
+	if title == "" {
+		title = fmt.Sprintf("%s %s", platform, itemID)
+	}
+
+	published := normalizeDateString(stringField(meta, "date", "post_date", "created_at"))
+	thumbURL := stringField(meta, "thumbnail", "display_url", "preview_url")
+	if thumbURL == "" && mediaType == store.MediaImage {
+		thumbURL = assetURL
+	}
+
+	return DiscoveredEntry{
+		Platform:        platform,
+		SourceItemID:    itemID,
+		SourceURL:       postURL,
+		CanonicalURL:    canonical,
+		Title:           title,
+		Description:     desc,
+		MediaType:       mediaType,
+		PublishedAt:     published,
+		ThumbURL:        thumbURL,
+		RemoteMediaURL:  assetURL,
+		Ext:             ext,
+		Width:           intField(meta, "width"),
+		Height:          intField(meta, "height"),
+		DurationSeconds: floatField(meta, "duration"),
+	}, true
+}
+
+func buildGalleryPostURL(platform string, meta map[string]any, baseID, assetURL, fallbackURL string) string {
+	if u := stringField(meta, "post_url", "webpage_url"); u != "" {
+		return u
+	}
+	switch platform {
+	case store.PlatformTwitter:
+		author := nestedStringField(meta, "author", "name")
+		if author == "" {
+			author = nestedStringField(meta, "user", "name")
+		}
+		if author != "" && baseID != "" {
+			return fmt.Sprintf("https://x.com/%s/status/%s", author, baseID)
+		}
+		if baseID != "" {
+			return fmt.Sprintf("https://x.com/i/status/%s", baseID)
+		}
+	case store.PlatformInstagram:
+		sc := stringField(meta, "post_shortcode", "shortcode")
+		if sc != "" {
+			return fmt.Sprintf("https://www.instagram.com/p/%s/", sc)
+		}
+	}
+	if assetURL != "" {
+		return assetURL
+	}
+	return fallbackURL
+}
+
+// DownloadVideoYTDLP downloads a video (and thumbnail if available) into tempDir.
+func DownloadVideoYTDLP(ctx context.Context, cfg config.Config, src store.Source, targetURL, tempDir string) (mediaPath string, thumbPath string, err error) {
+	if _, err := exec.LookPath(cfg.YTDLPBin); err != nil {
+		return "", "", fmt.Errorf("yt-dlp binary %q not found on PATH: %w", cfg.YTDLPBin, err)
+	}
+	if err := os.MkdirAll(tempDir, 0o755); err != nil {
+		return "", "", err
+	}
+
+	maxHeight := effectiveMaxHeight(cfg.MaxVideoHeight, src.MaxVideoHeight)
+	args := []string{
+		"--no-playlist",
+		"--no-warnings",
+		"--write-thumbnail",
+		"--convert-thumbnails", "jpg",
+		"--merge-output-format", "mp4",
+		"-o", filepath.Join(tempDir, "%(id)s.%(ext)s"),
+	}
+	if maxHeight > 0 {
+		args = append(args, "-f", fmt.Sprintf("bestvideo[height<=%d]+bestaudio/best[height<=%d]/best", maxHeight, maxHeight))
+	}
+	args = appendCookieArgs(args, cfg, src, true)
+	args = append(args, targetURL)
+
+	cmd := exec.CommandContext(ctx, cfg.YTDLPBin, args...)
+	var out bytes.Buffer
+	cmd.Stdout = &out
+	cmd.Stderr = &out
+	if err := cmd.Run(); err != nil {
+		return "", "", fmt.Errorf("yt-dlp download %s: %w (%s)", targetURL, err, truncateText(out.String(), 400))
+	}
+	return findDownloadedFiles(tempDir)
+}
+
+// DownloadMediaGalleryDL downloads media for targetURL into tempDir via gallery-dl.
+func DownloadMediaGalleryDL(ctx context.Context, cfg config.Config, src store.Source, targetURL, tempDir string) (mediaPath string, thumbPath string, err error) {
+	if _, err := exec.LookPath(cfg.GalleryDLBin); err != nil {
+		return "", "", fmt.Errorf("gallery-dl binary %q not found on PATH: %w", cfg.GalleryDLBin, err)
+	}
+	if err := os.MkdirAll(tempDir, 0o755); err != nil {
+		return "", "", err
+	}
+	args := []string{"-D", tempDir}
+	args = appendCookieArgs(args, cfg, src, false)
+	args = append(args, targetURL)
+
+	cmd := exec.CommandContext(ctx, cfg.GalleryDLBin, args...)
+	var out bytes.Buffer
+	cmd.Stdout = &out
+	cmd.Stderr = &out
+	if err := cmd.Run(); err != nil {
+		return "", "", fmt.Errorf("gallery-dl download %s: %w (%s)", targetURL, err, truncateText(out.String(), 400))
+	}
+	return findDownloadedFiles(tempDir)
+}
+
+// DownloadDirect fetches rawURL over HTTP(S) into dstPath with a size limit.
+func DownloadDirect(ctx context.Context, client *http.Client, rawURL, dstPath, referer string, maxBytes int64) (string, error) {
+	u, err := url.Parse(rawURL)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") {
+		return "", fmt.Errorf("unsupported download URL %q", rawURL)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("User-Agent", "sift/0.1")
+	if referer != "" {
+		req.Header.Set("Referer", referer)
+	}
+
+	resp, err := client.Do(req)
+	if err != nil {
+		return "", fmt.Errorf("fetch %s: %w", rawURL, err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return "", fmt.Errorf("fetch %s: HTTP %d", rawURL, resp.StatusCode)
+	}
+
+	if err := os.MkdirAll(filepath.Dir(dstPath), 0o755); err != nil {
+		return "", err
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(dstPath), ".sift-dl-*")
+	if err != nil {
+		return "", err
+	}
+	tmpPath := tmp.Name()
+	cleanup := func() {
+		_ = tmp.Close()
+		_ = os.Remove(tmpPath)
+	}
+
+	limited := io.LimitReader(resp.Body, maxBytes+1)
+	n, err := io.Copy(tmp, limited)
+	if err != nil {
+		cleanup()
+		return "", fmt.Errorf("write %s: %w", dstPath, err)
+	}
+	if n > maxBytes {
+		cleanup()
+		return "", fmt.Errorf("file exceeds maximum size (%d bytes)", maxBytes)
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpPath)
+		return "", err
+	}
+	if err := os.Rename(tmpPath, dstPath); err != nil {
+		_ = os.Remove(tmpPath)
+		return "", err
+	}
+	return resp.Header.Get("Content-Type"), nil
+}
+
+func findDownloadedFiles(dir string) (mediaPath, thumbPath string, err error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return "", "", err
+	}
+	var bestVideo, bestImage string
+	var bestVideoSize, bestImageSize int64
+	for _, e := range entries {
+		if e.IsDir() || strings.HasPrefix(e.Name(), ".") {
+			continue
+		}
+		full := filepath.Join(dir, e.Name())
+		ext := strings.ToLower(filepath.Ext(e.Name()))
+		if ext == ".part" || ext == ".ytdl" || ext == ".json" {
+			continue
+		}
+		info, stErr := e.Info()
+		var sz int64
+		if stErr == nil {
+			sz = info.Size()
+		}
+		switch {
+		case media.IsSupportedVideoExt(ext):
+			if bestVideo == "" || sz > bestVideoSize {
+				bestVideo = full
+				bestVideoSize = sz
+			}
+		case media.IsSupportedImageExt(ext):
+			if bestImage == "" || sz > bestImageSize {
+				bestImage = full
+				bestImageSize = sz
+			}
+		}
+	}
+	if bestVideo != "" {
+		return bestVideo, bestImage, nil
+	}
+	if bestImage != "" {
+		return bestImage, "", nil
+	}
+	return "", "", errors.New("no supported media file found in extractor output")
+}
+
+func appendCookieArgs(args []string, cfg config.Config, src store.Source, isYTDLP bool) []string {
+	cookiesFile := firstNonEmpty(src.CookiesFile, cfg.CookiesFile)
+	cookiesBrowser := firstNonEmpty(src.CookiesFromBrowser, cfg.CookiesFromBrowser)
+	if cookiesFile != "" {
+		args = append(args, "--cookies", cookiesFile)
+	} else if cookiesBrowser != "" {
+		if isYTDLP {
+			args = append(args, "--cookies-from-browser", cookiesBrowser)
+		} else {
+			args = append(args, "--cookies-from-browser", cookiesBrowser)
+		}
+	}
+	return args
+}
+
+func effectiveMaxHeight(globalMax, sourceMax int) int {
+	if sourceMax < 0 {
+		return 0 // explicit "best available"
+	}
+	if sourceMax > 0 {
+		return sourceMax
+	}
+	return globalMax
+}
+
+func parsePublishedDate(uploadDate string, timestamp float64) string {
+	uploadDate = strings.TrimSpace(uploadDate)
+	if len(uploadDate) == 8 {
+		if t, err := time.Parse("20060102", uploadDate); err == nil {
+			return t.UTC().Format(time.RFC3339)
+		}
+	}
+	if timestamp > 0 {
+		return time.Unix(int64(timestamp), 0).UTC().Format(time.RFC3339)
+	}
+	return ""
+}
+
+func normalizeDateString(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	layouts := []string{
+		time.RFC3339,
+		"2006-01-02 15:04:05",
+		"2006-01-02T15:04:05",
+		"2006-01-02",
+	}
+	for _, layout := range layouts {
+		if t, err := time.Parse(layout, raw); err == nil {
+			return t.UTC().Format(time.RFC3339)
+		}
+	}
+	return raw
+}
+
+func firstNonEmpty(values ...string) string {
+	for _, v := range values {
+		if s := strings.TrimSpace(v); s != "" {
+			return s
+		}
+	}
+	return ""
+}
+
+func stringField(m map[string]any, keys ...string) string {
+	for _, k := range keys {
+		v, ok := m[k]
+		if !ok || v == nil {
+			continue
+		}
+		switch t := v.(type) {
+		case string:
+			if strings.TrimSpace(t) != "" {
+				return strings.TrimSpace(t)
+			}
+		case float64:
+			return strconv.FormatInt(int64(t), 10)
+		case int64:
+			return strconv.FormatInt(t, 10)
+		}
+	}
+	return ""
+}
+
+func nestedStringField(m map[string]any, parent, child string) string {
+	sub, ok := m[parent].(map[string]any)
+	if !ok {
+		return ""
+	}
+	return stringField(sub, child)
+}
+
+func intField(m map[string]any, keys ...string) int {
+	for _, k := range keys {
+		v, ok := m[k]
+		if !ok || v == nil {
+			continue
+		}
+		switch t := v.(type) {
+		case float64:
+			return int(t)
+		case int:
+			return t
+		case string:
+			if n, err := strconv.Atoi(strings.TrimSpace(t)); err == nil {
+				return n
+			}
+		}
+	}
+	return 0
+}
+
+func floatField(m map[string]any, keys ...string) float64 {
+	for _, k := range keys {
+		v, ok := m[k]
+		if !ok || v == nil {
+			continue
+		}
+		switch t := v.(type) {
+		case float64:
+			return t
+		case string:
+			if f, err := strconv.ParseFloat(strings.TrimSpace(t), 64); err == nil {
+				return f
+			}
+		}
+	}
+	return 0
+}
+
+func firstLineTruncated(s string, maxLen int) string {
+	s = strings.TrimSpace(s)
+	if idx := strings.IndexAny(s, "\r\n"); idx >= 0 {
+		s = strings.TrimSpace(s[:idx])
+	}
+	return truncateText(s, maxLen)
+}
+
+func truncateText(s string, maxLen int) string {
+	s = strings.TrimSpace(s)
+	if len(s) <= maxLen || maxLen <= 3 {
+		return s
+	}
+	return strings.TrimSpace(s[:maxLen-3]) + "..."
+}

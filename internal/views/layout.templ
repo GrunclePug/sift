@@ -1,0 +1,101 @@
+package views
+
+import "strconv"
+
+templ Layout(d LayoutData) {
+	<!DOCTYPE html>
+	<html lang="en">
+		<head>
+			<meta charset="utf-8"/>
+			<meta name="viewport" content="width=device-width, initial-scale=1"/>
+			<title>{ d.Title } — sift</title>
+			<link rel="stylesheet" href="/assets/app.css"/>
+			<script src="/assets/htmx.min.js" defer></script>
+			<script src="/assets/app.js" defer></script>
+		</head>
+		<body class="min-h-screen bg-base text-ink flex flex-col">
+			<header class="border-b border-line bg-panel">
+				<div class="max-w-7xl mx-auto px-4 h-12 flex items-center justify-between gap-4">
+					<div class="flex items-center gap-5 min-w-0">
+						<a href="/queue" class="font-mono font-semibold tracking-tight text-ink text-base">sift</a>
+						<nav class="flex items-center gap-1 text-sm overflow-x-auto">
+							@navLink("/queue", "Queue", d.ActiveNav == "queue", d.Counts.Pending+d.Counts.Downloading+d.Counts.Failed)
+							@navLink("/library", "Library", d.ActiveNav == "library", d.Counts.Approved)
+							@navLink("/creators", "Creators", d.ActiveNav == "creators", d.Counts.Creators)
+							@navLink("/categories", "Categories", d.ActiveNav == "categories", d.Counts.Categories)
+							@navLink("/rejected", "Rejected", d.ActiveNav == "rejected", d.Counts.Rejected)
+							@navLink("/jobs", "Jobs", d.ActiveNav == "jobs", 0)
+						</nav>
+					</div>
+					<div class="flex items-center gap-2 shrink-0">
+						if d.SpatialURL != "" {
+							<button
+								type="button"
+								class="hidden md:inline-flex items-center gap-1.5 px-2 py-1 text-xs font-mono border border-line bg-well text-mute hover:border-accent hover:text-ink cursor-pointer"
+								data-copy-text={ SpatialCommand(d.SpatialURL, d.SpatialSession) }
+								title="Copy Mixed-Media-Spatial-Renderer launch command"
+							>
+								<span class="w-1.5 h-1.5 bg-good inline-block"></span>
+								<span>3D: { d.SpatialURL }</span>
+							</button>
+						}
+						<form method="post" action="/pull-all">
+							<button type="submit" class="btn btn-primary">Pull All</button>
+						</form>
+					</div>
+				</div>
+			</header>
+			<main class="flex-1 max-w-7xl w-full mx-auto px-4 py-5">
+				if d.Notice != "" {
+					<div class="mb-4 px-3 py-2 border border-good/60 bg-good/10 text-ink text-sm">
+						{ d.Notice }
+					</div>
+				}
+				if d.Error != "" {
+					<div class="mb-4 px-3 py-2 border border-bad/60 bg-bad/10 text-ink text-sm">
+						{ d.Error }
+					</div>
+				}
+				{ children... }
+			</main>
+			<footer class="border-t border-line bg-panel text-xs text-faint py-2 px-4">
+				<div class="max-w-7xl mx-auto flex items-center justify-between">
+					<span class="font-mono">sift { d.Version }</span>
+					if d.SpatialURL != "" {
+						<span class="font-mono">Spatial API: { d.SpatialURL }</span>
+					}
+				</div>
+			</footer>
+			<div id="sift-lightbox" class="hidden fixed inset-0 z-50 bg-black/85 items-center justify-center p-6">
+				<div class="max-w-5xl w-full bg-panel border border-line-strong flex flex-col">
+					<div class="flex items-center justify-between px-4 py-2 border-b border-line gap-4">
+						<div id="sift-lightbox-title" class="text-sm font-medium truncate">Preview</div>
+						<div class="flex items-center gap-2 shrink-0">
+							<a id="sift-lightbox-link" href="#" target="_blank" rel="noopener noreferrer" class="btn text-xs hidden">Open Source</a>
+							<button type="button" data-lightbox-close class="btn text-xs">Close (Esc)</button>
+						</div>
+					</div>
+					<div id="sift-lightbox-body" class="p-4 flex items-center justify-center bg-well min-h-[240px]"></div>
+				</div>
+			</div>
+		</body>
+	</html>
+}
+
+templ navLink(href, label string, active bool, count int) {
+	if active {
+		<a href={ templ.SafeURL(href) } class="px-2.5 py-1 bg-raised border border-line-strong text-ink font-medium inline-flex items-center gap-1.5">
+			<span>{ label }</span>
+			if count > 0 {
+				<span class="font-mono text-xs text-mute">{ strconv.Itoa(count) }</span>
+			}
+		</a>
+	} else {
+		<a href={ templ.SafeURL(href) } class="px-2.5 py-1 border border-transparent text-mute hover:text-ink hover:bg-raised inline-flex items-center gap-1.5">
+			<span>{ label }</span>
+			if count > 0 {
+				<span class="font-mono text-xs text-faint">{ strconv.Itoa(count) }</span>
+			}
+		</a>
+	}
+}

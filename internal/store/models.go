@@ -1,0 +1,214 @@
+package store
+
+// Platform identifiers for creator sources.
+const (
+	PlatformYouTube   = "youtube"
+	PlatformTwitter   = "twitter"
+	PlatformInstagram = "instagram"
+	PlatformGeneric   = "generic"
+)
+
+// Extractor identifiers for source ingestion.
+const (
+	ExtractorAuto      = "auto"
+	ExtractorYTDLP     = "yt-dlp"
+	ExtractorGalleryDL = "gallery-dl"
+)
+
+// MediaType identifiers stored per item.
+const (
+	MediaVideo = "video"
+	MediaShort = "short"
+	MediaImage = "image"
+)
+
+// ItemStatus values across the approval lifecycle.
+const (
+	StatusPending     = "pending"
+	StatusDownloading = "downloading"
+	StatusApproved    = "approved"
+	StatusRejected    = "rejected"
+	StatusFailed      = "failed"
+)
+
+// JobKind and JobStatus values for background pull/download runs.
+const (
+	JobKindPull     = "pull"
+	JobKindDownload = "download"
+
+	JobQueued    = "queued"
+	JobRunning   = "running"
+	JobCompleted = "completed"
+	JobFailed    = "failed"
+	JobCancelled = "cancelled"
+)
+
+// Creator represents a content creator tracked by sift.
+type Creator struct {
+	ID            int64
+	Name          string
+	Slug          string
+	Notes         string
+	CreatedAt     string
+	UpdatedAt     string
+	Sources       []Source
+	Categories    []Category
+	PendingCount  int
+	ApprovedCount int
+}
+
+// Source represents one platform feed/channel/profile belonging to a Creator.
+type Source struct {
+	ID                 int64
+	CreatorID          int64
+	CreatorName        string
+	CreatorSlug        string
+	Platform           string
+	Label              string
+	InputURL           string
+	IncludeVideos      bool
+	IncludeShorts      bool
+	IncludeImages      bool
+	StageVideos        bool
+	MaxVideoHeight     int
+	CookiesFromBrowser string
+	CookiesFile        string
+	Extractor          string
+	Enabled            bool
+	LastPulledAt       string
+	LastError          string
+	CreatedAt          string
+	UpdatedAt          string
+}
+
+// Category is a user-defined tag/category attached to creators and items.
+type Category struct {
+	ID            int64
+	Name          string
+	Slug          string
+	Color         string
+	CreatedAt     string
+	ApprovedCount int
+	TotalCount    int
+}
+
+// Item represents a single pulled media piece (video, short, or image).
+type Item struct {
+	ID              int64
+	CreatorID       int64
+	CreatorName     string
+	CreatorSlug     string
+	SourceID        int64
+	Platform        string
+	SourceItemID    string
+	SourceURL       string
+	CanonicalURL    string
+	Title           string
+	Description     string
+	MediaType       string
+	Status          string
+	PublishedAt     string
+	FetchedAt       string
+	DecidedAt       string
+	StagedPath      string
+	LibraryPath     string
+	ThumbPath       string
+	RemoteMediaURL  string
+	Width           int
+	Height          int
+	DurationSeconds float64
+	FileSize        int64
+	MimeType        string
+	ErrorMessage    string
+	Categories      []Category
+}
+
+// RejectedSource records a rejected item so future pulls skip it permanently
+// unless explicitly restored.
+type RejectedSource struct {
+	ID           int64
+	Platform     string
+	SourceItemID string
+	SourceURL    string
+	CanonicalURL string
+	Title        string
+	CreatorName  string
+	RejectedAt   string
+}
+
+// Job records a pull or deferred-download task.
+type Job struct {
+	ID           int64
+	Kind         string
+	CreatorID    int64
+	CreatorName  string
+	SourceID     int64
+	SourceLabel  string
+	ItemID       int64
+	ItemTitle    string
+	Status       string
+	Discovered   int
+	Skipped      int
+	Downloaded   int
+	Message      string
+	ErrorMessage string
+	CreatedAt    string
+	StartedAt    string
+	FinishedAt   string
+}
+
+// ItemFilter filters queue or library item listings.
+type ItemFilter struct {
+	Statuses    []string
+	CreatorID   int64
+	CreatorSlug string
+	Platform    string
+	MediaType   string
+	CategoryIDs []int64
+	Category    string // category slug
+	Query       string
+	Sort        string // newest, approved, oldest, title, creator
+	Limit       int
+	Offset      int
+}
+
+// UpsertItemInput holds metadata discovered for a new incoming item.
+type UpsertItemInput struct {
+	CreatorID       int64
+	SourceID        int64
+	Platform        string
+	SourceItemID    string
+	SourceURL       string
+	CanonicalURL    string
+	Title           string
+	Description     string
+	MediaType       string
+	PublishedAt     string
+	StagedPath      string
+	ThumbPath       string
+	RemoteMediaURL  string
+	Width           int
+	Height          int
+	DurationSeconds float64
+	FileSize        int64
+	MimeType        string
+}
+
+// Counts summarizes item counts across statuses for navigation badges.
+type Counts struct {
+	Pending     int
+	Downloading int
+	Approved    int
+	Failed      int
+	Rejected    int
+	Creators    int
+	Sources     int
+	Categories  int
+}
+
+// RejectCleanup lists relative paths under MEDIA_DIR to remove after rejection.
+type RejectCleanup struct {
+	StagedPath  string
+	LibraryPath string
+	ThumbPath   string
+}

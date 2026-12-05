@@ -1,0 +1,215 @@
+package views
+
+import (
+	"fmt"
+	"strconv"
+
+	"github.com/grunclepug/sift/internal/store"
+)
+
+templ QueuePage(d QueuePageData) {
+	@Layout(d.Layout) {
+		<div class="flex flex-wrap items-center justify-between gap-3 mb-4">
+			<div>
+				<h1 class="text-lg font-semibold">Approval Queue</h1>
+				<p class="text-xs text-mute font-mono">
+					{ strconv.Itoa(d.Total) } item(s) · keys: j/k move · a approve · r reject · space preview
+				</p>
+			</div>
+			if d.Total > 0 {
+				<form method="post" action="/queue/approve-all" onsubmit="return confirm('Approve all matching pending items?');">
+					<input type="hidden" name="creator" value={ strconv.FormatInt(d.Filter.CreatorID, 10) }/>
+					<input type="hidden" name="platform" value={ d.Filter.Platform }/>
+					<input type="hidden" name="type" value={ d.Filter.MediaType }/>
+					<input type="hidden" name="q" value={ d.Filter.Query }/>
+					<button type="submit" class="btn btn-good">Approve All Shown</button>
+				</form>
+			}
+		</div>
+		<form method="get" action="/queue" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-2 mb-4 p-3 bg-panel border border-line">
+			<select name="status">
+				<option value="active" selected?={ d.Filter.Status == "" || d.Filter.Status == "active" }>Pending / Downloading / Failed</option>
+				<option value="pending" selected?={ d.Filter.Status == "pending" }>Pending only</option>
+				<option value="downloading" selected?={ d.Filter.Status == "downloading" }>Downloading</option>
+				<option value="failed" selected?={ d.Filter.Status == "failed" }>Failed</option>
+			</select>
+			<select name="creator">
+				<option value="">All creators</option>
+				for _, c := range d.Creators {
+					<option value={ strconv.FormatInt(c.ID, 10) } selected?={ d.Filter.CreatorID == c.ID }>{ c.Name }</option>
+				}
+			</select>
+			<select name="platform">
+				<option value="">All platforms</option>
+				<option value="youtube" selected?={ d.Filter.Platform == "youtube" }>YouTube</option>
+				<option value="twitter" selected?={ d.Filter.Platform == "twitter" }>Twitter / X</option>
+				<option value="instagram" selected?={ d.Filter.Platform == "instagram" }>Instagram</option>
+				<option value="generic" selected?={ d.Filter.Platform == "generic" }>Generic</option>
+			</select>
+			<select name="type">
+				<option value="">All types</option>
+				<option value="video" selected?={ d.Filter.MediaType == "video" }>Videos</option>
+				<option value="short" selected?={ d.Filter.MediaType == "short" }>Shorts</option>
+				<option value="image" selected?={ d.Filter.MediaType == "image" }>Images</option>
+			</select>
+			<input type="search" name="q" value={ d.Filter.Query } placeholder="Search title, creator, URL..."/>
+			<div class="flex gap-2">
+				<button type="submit" class="btn btn-primary flex-1 justify-center">Filter</button>
+				<a href="/queue" class="btn justify-center">Reset</a>
+			</div>
+		</form>
+		if len(d.Items) == 0 {
+			<div class="p-8 border border-line bg-panel text-center">
+				<p class="text-sm text-mute mb-3">Queue is empty for the current filter.</p>
+				<a href="/creators" class="btn btn-primary">Manage Creators &amp; Sources</a>
+			</div>
+		} else {
+			<div id="queue-list" class="space-y-3">
+				for idx, it := range d.Items {
+					@QueueCard(it, d.Categories, idx == 0)
+				}
+			</div>
+		}
+	}
+}
+
+templ QueueCard(it store.Item, categories []store.Category, focused bool) {
+	<article
+		id={ fmt.Sprintf("queue-item-%d", it.ID) }
+		class={ "queue-card border border-line bg-panel p-3 grid grid-cols-1 md:grid-cols-[220px_1fr_180px] gap-4 items-start", templ.KV("is-focused", focused) }
+	>
+		<div class="relative bg-well border border-line aspect-video overflow-hidden flex items-center justify-center">
+			if PreviewSrc(it) != "" {
+				<button
+					type="button"
+					class="w-full h-full block cursor-pointer relative group"
+					data-preview-src={ PreviewSrc(it) }
+					data-preview-kind={ PreviewKind(it) }
+					data-preview-title={ it.Title }
+					data-preview-url={ it.SourceURL }
+				>
+					if it.ThumbPath != "" {
+						<img src={ fmt.Sprintf("/media/%d/thumb", it.ID) } alt={ it.Title } class="w-full h-full object-cover" loading="lazy"/>
+					} else if it.StagedPath != "" && it.MediaType == store.MediaImage {
+						<img src={ fmt.Sprintf("/media/%d/file", it.ID) } alt={ it.Title } class="w-full h-full object-cover" loading="lazy"/>
+					} else {
+						<div class="text-xs font-mono text-mute">Click to preview</div>
+					}
+					<div class="absolute bottom-1 left-1 flex items-center gap-1">
+						<span class="badge">{ MediaTypeLabel(it.MediaType) }</span>
+						if it.StagedPath != "" {
+							<span class="badge text-good border-good/60">Staged</span>
+						} else {
+							<span class="badge text-warn border-warn/60">On Approve</span>
+						}
+					</div>
+					if dur := FormatDuration(it.DurationSeconds); dur != "" {
+						<span class="badge absolute bottom-1 right-1 bg-black/80 text-ink">{ dur }</span>
+					}
+				</button>
+			} else {
+				<div class="text-center p-2">
+					<div class="text-xs font-mono text-faint">{ MediaTypeLabel(it.MediaType) }</div>
+					<div class="text-[11px] font-mono text-warn mt-1">Downloads on approve</div>
+				</div>
+			}
+		</div>
+		<div class="min-w-0 space-y-2">
+			<div class="flex flex-wrap items-center gap-2">
+				<span class="badge">{ PlatformLabel(it.Platform) }</span>
+				<span class="text-xs font-medium text-ink">{ it.CreatorName }</span>
+				if dt := FormatDate(it.PublishedAt); dt != "" {
+					<span class="text-xs font-mono text-mute">{ dt }</span>
+				}
+				if res := FormatResolution(it.Width, it.Height); res != "" {
+					<span class="text-xs font-mono text-faint">{ res }</span>
+				}
+				if sz := FormatBytes(it.FileSize); sz != "" {
+					<span class="text-xs font-mono text-faint">{ sz }</span>
+				}
+				if it.Status == store.StatusDownloading {
+					<span class="badge text-accent border-accent">Downloading...</span>
+				} else if it.Status == store.StatusFailed {
+					<span class="badge text-bad border-bad">Failed</span>
+				}
+			</div>
+			<h2 class="text-sm font-medium text-ink break-words">{ it.Title }</h2>
+			if it.Description != "" {
+				<p class="text-xs text-mute line-clamp-2 break-words">{ it.Description }</p>
+			}
+			<div class="text-xs font-mono text-faint truncate">
+				<a href={ templ.SafeURL(it.SourceURL) } target="_blank" rel="noopener noreferrer" class="hover:text-accent underline">
+					{ it.SourceURL }
+				</a>
+			</div>
+			if it.ErrorMessage != "" {
+				<div class="text-xs font-mono text-bad bg-bad/10 border border-bad/40 px-2 py-1 break-words">
+					{ it.ErrorMessage }
+				</div>
+			}
+			if len(categories) > 0 {
+				<div class="flex flex-wrap gap-1.5 pt-1">
+					for _, cat := range categories {
+						<label class="inline-flex items-center gap-1.5 px-2 py-0.5 text-xs border border-line bg-well cursor-pointer hover:border-line-strong">
+							<input
+								type="checkbox"
+								name="category_id"
+								value={ strconv.FormatInt(cat.ID, 10) }
+								form={ fmt.Sprintf("approve-form-%d", it.ID) }
+								checked?={ HasCategory(it.Categories, cat.ID) }
+							/>
+							<span class="w-2 h-2 inline-block" style={ "background-color:" + cat.Color }></span>
+							<span>{ cat.Name }</span>
+						</label>
+					}
+				</div>
+			}
+		</div>
+		<div class="flex md:flex-col gap-2">
+			<form
+				id={ fmt.Sprintf("approve-form-%d", it.ID) }
+				method="post"
+				action={ templ.SafeURL(fmt.Sprintf("/queue/%d/approve", it.ID)) }
+				hx-post={ fmt.Sprintf("/queue/%d/approve", it.ID) }
+				hx-target={ fmt.Sprintf("#queue-item-%d", it.ID) }
+				hx-swap="outerHTML"
+				class="flex-1"
+			>
+				<input type="hidden" name="categories_submitted" value="1"/>
+				<button
+					type="submit"
+					data-action="approve"
+					class="btn btn-good w-full justify-center"
+					disabled?={ it.Status == store.StatusDownloading }
+				>
+					if it.Status == store.StatusFailed {
+						Retry Approve
+					} else if it.Status == store.StatusDownloading {
+						Downloading...
+					} else if it.StagedPath != "" {
+						Approve (A)
+					} else {
+						Approve &amp; Download (A)
+					}
+				</button>
+			</form>
+			<form
+				method="post"
+				action={ templ.SafeURL(fmt.Sprintf("/queue/%d/reject", it.ID)) }
+				hx-post={ fmt.Sprintf("/queue/%d/reject", it.ID) }
+				hx-target={ fmt.Sprintf("#queue-item-%d", it.ID) }
+				hx-swap="outerHTML"
+				class="flex-1"
+			>
+				<button
+					type="submit"
+					data-action="reject"
+					class="btn btn-bad w-full justify-center"
+					title="Reject and remember this link so future pulls skip it"
+				>
+					Reject (R)
+				</button>
+			</form>
+		</div>
+	</article>
+}

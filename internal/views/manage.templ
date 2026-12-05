@@ -1,0 +1,220 @@
+package views
+
+import (
+	"fmt"
+	"strconv"
+
+	"github.com/grunclepug/sift/internal/store"
+)
+
+templ CategoriesPage(d CategoriesPageData) {
+	@Layout(d.Layout) {
+		<h1 class="text-lg font-semibold mb-4">Categories</h1>
+		<form method="post" action="/categories" class="p-3 mb-5 bg-panel border border-line flex flex-wrap items-end gap-2">
+			<div class="flex-1 min-w-[200px]">
+				<label class="block text-xs text-mute mb-1">Category name</label>
+				<input type="text" name="name" required placeholder="e.g. Tutorials, Animation, Art" class="w-full"/>
+			</div>
+			<div>
+				<label class="block text-xs text-mute mb-1">Color</label>
+				<input type="color" name="color" value="#2f7cf6" class="h-9 w-14 p-0.5 cursor-pointer"/>
+			</div>
+			<button type="submit" class="btn btn-primary">Add Category</button>
+		</form>
+		if len(d.Categories) == 0 {
+			<div class="p-8 border border-line bg-panel text-center text-sm text-mute">
+				No categories yet. Categories can be attached to creators as defaults and used to filter both the web library and Spatial Viewer.
+			</div>
+		} else {
+			<div class="border border-line bg-panel divide-y divide-line">
+				for _, cat := range d.Categories {
+					<div class="p-3 flex flex-wrap items-center justify-between gap-3">
+						<div class="flex items-center gap-2.5">
+							<span class="w-3 h-3 inline-block border border-line-strong" style={ "background-color:" + cat.Color }></span>
+							<a href={ templ.SafeURL(fmt.Sprintf("/library?cat=%d", cat.ID)) } class="font-medium text-ink hover:text-accent">
+								{ cat.Name }
+							</a>
+							<span class="badge">{ strconv.Itoa(cat.ApprovedCount) } approved</span>
+							<span class="badge text-faint">{ strconv.Itoa(cat.TotalCount) } total</span>
+						</div>
+						<form method="post" action={ templ.SafeURL(fmt.Sprintf("/categories/%d/delete", cat.ID)) } onsubmit="return confirm('Delete this category?');">
+							<button type="submit" class="btn btn-bad text-xs">Delete</button>
+						</form>
+					</div>
+				}
+			</div>
+		}
+	}
+}
+
+templ RejectedPage(d RejectedPageData) {
+	@Layout(d.Layout) {
+		<div class="flex flex-wrap items-center justify-between gap-3 mb-4">
+			<div>
+				<h1 class="text-lg font-semibold">Rejected Sources</h1>
+				<p class="text-xs text-mute">Rejected links and source IDs are remembered here so future creator pulls skip them without downloading.</p>
+			</div>
+			<form method="get" action="/rejected" class="flex gap-2">
+				<input type="search" name="q" value={ d.Query } placeholder="Search rejected URL, ID, title..."/>
+				<button type="submit" class="btn btn-primary">Search</button>
+			</form>
+		</div>
+		if len(d.Items) == 0 {
+			<div class="p-8 border border-line bg-panel text-center text-sm text-mute">
+				No rejected items recorded.
+			</div>
+		} else {
+			<div class="border border-line bg-panel overflow-x-auto">
+				<table class="w-full text-left text-xs">
+					<thead class="bg-raised border-b border-line font-mono text-mute uppercase">
+						<tr>
+							<th class="px-3 py-2">Platform</th>
+							<th class="px-3 py-2">Creator</th>
+							<th class="px-3 py-2">Title / Source</th>
+							<th class="px-3 py-2">Rejected</th>
+							<th class="px-3 py-2 text-right">Action</th>
+						</tr>
+					</thead>
+					<tbody class="divide-y divide-line">
+						for _, r := range d.Items {
+							<tr class="hover:bg-raised/60">
+								<td class="px-3 py-2 font-mono"><span class="badge">{ PlatformLabel(r.Platform) }</span></td>
+								<td class="px-3 py-2">{ r.CreatorName }</td>
+								<td class="px-3 py-2 max-w-md">
+									<div class="text-ink font-medium truncate">{ r.Title }</div>
+									<a href={ templ.SafeURL(r.SourceURL) } target="_blank" rel="noopener noreferrer" class="font-mono text-faint hover:text-accent underline break-all">
+										{ r.SourceURL }
+									</a>
+								</td>
+								<td class="px-3 py-2 font-mono text-mute whitespace-nowrap">{ FormatDateTime(r.RejectedAt) }</td>
+								<td class="px-3 py-2 text-right whitespace-nowrap">
+									<form method="post" action={ templ.SafeURL(fmt.Sprintf("/rejected/%d/restore", r.ID)) }>
+										<button type="submit" class="btn text-xs">Un-reject</button>
+									</form>
+								</td>
+							</tr>
+						}
+					</tbody>
+				</table>
+			</div>
+		}
+	}
+}
+
+templ JobsPage(d JobsPageData) {
+	@Layout(d.Layout) {
+		<h1 class="text-lg font-semibold mb-4">Jobs &amp; System Status</h1>
+		<div class="grid grid-cols-1 lg:grid-cols-2 gap-4 mb-5">
+			<section class="p-3 bg-panel border border-line">
+				<h2 class="text-xs font-mono uppercase text-mute mb-2">External Tools</h2>
+				<div class="divide-y divide-line text-xs">
+					for _, t := range d.Tools {
+						<div class="py-1.5 flex items-center justify-between gap-2">
+							<div>
+								<span class="font-mono font-medium text-ink">{ t.Name }</span>
+								<span class="text-mute ml-2">{ t.Purpose }</span>
+							</div>
+							if t.Available {
+								<span class="badge text-good border-good/60">Ready</span>
+							} else {
+								<span class="badge text-bad border-bad/60">Missing</span>
+							}
+						</div>
+					}
+				</div>
+			</section>
+			<section class="p-3 bg-panel border border-line space-y-2">
+				<h2 class="text-xs font-mono uppercase text-mute">Mixed-Media-Spatial-Renderer</h2>
+				if d.Layout.SpatialURL != "" {
+					<p class="text-xs text-mute">Point the 3D viewer directly at sift's HTTP API:</p>
+					<div class="p-2 bg-well border border-line font-mono text-xs text-ink break-all">
+						{ SpatialCommand(d.Layout.SpatialURL, d.Layout.SpatialSession) }
+					</div>
+					<button
+						type="button"
+						class="btn text-xs"
+						data-copy-text={ SpatialCommand(d.Layout.SpatialURL, d.Layout.SpatialSession) }
+					>
+						Copy Command
+					</button>
+				} else {
+					<p class="text-xs text-mute">Spatial Viewer API is disabled (set <span class="font-mono">SPATIAL_ADDR</span> to enable).</p>
+				}
+			</section>
+		</div>
+		<section class="border border-line bg-panel">
+			<div class="px-3 py-2 border-b border-line bg-raised flex items-center justify-between">
+				<h2 class="text-xs font-mono uppercase text-mute">Recent Jobs</h2>
+				<span class="text-[11px] font-mono text-faint">Auto-refreshes every 3s</span>
+			</div>
+			<div id="jobs-table" hx-get="/jobs/table" hx-trigger="every 3s" hx-swap="innerHTML">
+				@JobsTable(d.Jobs)
+			</div>
+		</section>
+	}
+}
+
+templ JobsTable(jobs []store.Job) {
+	if len(jobs) == 0 {
+		<div class="p-6 text-center text-xs text-mute">No jobs recorded yet.</div>
+	} else {
+		<div class="overflow-x-auto">
+			<table class="w-full text-left text-xs">
+				<thead class="bg-well border-b border-line font-mono text-mute uppercase">
+					<tr>
+						<th class="px-3 py-2">ID</th>
+						<th class="px-3 py-2">Kind</th>
+						<th class="px-3 py-2">Status</th>
+						<th class="px-3 py-2">Target</th>
+						<th class="px-3 py-2">Counts</th>
+						<th class="px-3 py-2">Details</th>
+						<th class="px-3 py-2">Time</th>
+					</tr>
+				</thead>
+				<tbody class="divide-y divide-line">
+					for _, j := range jobs {
+						<tr class="hover:bg-raised/60">
+							<td class="px-3 py-2 font-mono text-faint">#{ strconv.FormatInt(j.ID, 10) }</td>
+							<td class="px-3 py-2 font-mono"><span class="badge">{ j.Kind }</span></td>
+							<td class="px-3 py-2 font-mono">
+								if j.Status == store.JobCompleted {
+									<span class="badge text-good border-good/60">{ j.Status }</span>
+								} else if j.Status == store.JobFailed {
+									<span class="badge text-bad border-bad/60">{ j.Status }</span>
+								} else if j.Status == store.JobRunning {
+									<span class="badge text-accent border-accent">{ j.Status }</span>
+								} else {
+									<span class="badge">{ j.Status }</span>
+								}
+							</td>
+							<td class="px-3 py-2">
+								if j.CreatorName != "" {
+									<span class="font-medium text-ink">{ j.CreatorName }</span>
+								}
+								if j.ItemTitle != "" {
+									<div class="text-mute truncate max-w-xs">{ j.ItemTitle }</div>
+								} else if j.SourceLabel != "" {
+									<div class="text-faint font-mono truncate max-w-xs">{ j.SourceLabel }</div>
+								}
+							</td>
+							<td class="px-3 py-2 font-mono text-mute whitespace-nowrap">
+								if j.Kind == store.JobKindPull {
+									+{ strconv.Itoa(j.Discovered) } / skip { strconv.Itoa(j.Skipped) } / dl { strconv.Itoa(j.Downloaded) }
+								} else {
+									dl { strconv.Itoa(j.Downloaded) }
+								}
+							</td>
+							<td class="px-3 py-2 max-w-md">
+								<div class="text-ink break-words">{ j.Message }</div>
+								if j.ErrorMessage != "" {
+									<div class="font-mono text-bad break-words mt-0.5">{ j.ErrorMessage }</div>
+								}
+							</td>
+							<td class="px-3 py-2 font-mono text-faint whitespace-nowrap">{ FormatDateTime(j.CreatedAt) }</td>
+						</tr>
+					}
+				</tbody>
+			</table>
+		</div>
+	}
+}

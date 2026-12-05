@@ -1,0 +1,269 @@
+package views
+
+import (
+	"fmt"
+	"strconv"
+
+	"github.com/grunclepug/sift/internal/store"
+)
+
+templ LibraryPage(d LibraryPageData) {
+	@Layout(d.Layout) {
+		<div class="flex flex-wrap items-center justify-between gap-3 mb-4">
+			<div>
+				<h1 class="text-lg font-semibold">Approved Library</h1>
+				<p class="text-xs text-mute font-mono">{ strconv.Itoa(d.Total) } approved item(s)</p>
+			</div>
+			if d.Layout.SpatialURL != "" {
+				<button
+					type="button"
+					class="btn font-mono text-xs"
+					data-copy-text={ SpatialCommand(d.Layout.SpatialURL, d.Layout.SpatialSession) }
+				>
+					Copy 3D Viewer Command
+				</button>
+			}
+		</div>
+		<form
+			method="get"
+			action="/library"
+			hx-get="/library"
+			hx-target="#library-results"
+			hx-select="#library-results"
+			hx-push-url="true"
+			hx-trigger="change, submit, keyup changed delay:300ms from:input[name='q']"
+			class="space-y-3 mb-5 p-3 bg-panel border border-line"
+		>
+			<div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-2">
+				<input type="search" name="q" value={ d.Filter.Query } placeholder="Search title, creator, tag..." class="lg:col-span-2"/>
+				<select name="creator">
+					<option value="">All creators</option>
+					for _, c := range d.Creators {
+						<option value={ strconv.FormatInt(c.ID, 10) } selected?={ d.Filter.CreatorID == c.ID }>{ c.Name }</option>
+					}
+				</select>
+				<select name="platform">
+					<option value="">All platforms</option>
+					<option value="youtube" selected?={ d.Filter.Platform == "youtube" }>YouTube</option>
+					<option value="twitter" selected?={ d.Filter.Platform == "twitter" }>Twitter / X</option>
+					<option value="instagram" selected?={ d.Filter.Platform == "instagram" }>Instagram</option>
+					<option value="generic" selected?={ d.Filter.Platform == "generic" }>Generic</option>
+				</select>
+				<select name="type">
+					<option value="">All types</option>
+					<option value="video" selected?={ d.Filter.MediaType == "video" }>Videos</option>
+					<option value="short" selected?={ d.Filter.MediaType == "short" }>Shorts</option>
+					<option value="image" selected?={ d.Filter.MediaType == "image" }>Images</option>
+				</select>
+				<select name="sort">
+					<option value="newest" selected?={ d.Filter.Sort == "" || d.Filter.Sort == "newest" }>Newest published</option>
+					<option value="approved" selected?={ d.Filter.Sort == "approved" }>Recently approved</option>
+					<option value="oldest" selected?={ d.Filter.Sort == "oldest" }>Oldest first</option>
+					<option value="creator" selected?={ d.Filter.Sort == "creator" }>Creator A-Z</option>
+					<option value="title" selected?={ d.Filter.Sort == "title" }>Title A-Z</option>
+				</select>
+			</div>
+			for _, catID := range d.Filter.CategoryIDs {
+				<input type="hidden" name="cat" value={ strconv.FormatInt(catID, 10) }/>
+			}
+			if len(d.Categories) > 0 {
+				<div class="flex flex-wrap items-center gap-1.5 pt-1 border-t border-line">
+					<span class="text-xs font-mono text-faint mr-1">Categories:</span>
+					for _, cat := range d.Categories {
+						<a
+							href={ templ.SafeURL(ToggleCategoryURL(d.Filter, cat.ID)) }
+							class={
+								"inline-flex items-center gap-1.5 px-2 py-0.5 text-xs border",
+								templ.KV("bg-accent/20 border-accent text-ink", HasID(d.Filter.CategoryIDs, cat.ID)),
+								templ.KV("bg-well border-line text-mute hover:border-line-strong hover:text-ink", !HasID(d.Filter.CategoryIDs, cat.ID)),
+							}
+						>
+							<span class="w-2 h-2 inline-block" style={ "background-color:" + cat.Color }></span>
+							<span>{ cat.Name }</span>
+							<span class="font-mono text-[11px] text-faint">{ strconv.Itoa(cat.ApprovedCount) }</span>
+						</a>
+					}
+					if len(d.Filter.CategoryIDs) > 0 || d.Filter.Query != "" || d.Filter.CreatorID > 0 || d.Filter.Platform != "" || d.Filter.MediaType != "" {
+						<a href="/library" class="text-xs text-accent hover:underline ml-2">Clear all</a>
+					}
+				</div>
+			}
+		</form>
+		<div id="library-results">
+			if len(d.Items) == 0 {
+				<div class="p-8 border border-line bg-panel text-center">
+					<p class="text-sm text-mute mb-3">No approved items match the current filters.</p>
+					<a href="/queue" class="btn btn-primary">Go to Approval Queue</a>
+				</div>
+			} else {
+				<div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3">
+					for _, it := range d.Items {
+						<article class="border border-line bg-panel flex flex-col overflow-hidden hover:border-line-strong">
+							<div class="relative bg-well aspect-video border-b border-line overflow-hidden">
+								<a href={ templ.SafeURL(fmt.Sprintf("/library/%d", it.ID)) } class="block w-full h-full">
+									if it.MediaType == store.MediaImage {
+										<img src={ fmt.Sprintf("/media/%d/file", it.ID) } alt={ it.Title } class="w-full h-full object-cover" loading="lazy"/>
+									} else if it.ThumbPath != "" {
+										<img src={ fmt.Sprintf("/media/%d/thumb", it.ID) } alt={ it.Title } class="w-full h-full object-cover" loading="lazy"/>
+									} else {
+										<div class="w-full h-full flex items-center justify-center text-xs font-mono text-faint">{ MediaTypeLabel(it.MediaType) }</div>
+									}
+								</a>
+								<span class="badge absolute top-1.5 left-1.5 bg-black/80 text-ink">{ MediaTypeLabel(it.MediaType) }</span>
+								if dur := FormatDuration(it.DurationSeconds); dur != "" {
+									<span class="badge absolute bottom-1.5 right-1.5 bg-black/80 text-ink">{ dur }</span>
+								}
+								<button
+									type="button"
+									class="badge absolute bottom-1.5 left-1.5 bg-black/80 text-ink hover:border-accent cursor-pointer"
+									data-preview-src={ fmt.Sprintf("/media/%d/file", it.ID) }
+									data-preview-kind={ PreviewKind(it) }
+									data-preview-title={ it.Title }
+									data-preview-url={ it.SourceURL }
+								>
+									Quick Play
+								</button>
+							</div>
+							<div class="p-2.5 flex-1 flex flex-col justify-between gap-2">
+								<div>
+									<a href={ templ.SafeURL(fmt.Sprintf("/library/%d", it.ID)) } class="text-sm font-medium text-ink hover:text-accent line-clamp-2 break-words">
+										{ it.Title }
+									</a>
+									<div class="mt-1 flex items-center justify-between text-xs text-mute">
+										<span class="truncate">{ it.CreatorName }</span>
+										<span class="font-mono text-[11px] text-faint">{ PlatformLabel(it.Platform) }</span>
+									</div>
+								</div>
+								if len(it.Categories) > 0 {
+									<div class="flex flex-wrap gap-1">
+										for _, cat := range it.Categories {
+											<span class="inline-flex items-center gap-1 px-1.5 py-0.5 text-[11px] bg-well border border-line text-mute">
+												<span class="w-1.5 h-1.5 inline-block" style={ "background-color:" + cat.Color }></span>
+												{ cat.Name }
+											</span>
+										}
+									</div>
+								}
+							</div>
+						</article>
+					}
+				</div>
+				@libraryPagination(d)
+			}
+		</div>
+	}
+}
+
+templ libraryPagination(d LibraryPageData) {
+	if d.Total > d.PerPage {
+		<div class="mt-5 flex items-center justify-between border-t border-line pt-3 text-xs font-mono text-mute">
+			<span>Page { strconv.Itoa(d.Page) } of { strconv.Itoa((d.Total + d.PerPage - 1) / d.PerPage) }</span>
+			<div class="flex gap-2">
+				if d.Page > 1 {
+					<a href={ templ.SafeURL(LibraryPageURL(d.Filter, d.Page-1)) } class="btn">Previous</a>
+				}
+				if d.Page*d.PerPage < d.Total {
+					<a href={ templ.SafeURL(LibraryPageURL(d.Filter, d.Page+1)) } class="btn">Next</a>
+				}
+			</div>
+		</div>
+	}
+}
+
+templ ItemDetailPage(d ItemDetailData) {
+	@Layout(d.Layout) {
+		<div class="mb-3 flex items-center justify-between gap-2">
+			<a href="/library" class="btn text-xs">&larr; Back to Library</a>
+			<div class="flex items-center gap-2">
+				<a href={ templ.SafeURL(d.Item.SourceURL) } target="_blank" rel="noopener noreferrer" class="btn text-xs">Open Original</a>
+				<a href={ templ.SafeURL(fmt.Sprintf("/media/%d/file", d.Item.ID)) } download class="btn text-xs">Download File</a>
+			</div>
+		</div>
+		<div class="grid grid-cols-1 lg:grid-cols-[1fr_340px] gap-4 items-start">
+			<div class="bg-black border border-line flex items-center justify-center min-h-[360px]">
+				if d.Item.MediaType == store.MediaImage {
+					<img src={ fmt.Sprintf("/media/%d/file", d.Item.ID) } alt={ d.Item.Title } class="max-h-[75vh] max-w-full object-contain"/>
+				} else {
+					<video
+						src={ fmt.Sprintf("/media/%d/file", d.Item.ID) }
+						controls
+						preload="metadata"
+						poster={ fmt.Sprintf("/media/%d/thumb", d.Item.ID) }
+						class="max-h-[75vh] w-full bg-black"
+					></video>
+				}
+			</div>
+			<aside class="space-y-4">
+				<section class="p-3 bg-panel border border-line space-y-2">
+					<div class="flex items-center gap-1.5 flex-wrap">
+						<span class="badge">{ PlatformLabel(d.Item.Platform) }</span>
+						<span class="badge">{ MediaTypeLabel(d.Item.MediaType) }</span>
+					</div>
+					<h1 class="text-base font-semibold break-words">{ d.Item.Title }</h1>
+					<p class="text-xs text-mute">Creator: <span class="text-ink font-medium">{ d.Item.CreatorName }</span></p>
+					if d.Item.Description != "" {
+						<p class="text-xs text-mute whitespace-pre-wrap break-words max-h-48 overflow-y-auto border-t border-line pt-2">{ d.Item.Description }</p>
+					}
+					<dl class="text-xs font-mono space-y-1 border-t border-line pt-2 text-mute">
+						if dt := FormatDate(d.Item.PublishedAt); dt != "" {
+							<div class="flex justify-between gap-2"><dt class="text-faint">Published</dt><dd>{ dt }</dd></div>
+						}
+						if dt := FormatDateTime(d.Item.DecidedAt); dt != "" {
+							<div class="flex justify-between gap-2"><dt class="text-faint">Approved</dt><dd>{ dt }</dd></div>
+						}
+						if res := FormatResolution(d.Item.Width, d.Item.Height); res != "" {
+							<div class="flex justify-between gap-2"><dt class="text-faint">Resolution</dt><dd>{ res }</dd></div>
+						}
+						if dur := FormatDuration(d.Item.DurationSeconds); dur != "" {
+							<div class="flex justify-between gap-2"><dt class="text-faint">Duration</dt><dd>{ dur }</dd></div>
+						}
+						if sz := FormatBytes(d.Item.FileSize); sz != "" {
+							<div class="flex justify-between gap-2"><dt class="text-faint">Size</dt><dd>{ sz }</dd></div>
+						}
+						if d.SpatialPath != "" {
+							<div class="pt-1 border-t border-line">
+								<dt class="text-faint mb-0.5">Path</dt>
+								<dd class="break-all text-[11px] text-ink">{ d.SpatialPath }</dd>
+							</div>
+						}
+					</dl>
+				</section>
+				<section class="p-3 bg-panel border border-line">
+					<h2 class="text-xs font-mono uppercase text-mute mb-2">Categories</h2>
+					if len(d.Categories) == 0 {
+						<p class="text-xs text-faint">No categories yet. <a href="/categories" class="text-accent underline">Create one</a>.</p>
+					} else {
+						<form method="post" action={ templ.SafeURL(fmt.Sprintf("/library/%d/categories", d.Item.ID)) } class="space-y-2">
+							<div class="flex flex-wrap gap-1.5">
+								for _, cat := range d.Categories {
+									<label class="inline-flex items-center gap-1.5 px-2 py-1 text-xs border border-line bg-well cursor-pointer">
+										<input
+											type="checkbox"
+											name="category_id"
+											value={ strconv.FormatInt(cat.ID, 10) }
+											checked?={ HasCategory(d.Item.Categories, cat.ID) }
+										/>
+										<span class="w-2 h-2 inline-block" style={ "background-color:" + cat.Color }></span>
+										<span>{ cat.Name }</span>
+									</label>
+								}
+							</div>
+							<button type="submit" class="btn btn-primary w-full justify-center">Save Categories</button>
+						</form>
+					}
+				</section>
+				<section class="p-3 bg-panel border border-line space-y-2">
+					<h2 class="text-xs font-mono uppercase text-mute">Remove</h2>
+					<form method="post" action={ templ.SafeURL(fmt.Sprintf("/library/%d/delete", d.Item.ID)) } onsubmit="return confirm('Delete file and permanently block this source from future pulls?');">
+						<input type="hidden" name="remember" value="1"/>
+						<button type="submit" class="btn btn-bad w-full justify-center">Delete &amp; Never Pull Again</button>
+					</form>
+					<form method="post" action={ templ.SafeURL(fmt.Sprintf("/library/%d/delete", d.Item.ID)) } onsubmit="return confirm('Delete local file without blocking future pulls?');">
+						<input type="hidden" name="remember" value="0"/>
+						<button type="submit" class="btn w-full justify-center">Delete Copy Only</button>
+					</form>
+				</section>
+			</aside>
+		</div>
+	}
+}
