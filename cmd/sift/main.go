@@ -26,12 +26,13 @@ var Version = "dev"
 
 func main() {
 	var (
-		envFile     string
-		showVersion bool
-		addrFlag    string
-		spatialFlag string
-		dbFlag      string
-		mediaFlag   string
+		envFile        string
+		showVersion    bool
+		addrFlag       string
+		spatialFlag    string
+		dbFlag         string
+		mediaFlag      string
+		cookiesBrowser string
 	)
 	flag.StringVar(&envFile, "env", ".env", "path to optional .env file")
 	flag.BoolVar(&showVersion, "version", false, "print version and exit")
@@ -39,6 +40,7 @@ func main() {
 	flag.StringVar(&spatialFlag, "spatial-addr", "", "override Spatial Viewer API listen address (or \"off\")")
 	flag.StringVar(&dbFlag, "db", "", "override SQLite database path")
 	flag.StringVar(&mediaFlag, "media-dir", "", "override media storage directory")
+	flag.StringVar(&cookiesBrowser, "cookies-from-browser", "", "browser for cookies: auto, zen, firefox, chrome, or none")
 	flag.Parse()
 
 	if showVersion {
@@ -62,6 +64,9 @@ func main() {
 	}
 	if mediaFlag != "" {
 		cfg.MediaDir = mediaFlag
+	}
+	if cookiesBrowser != "" {
+		cfg.CookiesFromBrowser = cookiesBrowser
 	}
 	if err := cfg.Validate(); err != nil {
 		fmt.Fprintf(os.Stderr, "sift: invalid config: %v\n", err)

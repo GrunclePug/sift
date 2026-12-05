@@ -2,7 +2,7 @@
 @source "../internal/views";
 
 @theme {
-  --color-base: #121417;
+  --color-canvas: #121417;
   --color-panel: #181b20;
   --color-raised: #20242b;
   --color-well: #0d0f12;
@@ -22,7 +22,7 @@
 
 @layer base {
   html, body {
-    background-color: var(--color-base);
+    background-color: var(--color-canvas);
     color: var(--color-ink);
     font-family: var(--font-sans);
     font-size: 14px;

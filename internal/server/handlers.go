@@ -314,9 +314,10 @@ func (s *Server) handleCreators(w http.ResponseWriter, r *http.Request) {
 	}
 	categories, _ := s.store.ListCategories(r.Context())
 	data := views.CreatorsPageData{
-		Layout:     s.layoutData(r, "Creators", "creators"),
-		Creators:   creators,
-		Categories: categories,
+		Layout:        s.layoutData(r, "Creators", "creators"),
+		Creators:      creators,
+		Categories:    categories,
+		GlobalCookies: ingest.DescribeGlobalCookies(s.cfg),
 	}
 	s.render(w, r, views.CreatorsPage(data))
 }
@@ -377,6 +378,45 @@ func (s *Server) handleCreateSource(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	redirectWith(w, r, "/creators", "Added source", "")
+}
+
+func (s *Server) handleUpdateSource(w http.ResponseWriter, r *http.Request) {
+	id := parseInt64(r.PathValue("id"))
+	existing, err := s.store.GetSource(r.Context(), id)
+	if err != nil {
+		redirectWith(w, r, "/creators", "", "source not found")
+		return
+	}
+	_ = r.ParseForm()
+	platform := strings.TrimSpace(r.FormValue("platform"))
+	rawURL := strings.TrimSpace(r.FormValue("input_url"))
+	if platform == "" {
+		platform = ingest.DetectPlatform(rawURL)
+	}
+	normURL := ingest.NormalizeSourceInput(platform, rawURL)
+
+	existing.Platform = platform
+	existing.Label = rawURL
+	existing.InputURL = normURL
+	existing.IncludeVideos = r.FormValue("include_videos") == "1"
+	existing.IncludeShorts = r.FormValue("include_shorts") == "1"
+	existing.IncludeImages = r.FormValue("include_images") == "1"
+	existing.StageVideos = r.FormValue("stage_videos") == "1"
+	existing.MaxVideoHeight = int(parseInt64(r.FormValue("max_video_height")))
+	existing.CookiesFromBrowser = strings.TrimSpace(r.FormValue("cookies_from_browser"))
+	existing.CookiesFile = strings.TrimSpace(r.FormValue("cookies_file"))
+	existing.Extractor = strings.TrimSpace(r.FormValue("extractor"))
+	existing.Enabled = r.FormValue("enabled") == "1"
+
+	if !existing.IncludeVideos && !existing.IncludeShorts && !existing.IncludeImages {
+		redirectWith(w, r, "/creators", "", "Select at least one content type (videos, shorts, or images)")
+		return
+	}
+	if err := s.store.UpdateSource(r.Context(), existing); err != nil {
+		redirectWith(w, r, "/creators", "", err.Error())
+		return
+	}
+	redirectWith(w, r, "/creators", "Updated source", "")
 }
 
 func (s *Server) handleDeleteSource(w http.ResponseWriter, r *http.Request) {
@@ -497,9 +537,10 @@ func (s *Server) handleJobs(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.render(w, r, views.JobsPage(views.JobsPageData{
-		Layout: s.layoutData(r, "Jobs", "jobs"),
-		Jobs:   jobs,
-		Tools:  ingest.CheckTools(s.cfg),
+		Layout:        s.layoutData(r, "Jobs", "jobs"),
+		Jobs:          jobs,
+		Tools:         ingest.CheckTools(s.cfg),
+		GlobalCookies: ingest.DescribeGlobalCookies(s.cfg),
 	}))
 }
 

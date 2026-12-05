@@ -7,7 +7,21 @@ import (
 
 templ CreatorsPage(d CreatorsPageData) {
 	@Layout(d.Layout) {
-		<h1 class="text-lg font-semibold mb-4">Creators &amp; Sources</h1>
+		<div class="flex flex-wrap items-center justify-between gap-2 mb-4">
+			<h1 class="text-lg font-semibold">Creators &amp; Sources</h1>
+			<span class="text-xs font-mono text-mute">
+				Default cookies: <span class="text-ink">{ d.GlobalCookies }</span>
+			</span>
+		</div>
+		<datalist id="sift-cookie-browsers">
+			<option value="zen"></option>
+			<option value="firefox"></option>
+			<option value="chrome"></option>
+			<option value="chromium"></option>
+			<option value="brave"></option>
+			<option value="vivaldi"></option>
+			<option value="none"></option>
+		</datalist>
 		<div class="grid grid-cols-1 lg:grid-cols-2 gap-4 mb-6">
 			<section class="p-4 bg-panel border border-line">
 				<h2 class="text-sm font-semibold mb-3">Add Creator</h2>
@@ -104,63 +118,141 @@ templ CreatorsPage(d CreatorsPageData) {
 							if len(c.Sources) > 0 {
 								<div class="space-y-2">
 									for _, src := range c.Sources {
-										<div class="p-2.5 bg-well border border-line flex flex-wrap items-center justify-between gap-3">
-											<div class="min-w-0 space-y-1">
-												<div class="flex items-center gap-1.5 flex-wrap">
-													<span class="badge">{ PlatformLabel(src.Platform) }</span>
-													<span class="text-sm font-medium text-ink break-all">{ src.InputURL }</span>
-													if src.IncludeVideos {
-														<span class="badge">Videos</span>
-													}
-													if src.IncludeShorts {
-														<span class="badge">Shorts</span>
-													}
-													if src.IncludeImages {
-														<span class="badge">Images</span>
-													}
-													if src.StageVideos {
-														<span class="badge text-warn border-warn/60">Stage Videos</span>
-													} else {
-														<span class="badge">Hybrid</span>
-													}
-													if src.MaxVideoHeight > 0 {
-														<span class="badge">{ strconv.Itoa(src.MaxVideoHeight) }p</span>
-													} else if src.MaxVideoHeight < 0 {
-														<span class="badge">Best</span>
-													}
-													if !src.Enabled {
-														<span class="badge text-faint">Paused</span>
+										<div class="p-2.5 bg-well border border-line space-y-2">
+											<div class="flex flex-wrap items-center justify-between gap-3">
+												<div class="min-w-0 space-y-1">
+													<div class="flex items-center gap-1.5 flex-wrap">
+														<span class="badge">{ PlatformLabel(src.Platform) }</span>
+														<span class="text-sm font-medium text-ink break-all">{ src.InputURL }</span>
+														if src.IncludeVideos {
+															<span class="badge">Videos</span>
+														}
+														if src.IncludeShorts {
+															<span class="badge">Shorts</span>
+														}
+														if src.IncludeImages {
+															<span class="badge">Images</span>
+														}
+														if src.StageVideos {
+															<span class="badge text-warn border-warn/60">Stage Videos</span>
+														} else {
+															<span class="badge">Hybrid</span>
+														}
+														if src.MaxVideoHeight > 0 {
+															<span class="badge">{ strconv.Itoa(src.MaxVideoHeight) }p</span>
+														} else if src.MaxVideoHeight < 0 {
+															<span class="badge">Best</span>
+														}
+														if !src.Enabled {
+															<span class="badge text-faint">Paused</span>
+														}
+													</div>
+													<div class="text-xs font-mono text-faint">
+														if src.LastPulledAt != "" {
+															Last pull: { FormatDateTime(src.LastPulledAt) }
+														} else {
+															Never pulled
+														}
+														if src.CookiesFromBrowser != "" {
+															· cookies: { src.CookiesFromBrowser }
+														} else if src.CookiesFile != "" {
+															· cookies file configured
+														} else if d.GlobalCookies != "" && d.GlobalCookies != "none" {
+															· cookies: { d.GlobalCookies } (default)
+														}
+													</div>
+													if src.LastError != "" {
+														<div class="text-xs font-mono text-bad break-words">{ src.LastError }</div>
 													}
 												</div>
-												<div class="text-xs font-mono text-faint">
-													if src.LastPulledAt != "" {
-														Last pull: { FormatDateTime(src.LastPulledAt) }
-													} else {
-														Never pulled
-													}
-													if src.CookiesFromBrowser != "" {
-														· cookies: { src.CookiesFromBrowser }
-													} else if src.CookiesFile != "" {
-														· cookies file configured
-													}
+												<div class="flex items-center gap-2 shrink-0">
+													<form method="post" action={ templ.SafeURL(fmt.Sprintf("/sources/%d/pull", src.ID)) }>
+														<button type="submit" class="btn">Pull Now</button>
+													</form>
+													<form method="post" action={ templ.SafeURL(fmt.Sprintf("/sources/%d/delete", src.ID)) } onsubmit="return confirm('Remove this source? Existing approved items stay.');">
+														<button type="submit" class="btn btn-bad">Remove</button>
+													</form>
 												</div>
-												if src.LastError != "" {
-													<div class="text-xs font-mono text-bad break-words">{ src.LastError }</div>
-												}
 											</div>
-											<div class="flex items-center gap-2 shrink-0">
-												<form method="post" action={ templ.SafeURL(fmt.Sprintf("/sources/%d/pull", src.ID)) }>
-													<button type="submit" class="btn">Pull Now</button>
+											<details class="border border-line bg-canvas">
+												<summary class="px-2.5 py-1.5 text-[11px] font-mono uppercase text-mute cursor-pointer hover:text-ink">Edit Source</summary>
+												<form method="post" action={ templ.SafeURL(fmt.Sprintf("/sources/%d/update", src.ID)) } class="p-3 border-t border-line space-y-3">
+													<div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
+														<div>
+															<label class="block text-xs text-mute mb-1">Platform</label>
+															<select name="platform" class="w-full">
+																<option value="youtube" selected?={ src.Platform == "youtube" }>YouTube</option>
+																<option value="twitter" selected?={ src.Platform == "twitter" }>Twitter / X</option>
+																<option value="instagram" selected?={ src.Platform == "instagram" }>Instagram</option>
+																<option value="generic" selected?={ src.Platform == "generic" }>Generic URL</option>
+															</select>
+														</div>
+														<div class="sm:col-span-2">
+															<label class="block text-xs text-mute mb-1">Handle or URL</label>
+															<input type="text" name="input_url" required value={ src.InputURL } class="w-full"/>
+														</div>
+													</div>
+													<div class="flex flex-wrap items-center gap-4 text-xs">
+														<label class="inline-flex items-center gap-1.5 cursor-pointer">
+															<input type="checkbox" name="include_videos" value="1" checked?={ src.IncludeVideos }/>
+															<span>Videos</span>
+														</label>
+														<label class="inline-flex items-center gap-1.5 cursor-pointer">
+															<input type="checkbox" name="include_shorts" value="1" checked?={ src.IncludeShorts }/>
+															<span>Shorts</span>
+														</label>
+														<label class="inline-flex items-center gap-1.5 cursor-pointer">
+															<input type="checkbox" name="include_images" value="1" checked?={ src.IncludeImages }/>
+															<span>Images / Photos</span>
+														</label>
+														<label class="inline-flex items-center gap-1.5 cursor-pointer text-mute">
+															<input type="checkbox" name="stage_videos" value="1" checked?={ src.StageVideos }/>
+															<span>Stage full videos before approval</span>
+														</label>
+														<label class="inline-flex items-center gap-1.5 cursor-pointer text-mute">
+															<input type="checkbox" name="enabled" value="1" checked?={ src.Enabled }/>
+															<span>Enabled</span>
+														</label>
+													</div>
+													<div class="grid grid-cols-1 sm:grid-cols-4 gap-2">
+														<div>
+															<label class="block text-xs text-mute mb-1">Max video height</label>
+															<select name="max_video_height" class="w-full">
+																<option value="0" selected?={ src.MaxVideoHeight == 0 }>Default (global)</option>
+																<option value="720" selected?={ src.MaxVideoHeight == 720 }>720p</option>
+																<option value="1080" selected?={ src.MaxVideoHeight == 1080 }>1080p</option>
+																<option value="1440" selected?={ src.MaxVideoHeight == 1440 }>1440p</option>
+																<option value="2160" selected?={ src.MaxVideoHeight == 2160 }>2160p (4K)</option>
+																<option value="-1" selected?={ src.MaxVideoHeight < 0 }>Best available</option>
+															</select>
+														</div>
+														<div>
+															<label class="block text-xs text-mute mb-1">Extractor</label>
+															<select name="extractor" class="w-full">
+																<option value="auto" selected?={ src.Extractor == "auto" }>Auto</option>
+																<option value="yt-dlp" selected?={ src.Extractor == "yt-dlp" }>yt-dlp</option>
+																<option value="gallery-dl" selected?={ src.Extractor == "gallery-dl" }>gallery-dl</option>
+															</select>
+														</div>
+														<div>
+															<label class="block text-xs text-mute mb-1">Cookies from browser</label>
+															<input type="text" name="cookies_from_browser" list="sift-cookie-browsers" value={ src.CookiesFromBrowser } placeholder="default (auto), zen, firefox, none" class="w-full"/>
+														</div>
+														<div>
+															<label class="block text-xs text-mute mb-1">Cookies file (optional)</label>
+															<input type="text" name="cookies_file" value={ src.CookiesFile } placeholder="/path/to/cookies.txt" class="w-full"/>
+														</div>
+													</div>
+													<div>
+														<button type="submit" class="btn btn-primary">Save Source</button>
+													</div>
 												</form>
-												<form method="post" action={ templ.SafeURL(fmt.Sprintf("/sources/%d/delete", src.ID)) } onsubmit="return confirm('Remove this source? Existing approved items stay.');">
-													<button type="submit" class="btn btn-bad">Remove</button>
-												</form>
-											</div>
+											</details>
 										</div>
 									}
 								</div>
 							}
-							<details class="border border-line bg-base">
+							<details class="border border-line bg-canvas">
 								<summary class="px-3 py-2 text-xs font-mono uppercase text-mute cursor-pointer hover:text-ink">+ Add Source for { c.Name }</summary>
 								<form method="post" action={ templ.SafeURL(fmt.Sprintf("/creators/%d/sources", c.ID)) } class="p-3 border-t border-line space-y-3">
 									<div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
@@ -196,7 +288,7 @@ templ CreatorsPage(d CreatorsPageData) {
 											<span>Stage full videos before approval</span>
 										</label>
 									</div>
-									<div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
+									<div class="grid grid-cols-1 sm:grid-cols-4 gap-2">
 										<div>
 											<label class="block text-xs text-mute mb-1">Max video height</label>
 											<select name="max_video_height" class="w-full">
@@ -218,7 +310,11 @@ templ CreatorsPage(d CreatorsPageData) {
 										</div>
 										<div>
 											<label class="block text-xs text-mute mb-1">Cookies from browser (optional)</label>
-											<input type="text" name="cookies_from_browser" placeholder="firefox or chrome" class="w-full"/>
+											<input type="text" name="cookies_from_browser" list="sift-cookie-browsers" placeholder="default (auto), zen, firefox, none" class="w-full"/>
+										</div>
+										<div>
+											<label class="block text-xs text-mute mb-1">Cookies file (optional)</label>
+											<input type="text" name="cookies_file" placeholder="/path/to/cookies.txt" class="w-full"/>
 										</div>
 									</div>
 									<div>

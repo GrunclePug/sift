@@ -190,6 +190,42 @@ func TestWebUIRoutesAuthAndTriage(t *testing.T) {
 		t.Fatalf("HTMX reject = %d", rec.Code)
 	}
 
+	// Create and update a source (including cookies_from_browser).
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, authedReq(http.MethodPost, fmt.Sprintf("/creators/%d/sources", creators[0].ID), url.Values{
+		"platform":       {"twitter"},
+		"input_url":      {"@studio"},
+		"include_videos": {"1"},
+		"include_images": {"1"},
+	}))
+	if rec.Code != http.StatusSeeOther {
+		t.Fatalf("POST /creators/{id}/sources = %d", rec.Code)
+	}
+	sources, err := st.ListSourcesByCreator(ctx, creators[0].ID)
+	if err != nil || len(sources) != 1 {
+		t.Fatalf("sources len=%d err=%v", len(sources), err)
+	}
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, authedReq(http.MethodPost, fmt.Sprintf("/sources/%d/update", sources[0].ID), url.Values{
+		"platform":             {"twitter"},
+		"input_url":            {"@studio"},
+		"include_videos":       {"1"},
+		"include_images":       {"1"},
+		"stage_videos":         {"1"},
+		"enabled":              {"1"},
+		"cookies_from_browser": {"zen"},
+	}))
+	if rec.Code != http.StatusSeeOther {
+		t.Fatalf("POST /sources/{id}/update = %d", rec.Code)
+	}
+	updatedSrc, err := st.GetSource(ctx, sources[0].ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if updatedSrc.CookiesFromBrowser != "zen" || !updatedSrc.StageVideos {
+		t.Errorf("updated source = %+v", updatedSrc)
+	}
+
 	// Smoke-render every major page.
 	for _, page := range []string{"/queue", "/library", fmt.Sprintf("/library/%d", it1.ID), "/creators", "/categories", "/rejected", "/jobs", "/jobs/table"} {
 		rec = httptest.NewRecorder()

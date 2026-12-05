@@ -149,13 +149,14 @@ printf '[[3, "%s/tw_img.png", {"tweet_id": "555", "num": 1, "extension": "png", 
 	}
 
 	cfg := config.Config{
-		MediaDir:       mediaDir,
-		Workers:        2,
-		MaxVideoHeight: 1080,
-		YTDLPBin:       ytdlpStub,
-		GalleryDLBin:   gdlStub,
-		FFmpegBin:      "",
-		FFprobeBin:     "",
+		MediaDir:           mediaDir,
+		Workers:            2,
+		MaxVideoHeight:     1080,
+		YTDLPBin:           ytdlpStub,
+		GalleryDLBin:       gdlStub,
+		FFmpegBin:          "",
+		FFprobeBin:         "",
+		CookiesFromBrowser: "none",
 	}
 
 	var catalogNotifications atomic.Int32
@@ -312,4 +313,95 @@ func waitUntil(t *testing.T, timeout time.Duration, cond func() bool) {
 		time.Sleep(25 * time.Millisecond)
 	}
 	t.Fatalf("condition not met within %s", timeout)
+}
+
+func TestGalleryDLErrorsAndSnowflakeIDs(t *testing.T) {
+	tmp := t.TempDir()
+
+	// 1) gallery-dl DataJob exits 0 with [-1, {"error":"AuthRequired",...}].
+	authStub := filepath.Join(tmp, "gdl-auth.sh")
+	script := "#!/bin/sh\nprintf '[[-1, {\"error\": \"AuthRequired\", \"message\": \"authenticated cookies needed to access this timeline\"}]]\\n'\nexit 0\n"
+	if err := os.WriteFile(authStub, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.Config{
+		GalleryDLBin:       authStub,
+		CookiesFromBrowser: "none",
+	}
+	src := store.Source{Platform: store.PlatformTwitter, InputURL: "https://x.com/demo"}
+	_, err := DiscoverGalleryDL(t.Context(), cfg, src, PullTarget{URL: "https://x.com/demo/media"})
+	if err == nil {
+		t.Fatalf("expected error on gallery-dl AuthRequired tuple, got nil")
+	}
+	if !bytes.Contains([]byte(err.Error()), []byte("AuthRequired")) || !bytes.Contains([]byte(err.Error()), []byte("zen")) {
+		t.Errorf("unexpected error message: %v", err)
+	}
+
+	// 2) 64-bit Twitter Snowflake tweet_id must not lose precision via float64.
+	payload := `[
+		[3, "https://pbs.twimg.com/media/abc?format=jpg&name=orig", {
+			"tweet_id": 1864123456789012345,
+			"num": 1,
+			"extension": "jpg",
+			"content": "Exact snowflake ID",
+			"author": {"name": "artist"}
+		}],
+		[3, "https://video.twimg.com/tweet_video/clip.mp4", {
+			"tweet_id": 1864123456789012347,
+			"num": 1,
+			"extension": "mp4",
+			"type": "animated_gif",
+			"content": "Loop clip",
+			"author": {"name": "artist"}
+		}]
+	]`
+	entries, errs := parseGalleryDLOutput([]byte(payload), store.PlatformTwitter, "https://x.com/artist/media")
+	if len(errs) != 0 || len(entries) != 2 {
+		t.Fatalf("entries=%d errs=%v, want 2 entries and 0 errs", len(entries), errs)
+	}
+	if entries[0].SourceItemID != "1864123456789012345_1" {
+		t.Errorf("SourceItemID = %q, want 1864123456789012345_1", entries[0].SourceItemID)
+	}
+	if entries[0].SourceURL != "https://x.com/artist/status/1864123456789012345" {
+		t.Errorf("SourceURL = %q", entries[0].SourceURL)
+	}
+	if entries[1].MediaType != store.MediaVideo {
+		t.Errorf("animated_gif MediaType = %q, want video", entries[1].MediaType)
+	}
+}
+
+func TestZenProfileCookieResolution(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+
+	zenDir := filepath.Join(home, ".zen")
+	realProfile := filepath.Join(zenDir, "abc123.Default (release)")
+	emptyProfile := filepath.Join(zenDir, "old999.Default Profile")
+	if err := os.MkdirAll(realProfile, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(emptyProfile, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(realProfile, "cookies.sqlite"), []byte("sqlite"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	profilesINI := "[Profile0]\nName=Default (release)\nPath=abc123.Default (release)\n\n[InstallABCD]\nDefault=abc123.Default (release)\n\n[Profile1]\nName=Default Profile\nPath=old999.Default Profile\nDefault=1\n"
+	if err := os.WriteFile(filepath.Join(zenDir, "profiles.ini"), []byte(profilesINI), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	autoRes := ResolveCookies(config.Config{CookiesFromBrowser: "auto"}, store.Source{})
+	if autoRes.GalleryArg != "zen:"+realProfile {
+		t.Errorf("auto GalleryArg = %q, want %q", autoRes.GalleryArg, "zen:"+realProfile)
+	}
+	if autoRes.YTDLPArg != "firefox:"+realProfile {
+		t.Errorf("auto YTDLPArg = %q, want %q", autoRes.YTDLPArg, "firefox:"+realProfile)
+	}
+
+	noneRes := ResolveCookies(config.Config{CookiesFromBrowser: "auto"}, store.Source{CookiesFromBrowser: "none"})
+	if noneRes.Active() {
+		t.Errorf("per-source none override should disable cookies, got %+v", noneRes)
+	}
 }

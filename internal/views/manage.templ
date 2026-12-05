@@ -121,6 +121,13 @@ templ JobsPage(d JobsPageData) {
 							}
 						</div>
 					}
+					<div class="py-1.5 flex items-center justify-between gap-2">
+						<div>
+							<span class="font-mono font-medium text-ink">cookies</span>
+							<span class="text-mute ml-2">Default browser / file session for extractors</span>
+						</div>
+						<span class="badge text-ink">{ d.GlobalCookies }</span>
+					</div>
 				</div>
 			</section>
 			<section class="p-3 bg-panel border border-line space-y-2">

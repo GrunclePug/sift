@@ -621,7 +621,7 @@ func (m *Manager) runDownloadItem(ctx context.Context, jobID, itemID int64) {
 
 func (m *Manager) downloadApprovedMedia(ctx context.Context, src store.Source, item store.Item, tmpDir string) (string, string, error) {
 	if item.MediaType == store.MediaImage {
-		if item.RemoteMediaURL != "" {
+		if item.RemoteMediaURL != "" && !strings.HasPrefix(item.RemoteMediaURL, "ytdl:") {
 			ext := extFromURLOrDefault(item.RemoteMediaURL, "jpg")
 			dst := filepath.Join(tmpDir, media.SafeFilename(item.SourceItemID)+"."+ext)
 			if _, err := DownloadDirect(ctx, m.httpClient, item.RemoteMediaURL, dst, item.SourceURL, maxImageBytes); err == nil {
@@ -631,19 +631,24 @@ func (m *Manager) downloadApprovedMedia(ctx context.Context, src store.Source, i
 		return DownloadMediaGalleryDL(ctx, m.cfg, src, item.SourceURL, tmpDir)
 	}
 
-	// Video or Short: prefer yt-dlp (supports format caps, audio/video muxing, cookies).
-	dlURL := firstNonEmpty(item.SourceURL, item.RemoteMediaURL)
+	// If gallery-dl discovered a direct CDN video URL (for example video.twimg.com),
+	// download it directly first to avoid redundant API hits and rate limits.
+	if isDirectVideoURL(item.RemoteMediaURL, item.SourceURL) {
+		ext := extFromURLOrDefault(item.RemoteMediaURL, "mp4")
+		dst := filepath.Join(tmpDir, media.SafeFilename(item.SourceItemID)+"."+ext)
+		if _, dErr := DownloadDirect(ctx, m.httpClient, item.RemoteMediaURL, dst, item.SourceURL, maxVideoBytes); dErr == nil {
+			return dst, "", nil
+		}
+	}
+
+	// Video or Short: use yt-dlp (supports format caps, audio/video muxing, cookies).
+	dlURL := firstNonEmpty(strings.TrimPrefix(item.RemoteMediaURL, "ytdl:"), item.SourceURL)
+	if !strings.HasPrefix(item.RemoteMediaURL, "ytdl:") && item.SourceURL != "" {
+		dlURL = item.SourceURL
+	}
 	if p, t, err := DownloadVideoYTDLP(ctx, m.cfg, src, dlURL, tmpDir); err == nil {
 		return p, t, nil
 	} else {
-		// If a direct video URL was discovered by gallery-dl, fall back to direct fetch or gallery-dl.
-		if item.RemoteMediaURL != "" && item.RemoteMediaURL != item.SourceURL {
-			ext := extFromURLOrDefault(item.RemoteMediaURL, "mp4")
-			dst := filepath.Join(tmpDir, media.SafeFilename(item.SourceItemID)+"."+ext)
-			if _, dErr := DownloadDirect(ctx, m.httpClient, item.RemoteMediaURL, dst, item.SourceURL, maxVideoBytes); dErr == nil {
-				return dst, "", nil
-			}
-		}
 		if ResolveExtractor(src) == store.ExtractorGalleryDL {
 			if p2, t2, gErr := DownloadMediaGalleryDL(ctx, m.cfg, src, item.SourceURL, tmpDir); gErr == nil {
 				return p2, t2, nil
@@ -762,19 +767,29 @@ func (m *Manager) stageVideo(ctx context.Context, src store.Source, entry Discov
 	}
 	defer func() { _ = os.RemoveAll(tmpDir) }()
 
-	dlURL := firstNonEmpty(entry.SourceURL, entry.RemoteMediaURL)
-	p, t, err := DownloadVideoYTDLP(ctx, m.cfg, src, dlURL, tmpDir)
-	if err != nil {
-		if entry.RemoteMediaURL != "" && entry.RemoteMediaURL != entry.SourceURL {
-			ext := extFromURLOrDefault(entry.RemoteMediaURL, "mp4")
-			dst := filepath.Join(tmpDir, media.SafeFilename(entry.SourceItemID)+"."+ext)
-			if _, dErr := DownloadDirect(ctx, m.httpClient, entry.RemoteMediaURL, dst, entry.SourceURL, maxVideoBytes); dErr == nil {
-				p = dst
-				err = nil
-			}
+	var p, t string
+	if isDirectVideoURL(entry.RemoteMediaURL, entry.SourceURL) {
+		ext := entry.Ext
+		if ext == "" {
+			ext = extFromURLOrDefault(entry.RemoteMediaURL, "mp4")
 		}
+		dst := filepath.Join(tmpDir, media.SafeFilename(entry.SourceItemID)+"."+ext)
+		if _, dErr := DownloadDirect(ctx, m.httpClient, entry.RemoteMediaURL, dst, entry.SourceURL, maxVideoBytes); dErr == nil {
+			p = dst
+		}
+	}
+	if p == "" {
+		dlURL := firstNonEmpty(entry.SourceURL, strings.TrimPrefix(entry.RemoteMediaURL, "ytdl:"))
+		p, t, err = DownloadVideoYTDLP(ctx, m.cfg, src, dlURL, tmpDir)
 		if err != nil {
-			return "", "", media.ProbeResult{}, err
+			if ResolveExtractor(src) == store.ExtractorGalleryDL {
+				if p2, t2, gErr := DownloadMediaGalleryDL(ctx, m.cfg, src, entry.SourceURL, tmpDir); gErr == nil {
+					p, t, err = p2, t2, nil
+				}
+			}
+			if err != nil {
+				return "", "", media.ProbeResult{}, err
+			}
 		}
 	}
 
@@ -877,6 +892,17 @@ func applyProbeToInput(in *store.UpsertItemInput, pr media.ProbeResult) {
 	if pr.MimeType != "" {
 		in.MimeType = pr.MimeType
 	}
+}
+
+func isDirectVideoURL(remoteURL, sourceURL string) bool {
+	if remoteURL == "" || remoteURL == sourceURL || strings.HasPrefix(remoteURL, "ytdl:") {
+		return false
+	}
+	u, err := url.Parse(remoteURL)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") {
+		return false
+	}
+	return media.IsSupportedVideoExt(path.Ext(u.Path))
 }
 
 func extFromURLOrDefault(rawURL, fallback string) string {

@@ -60,6 +60,7 @@ func New(st *store.Store, mgr *ingest.Manager, cfg config.Config, version string
 	mux.HandleFunc("POST /creators/{id}/delete", s.handleDeleteCreator)
 	mux.HandleFunc("POST /creators/{id}/pull", s.handlePullCreator)
 	mux.HandleFunc("POST /creators/{id}/sources", s.handleCreateSource)
+	mux.HandleFunc("POST /sources/{id}/update", s.handleUpdateSource)
 	mux.HandleFunc("POST /sources/{id}/pull", s.handlePullSource)
 	mux.HandleFunc("POST /sources/{id}/delete", s.handleDeleteSource)
 	mux.HandleFunc("POST /pull-all", s.handlePullAll)

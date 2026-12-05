@@ -70,7 +70,7 @@ spatial_viewer --api http://127.0.0.1:8766 --session-vram-budget-mib 6144
 | `FFMPEG_BIN` | | `ffmpeg` | Path or name of the `ffmpeg` executable |
 | `FFPROBE_BIN` | | `ffprobe` | Path or name of the `ffprobe` executable |
 | `COOKIES_FILE` | | | Optional Netscape-format cookies file passed to extractors |
-| `COOKIES_FROM_BROWSER` | | | Optional browser profile passed to `--cookies-from-browser` (for example `firefox`) |
+| `COOKIES_FROM_BROWSER` | `-cookies-from-browser` | `auto` | Browser session for cookies (`auto` detects local Zen/Firefox, or `zen`, `firefox`, `chrome`, `none`) |
 | `LOG_LEVEL` | | `info` | Structured stderr log level (`debug`, `info`, `warn`, `error`) |
 | | `-env` | `.env` | Optional `.env` file to load before reading environment variables |
 | | `-version` | | Print version and exit |

@@ -75,9 +75,10 @@ type ItemDetailData struct {
 
 // CreatorsPageData backs /creators.
 type CreatorsPageData struct {
-	Layout     LayoutData
-	Creators   []store.Creator
-	Categories []store.Category
+	Layout        LayoutData
+	Creators      []store.Creator
+	Categories    []store.Category
+	GlobalCookies string
 }
 
 // CategoriesPageData backs /categories.
@@ -95,9 +96,10 @@ type RejectedPageData struct {
 
 // JobsPageData backs /jobs.
 type JobsPageData struct {
-	Layout LayoutData
-	Jobs   []store.Job
-	Tools  []ingest.ToolCheck
+	Layout        LayoutData
+	Jobs          []store.Job
+	Tools         []ingest.ToolCheck
+	GlobalCookies string
 }
 
 // FormatDuration formats seconds as M:SS or H:MM:SS.

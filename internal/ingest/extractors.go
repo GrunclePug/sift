@@ -208,14 +208,17 @@ func parseYTDLPOutput(data []byte, platform string, target PullTarget) []Discove
 	return out
 }
 
-// DiscoverGalleryDL enumerates entries via gallery-dl --dump-json.
+// DiscoverGalleryDL enumerates entries via gallery-dl --resolve-json.
 func DiscoverGalleryDL(ctx context.Context, cfg config.Config, src store.Source, target PullTarget) ([]DiscoveredEntry, error) {
 	if _, err := exec.LookPath(cfg.GalleryDLBin); err != nil {
 		return nil, fmt.Errorf("gallery-dl binary %q not found on PATH: %w", cfg.GalleryDLBin, err)
 	}
 	args := []string{
-		"--dump-json",
+		"--resolve-json",
 		"--no-download",
+	}
+	if src.Platform == store.PlatformInstagram {
+		args = append(args, "-o", "extractor.instagram.include=posts,reels")
 	}
 	args = appendCookieArgs(args, cfg, src, false)
 	args = append(args, target.URL)
@@ -226,35 +229,54 @@ func DiscoverGalleryDL(ctx context.Context, cfg config.Config, src store.Source,
 	cmd.Stderr = &stderr
 
 	runErr := cmd.Run()
-	entries := parseGalleryDLOutput(stdout.Bytes(), src.Platform, target.URL)
-	if runErr != nil && len(entries) == 0 {
-		msg := strings.TrimSpace(stderr.String())
-		if msg == "" {
-			msg = runErr.Error()
+	entries, gdlErrs := parseGalleryDLOutput(stdout.Bytes(), src.Platform, target.URL)
+	if len(entries) == 0 {
+		if len(gdlErrs) > 0 {
+			msg := strings.Join(gdlErrs, "; ")
+			cookies := ResolveCookies(cfg, src)
+			lower := strings.ToLower(msg)
+			if !cookies.Active() && (strings.Contains(lower, "authrequired") || strings.Contains(lower, "cookie") || strings.Contains(lower, "login")) {
+				msg += " (edit this source to set Cookies from browser, e.g. zen or firefox, or a Cookies file)"
+			}
+			return nil, fmt.Errorf("gallery-dl %s: %s", target.URL, msg)
 		}
-		return nil, fmt.Errorf("gallery-dl discover %s: %s", target.URL, msg)
+		if runErr != nil {
+			msg := strings.TrimSpace(stderr.String())
+			if msg == "" {
+				msg = runErr.Error()
+			}
+			return nil, fmt.Errorf("gallery-dl discover %s: %s", target.URL, msg)
+		}
+		if errLine := extractGalleryDLErrorLine(stderr.String()); errLine != "" {
+			return nil, fmt.Errorf("gallery-dl %s: %s", target.URL, errLine)
+		}
 	}
 	return entries, nil
 }
 
-func parseGalleryDLOutput(data []byte, platform, fallbackURL string) []DiscoveredEntry {
+func parseGalleryDLOutput(data []byte, platform, fallbackURL string) ([]DiscoveredEntry, []string) {
 	trimmed := bytes.TrimSpace(data)
 	if len(trimmed) == 0 {
-		return nil
+		return nil, nil
 	}
 
 	var out []DiscoveredEntry
-	// Standard gallery-dl --dump-json emits one top-level JSON array of events:
-	// [ [2, {...}], [3, "https://...", {...}], ... ]
+	var errs []string
+	// Standard gallery-dl --resolve-json / --dump-json emits one top-level JSON array of tuples:
+	// [ [2, {...}], [3, "https://...", {...}], [-1, {"error": "...", "message": "..."}] ]
 	var topArray []json.RawMessage
 	if err := json.Unmarshal(trimmed, &topArray); err == nil {
 		for _, elem := range topArray {
+			if errMsg, isErr := decodeGalleryDLError(elem); isErr {
+				errs = append(errs, errMsg)
+				continue
+			}
 			if entry, ok := decodeGalleryDLEvent(elem, platform, fallbackURL); ok {
 				out = append(out, entry)
 			}
 		}
-		if len(out) > 0 {
-			return out
+		if len(out) > 0 || len(errs) > 0 {
+			return out, errs
 		}
 	}
 
@@ -266,11 +288,67 @@ func parseGalleryDLOutput(data []byte, platform, fallbackURL string) []Discovere
 		if len(line) == 0 {
 			continue
 		}
+		if errMsg, isErr := decodeGalleryDLError(line); isErr {
+			errs = append(errs, errMsg)
+			continue
+		}
 		if entry, ok := decodeGalleryDLEvent(line, platform, fallbackURL); ok {
 			out = append(out, entry)
 		}
 	}
-	return out
+	return out, errs
+}
+
+func decodeGalleryDLError(raw json.RawMessage) (string, bool) {
+	raw = bytes.TrimSpace(raw)
+	if len(raw) == 0 || raw[0] != '[' {
+		return "", false
+	}
+	var tuple []json.RawMessage
+	if err := json.Unmarshal(raw, &tuple); err != nil || len(tuple) < 2 {
+		return "", false
+	}
+	var code int
+	if err := json.Unmarshal(tuple[0], &code); err != nil || code != -1 {
+		return "", false
+	}
+	var payload struct {
+		Error   string `json:"error"`
+		Message string `json:"message"`
+	}
+	if err := json.Unmarshal(tuple[1], &payload); err != nil {
+		return strings.TrimSpace(string(tuple[1])), true
+	}
+	switch {
+	case payload.Error != "" && payload.Message != "":
+		return payload.Error + ": " + payload.Message, true
+	case payload.Message != "":
+		return payload.Message, true
+	case payload.Error != "":
+		return payload.Error, true
+	default:
+		return "unknown gallery-dl error", true
+	}
+}
+
+func extractGalleryDLErrorLine(stderr string) string {
+	for line := range strings.SplitSeq(stderr, "\n") {
+		l := strings.TrimSpace(line)
+		if strings.Contains(l, "[error]") {
+			return l
+		}
+	}
+	return ""
+}
+
+func decodeJSONMap(raw []byte) (map[string]any, error) {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	var m map[string]any
+	if err := dec.Decode(&m); err != nil {
+		return nil, err
+	}
+	return m, nil
 }
 
 func decodeGalleryDLEvent(raw json.RawMessage, platform, fallbackURL string) (DiscoveredEntry, bool) {
@@ -294,11 +372,15 @@ func decodeGalleryDLEvent(raw json.RawMessage, platform, fallbackURL string) (Di
 		if err := json.Unmarshal(tuple[1], &assetURL); err != nil {
 			return DiscoveredEntry{}, false
 		}
-		if err := json.Unmarshal(tuple[2], &meta); err != nil {
+		var err error
+		meta, err = decodeJSONMap(tuple[2])
+		if err != nil {
 			meta = map[string]any{}
 		}
 	} else if raw[0] == '{' {
-		if err := json.Unmarshal(raw, &meta); err != nil {
+		var err error
+		meta, err = decodeJSONMap(raw)
+		if err != nil {
 			return DiscoveredEntry{}, false
 		}
 		assetURL = stringField(meta, "file_url", "media_url", "url")
@@ -306,19 +388,23 @@ func decodeGalleryDLEvent(raw json.RawMessage, platform, fallbackURL string) (Di
 		return DiscoveredEntry{}, false
 	}
 
+	assetURL = strings.TrimSpace(assetURL)
 	if assetURL == "" {
 		return DiscoveredEntry{}, false
 	}
 
+	cleanAssetURL := strings.TrimPrefix(assetURL, "ytdl:")
+
 	ext := strings.ToLower(strings.TrimPrefix(stringField(meta, "extension", "ext"), "."))
 	if ext == "" {
-		if u, err := url.Parse(assetURL); err == nil {
+		if u, err := url.Parse(cleanAssetURL); err == nil {
 			ext = strings.ToLower(strings.TrimPrefix(path.Ext(u.Path), "."))
 		}
 	}
 
+	rawType := strings.ToLower(stringField(meta, "type"))
 	mediaType := store.MediaImage
-	if media.IsSupportedVideoExt(ext) || strings.EqualFold(stringField(meta, "type"), "video") {
+	if media.IsSupportedVideoExt(ext) || rawType == "video" || rawType == "animated_gif" || strings.HasPrefix(assetURL, "ytdl:") {
 		mediaType = store.MediaVideo
 		if platform == store.PlatformInstagram && strings.Contains(strings.ToLower(stringField(meta, "post_url", "subcategory")), "reel") {
 			mediaType = store.MediaShort
@@ -327,7 +413,7 @@ func decodeGalleryDLEvent(raw json.RawMessage, platform, fallbackURL string) (Di
 
 	baseID := stringField(meta, "tweet_id", "post_shortcode", "shortcode", "media_id", "post_id", "id")
 	if baseID == "" {
-		baseID = CanonicalizeURL(platform, assetURL)
+		baseID = CanonicalizeURL(platform, cleanAssetURL)
 	}
 	num := intField(meta, "num", "index")
 	itemID := baseID
@@ -335,7 +421,7 @@ func decodeGalleryDLEvent(raw json.RawMessage, platform, fallbackURL string) (Di
 		itemID = fmt.Sprintf("%s_%d", baseID, num)
 	}
 
-	postURL := buildGalleryPostURL(platform, meta, baseID, assetURL, fallbackURL)
+	postURL := buildGalleryPostURL(platform, meta, baseID, cleanAssetURL, fallbackURL)
 	canonical := CanonicalizeURL(platform, postURL)
 	if num > 1 && canonical != "" {
 		canonical = fmt.Sprintf("%s#%d", canonical, num)
@@ -353,7 +439,7 @@ func decodeGalleryDLEvent(raw json.RawMessage, platform, fallbackURL string) (Di
 	published := normalizeDateString(stringField(meta, "date", "post_date", "created_at"))
 	thumbURL := stringField(meta, "thumbnail", "display_url", "preview_url")
 	if thumbURL == "" && mediaType == store.MediaImage {
-		thumbURL = assetURL
+		thumbURL = cleanAssetURL
 	}
 
 	return DiscoveredEntry{
@@ -560,18 +646,7 @@ func findDownloadedFiles(dir string) (mediaPath, thumbPath string, err error) {
 }
 
 func appendCookieArgs(args []string, cfg config.Config, src store.Source, isYTDLP bool) []string {
-	cookiesFile := firstNonEmpty(src.CookiesFile, cfg.CookiesFile)
-	cookiesBrowser := firstNonEmpty(src.CookiesFromBrowser, cfg.CookiesFromBrowser)
-	if cookiesFile != "" {
-		args = append(args, "--cookies", cookiesFile)
-	} else if cookiesBrowser != "" {
-		if isYTDLP {
-			args = append(args, "--cookies-from-browser", cookiesBrowser)
-		} else {
-			args = append(args, "--cookies-from-browser", cookiesBrowser)
-		}
-	}
-	return args
+	return append(args, ResolveCookies(cfg, src).Args(isYTDLP)...)
 }
 
 func effectiveMaxHeight(globalMax, sourceMax int) int {
@@ -636,6 +711,10 @@ func stringField(m map[string]any, keys ...string) string {
 			if strings.TrimSpace(t) != "" {
 				return strings.TrimSpace(t)
 			}
+		case json.Number:
+			if s := strings.TrimSpace(t.String()); s != "" {
+				return s
+			}
 		case float64:
 			return strconv.FormatInt(int64(t), 10)
 		case int64:
@@ -660,6 +739,13 @@ func intField(m map[string]any, keys ...string) int {
 			continue
 		}
 		switch t := v.(type) {
+		case json.Number:
+			if n, err := t.Int64(); err == nil {
+				return int(n)
+			}
+			if f, err := t.Float64(); err == nil {
+				return int(f)
+			}
 		case float64:
 			return int(t)
 		case int:
@@ -680,6 +766,10 @@ func floatField(m map[string]any, keys ...string) float64 {
 			continue
 		}
 		switch t := v.(type) {
+		case json.Number:
+			if f, err := t.Float64(); err == nil {
+				return f
+			}
 		case float64:
 			return t
 		case string:

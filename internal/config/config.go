@@ -59,7 +59,7 @@ func Load(envFile string) (Config, error) {
 		FFmpegBin:          envOr("FFMPEG_BIN", "ffmpeg"),
 		FFprobeBin:         envOr("FFPROBE_BIN", "ffprobe"),
 		CookiesFile:        strings.TrimSpace(os.Getenv("COOKIES_FILE")),
-		CookiesFromBrowser: strings.TrimSpace(os.Getenv("COOKIES_FROM_BROWSER")),
+		CookiesFromBrowser: envOr("COOKIES_FROM_BROWSER", "auto"),
 		LogLevel:           slog.LevelInfo,
 	}
 
