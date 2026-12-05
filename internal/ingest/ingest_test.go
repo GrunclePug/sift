@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"image"
 	"image/color"
+	"image/jpeg"
 	"image/png"
 	"io"
 	"log/slog"
@@ -12,6 +13,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -403,5 +405,279 @@ func TestZenProfileCookieResolution(t *testing.T) {
 	noneRes := ResolveCookies(config.Config{CookiesFromBrowser: "auto"}, store.Source{CookiesFromBrowser: "none"})
 	if noneRes.Active() {
 		t.Errorf("per-source none override should disable cookies, got %+v", noneRes)
+	}
+}
+
+func makePatternImage(w, h, variant int) *image.RGBA {
+	img := image.NewRGBA(image.Rect(0, 0, w, h))
+	for y := range h {
+		fy := float64(y) / float64(h)
+		for x := range w {
+			fx := float64(x) / float64(w)
+			var v float64
+			if variant == 0 {
+				if fx < 0.45 && fy < 0.5 {
+					v = 230.0 - fx*200.0
+				} else if fx >= 0.45 && fx < 0.72 {
+					v = 20.0 + fy*190.0
+				} else {
+					v = 210.0 - fy*160.0 + fx*40.0
+				}
+			} else {
+				v = 220.0*fx*(1.0-fy) + 180.0*fy*(1.0-fx)
+				if (int(fx*6)+int(fy*7))%3 == 0 {
+					v = 255.0 - v
+				}
+			}
+			b := uint8(max(0.0, min(255.0, v)))
+			img.SetRGBA(x, y, color.RGBA{R: b, G: b, B: b, A: 255})
+		}
+	}
+	return img
+}
+
+func encodePNG(t *testing.T, img image.Image) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+func encodeJPEG(t *testing.T, img image.Image, q int) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	if err := jpeg.Encode(&buf, img, &jpeg.Options{Quality: q}); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+func TestCrossPlatformDeduplicationBackfillAndReplace(t *testing.T) {
+	ctx := t.Context()
+	tmp := t.TempDir()
+	mediaDir := filepath.Join(tmp, "media")
+	if err := media.EnsureLayout(mediaDir); err != nil {
+		t.Fatal(err)
+	}
+	st, err := store.Open(ctx, filepath.Join(tmp, "sift.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = st.Close() }()
+
+	lowResJPG := encodeJPEG(t, makePatternImage(180, 120, 0), 70)
+	highResPNG := encodePNG(t, makePatternImage(360, 240, 0))
+	rejectedOrigPNG := encodePNG(t, makePatternImage(320, 200, 1))
+	rejectedCrossJPG := encodeJPEG(t, makePatternImage(160, 100, 1), 75)
+
+	assetSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/exact.jpg":
+			w.Header().Set("Content-Type", "image/jpeg")
+			_, _ = w.Write(lowResJPG)
+		case "/higher.png":
+			w.Header().Set("Content-Type", "image/png")
+			_, _ = w.Write(highResPNG)
+		case "/rejected_repost.jpg":
+			w.Header().Set("Content-Type", "image/jpeg")
+			_, _ = w.Write(rejectedCrossJPG)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer assetSrv.Close()
+
+	gdlStub := filepath.Join(tmp, "fake-gdl-dedup.sh")
+	gdlScript := fmt.Sprintf(`#!/bin/sh
+set -eu
+printf '[[3, "%s/exact.jpg", {"tweet_id": "9001", "num": 1, "extension": "jpg", "content": "Exact byte copy", "author": {"name": "artist"}, "date": "2026-12-01 10:00:00"}], [3, "%s/higher.png", {"tweet_id": "9002", "num": 1, "extension": "png", "content": "Higher res crosspost", "author": {"name": "artist"}, "date": "2026-12-01 10:05:00"}], [3, "%s/rejected_repost.jpg", {"tweet_id": "9003", "num": 1, "extension": "jpg", "content": "Rejected crosspost", "author": {"name": "artist"}, "date": "2026-12-01 10:10:00"}]]\n'
+`, assetSrv.URL, assetSrv.URL, assetSrv.URL)
+	if err := os.WriteFile(gdlStub, []byte(gdlScript), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := config.Config{
+		MediaDir:           mediaDir,
+		Workers:            2,
+		GalleryDLBin:       gdlStub,
+		CookiesFromBrowser: "none",
+	}
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	mgr := NewManager(st, cfg, logger, nil)
+	mgr.Start(ctx)
+	defer mgr.Stop()
+
+	cat, err := st.CreateCategory(ctx, "Favorites", "#22c55e")
+	if err != nil {
+		t.Fatal(err)
+	}
+	creator, err := st.CreateCreator(ctx, "Artist", "", []int64{cat.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1) Seed a legacy approved library item with NO fingerprints yet.
+	origRel := "library/artist/instagram/image/orig.jpg"
+	origAbs, err := media.ResolveContained(mediaDir, origRel)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(origAbs), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(origAbs, lowResJPG, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	orig, _, err := st.InsertPendingItem(ctx, store.UpsertItemInput{
+		CreatorID:    creator.ID,
+		Platform:     store.PlatformInstagram,
+		SourceItemID: "ig_orig_1",
+		SourceURL:    "https://www.instagram.com/p/orig1/",
+		CanonicalURL: "https://www.instagram.com/p/orig1/",
+		Title:        "Original Low-Res",
+		MediaType:    store.MediaImage,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.MarkItemApproved(ctx, orig.ID, origRel, origRel, 180, 120, 0, int64(len(lowResJPG)), "image/jpeg", "", "", []int64{cat.ID}, true); err != nil {
+		t.Fatal(err)
+	}
+
+	// 2) Backfill fingerprints via EnqueueIndexLibrary.
+	idxJobID, err := mgr.EnqueueIndexLibrary(ctx)
+	if err != nil || idxJobID <= 0 {
+		t.Fatalf("EnqueueIndexLibrary = %d, %v", idxJobID, err)
+	}
+	waitUntil(t, 5*time.Second, func() bool {
+		jobs, _ := st.ListJobs(ctx, 10)
+		for _, j := range jobs {
+			if j.ID == idxJobID && j.Status == store.JobCompleted {
+				return true
+			}
+		}
+		return false
+	})
+	indexedOrig, err := st.GetItem(ctx, orig.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if indexedOrig.ContentSHA256 == "" || !strings.HasPrefix(indexedOrig.PHash, "i:") {
+		t.Fatalf("backfill did not populate fingerprints: sha=%q phash=%q", indexedOrig.ContentSHA256, indexedOrig.PHash)
+	}
+
+	// 3) Seed and reject a distinct image so its hash lives in rejected_sources.
+	rejPath := filepath.Join(tmp, "rej_orig.png")
+	if err := os.WriteFile(rejPath, rejectedOrigPNG, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	rejSHA, rejPHash, err := media.ComputeFingerprint(ctx, "", rejPath, store.MediaImage, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rejPending, _, err := st.InsertPendingItem(ctx, store.UpsertItemInput{
+		CreatorID:     creator.ID,
+		Platform:      store.PlatformInstagram,
+		SourceItemID:  "ig_rej_1",
+		SourceURL:     "https://www.instagram.com/p/rej1/",
+		CanonicalURL:  "https://www.instagram.com/p/rej1/",
+		Title:         "Unwanted Promo",
+		MediaType:     store.MediaImage,
+		ContentSHA256: rejSHA,
+		PHash:         rejPHash,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := mgr.RejectItem(ctx, rejPending.ID); err != nil {
+		t.Fatalf("RejectItem: %v", err)
+	}
+
+	// 4) Pull Twitter source with exact dup, higher-res perceptual dup, and rejected perceptual dup.
+	twSrc, err := st.CreateSource(ctx, store.Source{
+		CreatorID:     creator.ID,
+		Platform:      store.PlatformTwitter,
+		Label:         "@artist",
+		InputURL:      "https://x.com/artist",
+		IncludeImages: true,
+		Enabled:       true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pullJobID, err := mgr.EnqueuePullSource(ctx, twSrc.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, 5*time.Second, func() bool {
+		jobs, _ := st.ListJobs(ctx, 10)
+		for _, j := range jobs {
+			if j.ID == pullJobID && j.Status == store.JobCompleted {
+				return true
+			}
+		}
+		return false
+	})
+
+	// Exact SHA-256 copy (9001_1) must be auto-skipped and tombstoned, leaving only 2 pending items.
+	pending, total, err := st.ListItems(ctx, store.ItemFilter{Statuses: []string{store.StatusPending}})
+	if err != nil || total != 2 {
+		t.Fatalf("pending items = %d (err=%v), want 2 (exact dup auto-skipped)", total, err)
+	}
+	isRej, _, err := st.IsRejectedOrTracked(ctx, store.PlatformTwitter, "9001_1", "https://x.com/artist/status/9001", "https://x.com/artist/status/9001")
+	if err != nil || !isRej {
+		t.Fatalf("exact duplicate must be tombstoned in rejected_sources: isRej=%v err=%v", isRej, err)
+	}
+
+	byID := make(map[string]store.Item)
+	for _, it := range pending {
+		byID[it.SourceItemID] = it
+	}
+
+	higher, ok := byID["9002_1"]
+	if !ok {
+		t.Fatalf("higher-res perceptual duplicate 9002_1 not queued")
+	}
+	if higher.DupOfItemID != orig.ID || higher.DupItem == nil || higher.DupScore < 88 {
+		t.Fatalf("9002_1 duplicate flag wrong: dupOf=%d score=%d dupItem=%+v", higher.DupOfItemID, higher.DupScore, higher.DupItem)
+	}
+
+	rejMatch, ok := byID["9003_1"]
+	if !ok {
+		t.Fatalf("rejected perceptual duplicate 9003_1 not queued")
+	}
+	if rejMatch.DupOfRejectedID == 0 || rejMatch.DupRejected == nil {
+		t.Fatalf("9003_1 should be flagged against rejected source: dupRejID=%d dupRej=%+v", rejMatch.DupOfRejectedID, rejMatch.DupRejected)
+	}
+
+	// 5) Replace existing low-res library copy with higher-res Twitter copy.
+	replaced, err := mgr.ReplaceDuplicateItem(ctx, higher.ID, nil, false)
+	if err != nil {
+		t.Fatalf("ReplaceDuplicateItem: %v", err)
+	}
+	if replaced.Status != store.StatusApproved || replaced.Width != 360 || replaced.Height != 240 {
+		t.Fatalf("replacement item wrong: status=%q dims=%dx%d", replaced.Status, replaced.Width, replaced.Height)
+	}
+	if replaced.DupOfItemID != 0 {
+		t.Errorf("approved replacement should have dup_of_item_id cleared, got %d", replaced.DupOfItemID)
+	}
+	if len(replaced.Categories) != 1 || replaced.Categories[0].ID != cat.ID {
+		t.Errorf("replacement should inherit Favorites category, got %+v", replaced.Categories)
+	}
+	if _, err := st.GetItem(ctx, orig.ID); err != store.ErrNotFound {
+		t.Errorf("old item %d should have been deleted, err=%v", orig.ID, err)
+	}
+	if _, err := os.Stat(origAbs); !os.IsNotExist(err) {
+		t.Errorf("old library file %s should have been deleted", origAbs)
+	}
+	// Old link tombstoned without visual hash.
+	oldRejs, err := st.ListRejected(ctx, "Original Low-Res", 10)
+	if err != nil || len(oldRejs) != 1 {
+		t.Fatalf("expected replaced item tombstone in rejected_sources, got %+v err=%v", oldRejs, err)
+	}
+	if oldRejs[0].PHash != "" || oldRejs[0].ContentSHA256 != "" {
+		t.Errorf("replaced item tombstone must not store visual hashes: sha=%q phash=%q", oldRejs[0].ContentSHA256, oldRejs[0].PHash)
 	}
 }

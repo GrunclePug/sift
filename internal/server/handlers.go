@@ -54,22 +54,26 @@ func (s *Server) handleQueue(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	statusParam := strings.TrimSpace(q.Get("status"))
 	statuses := []string{store.StatusPending, store.StatusDownloading, store.StatusFailed}
+	onlyDuplicates := false
 	switch statusParam {
 	case store.StatusPending, store.StatusDownloading, store.StatusFailed:
 		statuses = []string{statusParam}
+	case "duplicates":
+		onlyDuplicates = true
 	default:
 		statusParam = "active"
 	}
 
 	creatorID := parseInt64(q.Get("creator"))
 	filter := store.ItemFilter{
-		Statuses:  statuses,
-		CreatorID: creatorID,
-		Platform:  strings.TrimSpace(q.Get("platform")),
-		MediaType: strings.TrimSpace(q.Get("type")),
-		Query:     strings.TrimSpace(q.Get("q")),
-		Sort:      "fetched",
-		Limit:     100,
+		Statuses:       statuses,
+		CreatorID:      creatorID,
+		Platform:       strings.TrimSpace(q.Get("platform")),
+		MediaType:      strings.TrimSpace(q.Get("type")),
+		Query:          strings.TrimSpace(q.Get("q")),
+		Sort:           "fetched",
+		OnlyDuplicates: onlyDuplicates,
+		Limit:          100,
 	}
 
 	items, total, err := s.store.ListItems(r.Context(), filter)
@@ -136,6 +140,70 @@ func (s *Server) handleApproveItem(w http.ResponseWriter, r *http.Request) {
 	} else {
 		redirectWith(w, r, "/queue", fmt.Sprintf("Queued download for %q", item.Title), "")
 	}
+}
+
+func (s *Server) handleReplaceItem(w http.ResponseWriter, r *http.Request) {
+	id := parseInt64(r.PathValue("id"))
+	if id <= 0 {
+		http.Error(w, "invalid item id", http.StatusBadRequest)
+		return
+	}
+	_ = r.ParseForm()
+	catIDs := parseInt64Slice(r.Form["category_id"])
+	replaceCats := r.FormValue("categories_submitted") == "1" && len(catIDs) > 0
+
+	item, err := s.manager.ReplaceDuplicateItem(r.Context(), id, catIDs, replaceCats)
+	if errors.Is(err, store.ErrNotFound) {
+		http.Error(w, "item not found", http.StatusNotFound)
+		return
+	}
+	if err != nil {
+		if isHTMX(r) {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		redirectWith(w, r, "/queue", "", err.Error())
+		return
+	}
+	if isHTMX(r) {
+		if item.Status == store.StatusApproved {
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		categories, _ := s.store.ListCategories(r.Context())
+		s.render(w, r, views.QueueCard(item, categories, false))
+		return
+	}
+	if item.Status == store.StatusApproved {
+		redirectWith(w, r, "/queue", fmt.Sprintf("Replaced existing copy with %q", item.Title), "")
+	} else {
+		redirectWith(w, r, "/queue", fmt.Sprintf("Queued replacement download for %q", item.Title), "")
+	}
+}
+
+func (s *Server) handleRejectDuplicates(w http.ResponseWriter, r *http.Request) {
+	_ = r.ParseForm()
+	filter := store.ItemFilter{
+		Statuses:       []string{store.StatusPending},
+		CreatorID:      parseInt64(r.FormValue("creator")),
+		Platform:       strings.TrimSpace(r.FormValue("platform")),
+		MediaType:      strings.TrimSpace(r.FormValue("type")),
+		Query:          strings.TrimSpace(r.FormValue("q")),
+		OnlyDuplicates: true,
+		Limit:          1000,
+	}
+	items, _, err := s.store.ListItems(r.Context(), filter)
+	if err != nil {
+		redirectWith(w, r, "/queue", "", err.Error())
+		return
+	}
+	rejected := 0
+	for _, it := range items {
+		if err := s.manager.RejectItem(r.Context(), it.ID); err == nil {
+			rejected++
+		}
+	}
+	redirectWith(w, r, "/queue", fmt.Sprintf("Rejected %d flagged duplicate(s) and tombstoned their links", rejected), "")
 }
 
 func (s *Server) handleRejectItem(w http.ResponseWriter, r *http.Request) {
@@ -551,6 +619,19 @@ func (s *Server) handleJobsTable(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.render(w, r, views.JobsTable(jobs))
+}
+
+func (s *Server) handleIndexLibrary(w http.ResponseWriter, r *http.Request) {
+	jobID, err := s.manager.EnqueueIndexLibrary(r.Context())
+	if err != nil {
+		redirectWith(w, r, "/jobs", "", err.Error())
+		return
+	}
+	if jobID == 0 {
+		redirectWith(w, r, "/jobs", "Library fingerprint scan is already running", "")
+		return
+	}
+	redirectWith(w, r, "/jobs", fmt.Sprintf("Started fingerprint & duplicate scan job #%d", jobID), "")
 }
 
 // --- Media file streaming ---

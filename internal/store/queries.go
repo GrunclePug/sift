@@ -38,6 +38,7 @@ func (s *Store) Counts(ctx context.Context) (Counts, error) {
 		return c, err
 	}
 	_ = s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM rejected_sources`).Scan(&c.Rejected)
+	_ = s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM items WHERE status IN ('pending','downloading','failed') AND (dup_of_item_id IS NOT NULL OR dup_of_rejected_id IS NOT NULL)`).Scan(&c.FlaggedDuplicates)
 	_ = s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM creators`).Scan(&c.Creators)
 	_ = s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM sources`).Scan(&c.Sources)
 	_ = s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM categories`).Scan(&c.Categories)
@@ -556,9 +557,15 @@ func (s *Store) InsertPendingItem(ctx context.Context, in UpsertItemInput) (Item
 		return Item{}, false, err
 	}
 
-	var srcID any
+	var srcID, dupItemID, dupRejID any
 	if in.SourceID > 0 {
 		srcID = in.SourceID
+	}
+	if in.DupOfItemID > 0 {
+		dupItemID = in.DupOfItemID
+	}
+	if in.DupOfRejectedID > 0 {
+		dupRejID = in.DupOfRejectedID
 	}
 
 	res, err := tx.ExecContext(ctx, `
@@ -567,13 +574,15 @@ func (s *Store) InsertPendingItem(ctx context.Context, in UpsertItemInput) (Item
 			source_url, canonical_url, title, description,
 			media_type, status, published_at, fetched_at,
 			staged_path, thumb_path, remote_media_url,
-			width, height, duration_seconds, file_size, mime_type
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			width, height, duration_seconds, file_size, mime_type,
+			content_sha256, phash, dup_of_item_id, dup_of_rejected_id, dup_score, dup_reason
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		in.CreatorID, srcID, in.Platform, in.SourceItemID,
 		in.SourceURL, in.CanonicalURL, strings.TrimSpace(in.Title), strings.TrimSpace(in.Description),
 		in.MediaType, StatusPending, strings.TrimSpace(in.PublishedAt), now,
 		in.StagedPath, in.ThumbPath, in.RemoteMediaURL,
 		in.Width, in.Height, in.DurationSeconds, in.FileSize, in.MimeType,
+		in.ContentSHA256, in.PHash, dupItemID, dupRejID, in.DupScore, strings.TrimSpace(in.DupReason),
 	)
 	if err != nil {
 		_ = tx.Rollback()
@@ -600,7 +609,7 @@ func (s *Store) InsertPendingItem(ctx context.Context, in UpsertItemInput) (Item
 	return item, err == nil, err
 }
 
-// GetItem fetches a single item with creator details and assigned categories.
+// GetItem fetches a single item with creator details, categories, and duplicate link info.
 func (s *Store) GetItem(ctx context.Context, id int64) (Item, error) {
 	row := s.db.QueryRowContext(ctx, `
 		SELECT i.id, i.creator_id, c.name, c.slug, COALESCE(i.source_id, 0),
@@ -608,7 +617,10 @@ func (s *Store) GetItem(ctx context.Context, id int64) (Item, error) {
 		       i.title, i.description, i.media_type, i.status,
 		       i.published_at, i.fetched_at, i.decided_at,
 		       i.staged_path, i.library_path, i.thumb_path, i.remote_media_url,
-		       i.width, i.height, i.duration_seconds, i.file_size, i.mime_type, i.error_message
+		       i.width, i.height, i.duration_seconds, i.file_size, i.mime_type, i.error_message,
+		       i.content_sha256, i.phash,
+		       COALESCE(i.dup_of_item_id, 0), COALESCE(i.dup_of_rejected_id, 0),
+		       i.dup_score, i.dup_reason
 		FROM items i
 		JOIN creators c ON c.id = i.creator_id
 		WHERE i.id = ?`, id)
@@ -624,7 +636,11 @@ func (s *Store) GetItem(ctx context.Context, id int64) (Item, error) {
 		return Item{}, err
 	}
 	it.Categories = cats
-	return it, nil
+	slice := []Item{it}
+	if err := s.hydrateDuplicates(ctx, slice); err != nil {
+		return Item{}, err
+	}
+	return slice[0], nil
 }
 
 // ListItems queries items matching f, returning the page and total count.
@@ -657,7 +673,10 @@ func (s *Store) ListItems(ctx context.Context, f ItemFilter) ([]Item, int, error
 		       i.title, i.description, i.media_type, i.status,
 		       i.published_at, i.fetched_at, i.decided_at,
 		       i.staged_path, i.library_path, i.thumb_path, i.remote_media_url,
-		       i.width, i.height, i.duration_seconds, i.file_size, i.mime_type, i.error_message
+		       i.width, i.height, i.duration_seconds, i.file_size, i.mime_type, i.error_message,
+		       i.content_sha256, i.phash,
+		       COALESCE(i.dup_of_item_id, 0), COALESCE(i.dup_of_rejected_id, 0),
+		       i.dup_score, i.dup_reason
 		FROM items i
 		JOIN creators c ON c.id = i.creator_id` + where + orderBy
 
@@ -693,6 +712,9 @@ func (s *Store) ListItems(ctx context.Context, f ItemFilter) ([]Item, int, error
 		}
 		for i := range items {
 			items[i].Categories = catMap[items[i].ID]
+		}
+		if err := s.hydrateDuplicates(ctx, items); err != nil {
+			return nil, 0, err
 		}
 	}
 	return items, total, nil
@@ -766,8 +788,8 @@ func (s *Store) MarkItemDownloading(ctx context.Context, itemID int64, categoryI
 	return tx.Commit()
 }
 
-// MarkItemApproved finalizes an item as approved with its library path and probed metadata.
-func (s *Store) MarkItemApproved(ctx context.Context, itemID int64, libraryPath, thumbPath string, width, height int, duration float64, fileSize int64, mimeType string, categoryIDs []int64, replaceCats bool) error {
+// MarkItemApproved finalizes an item as approved with its library path, probed metadata, and fingerprints.
+func (s *Store) MarkItemApproved(ctx context.Context, itemID int64, libraryPath, thumbPath string, width, height int, duration float64, fileSize int64, mimeType, sha256Hex, phash string, categoryIDs []int64, replaceCats bool) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -784,6 +806,12 @@ func (s *Store) MarkItemApproved(ctx context.Context, itemID int64, libraryPath,
 			duration_seconds = CASE WHEN ? > 0 THEN ? ELSE duration_seconds END,
 			file_size = CASE WHEN ? > 0 THEN ? ELSE file_size END,
 			mime_type = CASE WHEN ? <> '' THEN ? ELSE mime_type END,
+			content_sha256 = CASE WHEN ? <> '' THEN ? ELSE content_sha256 END,
+			phash = CASE WHEN ? <> '' THEN ? ELSE phash END,
+			dup_of_item_id = NULL,
+			dup_of_rejected_id = NULL,
+			dup_score = 0,
+			dup_reason = '',
 			error_message = ''
 		WHERE id = ?`,
 		StatusApproved, nowUTC(), libraryPath,
@@ -793,6 +821,8 @@ func (s *Store) MarkItemApproved(ctx context.Context, itemID int64, libraryPath,
 		duration, duration,
 		fileSize, fileSize,
 		mimeType, mimeType,
+		sha256Hex, sha256Hex,
+		phash, phash,
 		itemID,
 	)
 	if err != nil {
@@ -839,15 +869,20 @@ func (s *Store) RejectItem(ctx context.Context, itemID int64) (RejectCleanup, er
 	}
 	var (
 		platform, sourceItemID, sourceURL, canonicalURL, title, creatorName string
+		mediaType, contentSHA256, phash                                     string
+		durationSeconds                                                     float64
+		dupOfItemID                                                         int64
 		cleanup                                                             RejectCleanup
 	)
 	err = tx.QueryRowContext(ctx, `
 		SELECT i.platform, i.source_item_id, i.source_url, i.canonical_url, i.title, c.name,
+		       i.media_type, i.duration_seconds, i.content_sha256, i.phash, COALESCE(i.dup_of_item_id, 0),
 		       i.staged_path, i.library_path, i.thumb_path
 		FROM items i
 		JOIN creators c ON c.id = i.creator_id
 		WHERE i.id = ?`, itemID).
 		Scan(&platform, &sourceItemID, &sourceURL, &canonicalURL, &title, &creatorName,
+			&mediaType, &durationSeconds, &contentSHA256, &phash, &dupOfItemID,
 			&cleanup.StagedPath, &cleanup.LibraryPath, &cleanup.ThumbPath)
 	if errors.Is(err, sql.ErrNoRows) {
 		_ = tx.Rollback()
@@ -857,25 +892,41 @@ func (s *Store) RejectItem(ctx context.Context, itemID int64) (RejectCleanup, er
 		_ = tx.Rollback()
 		return RejectCleanup{}, fmt.Errorf("load item for rejection: %w", err)
 	}
+	// When rejecting an item that was flagged as a duplicate of an existing library/queue
+	// copy, tombstone its URL/ID without saving its visual hashes so future cross-posts
+	// continue to match the kept item rather than showing as "Matches rejected".
+	if dupOfItemID > 0 {
+		contentSHA256 = ""
+		phash = ""
+	}
 
 	now := nowUTC()
 	if _, err := tx.ExecContext(ctx, `
-		INSERT INTO rejected_sources (platform, source_item_id, source_url, canonical_url, title, creator_name, rejected_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?)
+		INSERT INTO rejected_sources (
+			platform, source_item_id, source_url, canonical_url,
+			title, creator_name, rejected_at,
+			media_type, duration_seconds, content_sha256, phash
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (platform, source_item_id) DO UPDATE SET
 			source_url = excluded.source_url,
 			canonical_url = excluded.canonical_url,
 			title = excluded.title,
 			creator_name = excluded.creator_name,
-			rejected_at = excluded.rejected_at`,
+			rejected_at = excluded.rejected_at,
+			media_type = CASE WHEN excluded.media_type <> '' THEN excluded.media_type ELSE rejected_sources.media_type END,
+			duration_seconds = CASE WHEN excluded.duration_seconds > 0 THEN excluded.duration_seconds ELSE rejected_sources.duration_seconds END,
+			content_sha256 = CASE WHEN excluded.content_sha256 <> '' THEN excluded.content_sha256 ELSE rejected_sources.content_sha256 END,
+			phash = CASE WHEN excluded.phash <> '' THEN excluded.phash ELSE rejected_sources.phash END`,
 		platform, sourceItemID, sourceURL, canonicalURL, title, creatorName, now,
+		mediaType, durationSeconds, contentSHA256, phash,
 	); err != nil {
 		_ = tx.Rollback()
 		return RejectCleanup{}, fmt.Errorf("record rejected source: %w", err)
 	}
 
 	if _, err := tx.ExecContext(ctx, `
-		UPDATE items SET status = ?, decided_at = ?, staged_path = '', library_path = '', thumb_path = '', error_message = ''
+		UPDATE items SET status = ?, decided_at = ?, staged_path = '', library_path = '', thumb_path = '',
+		                 dup_of_item_id = NULL, dup_of_rejected_id = NULL, dup_score = 0, dup_reason = '', error_message = ''
 		WHERE id = ?`, StatusRejected, now, itemID); err != nil {
 		_ = tx.Rollback()
 		return RejectCleanup{}, fmt.Errorf("mark item rejected: %w", err)
@@ -908,7 +959,9 @@ func (s *Store) DeleteItem(ctx context.Context, itemID int64) (RejectCleanup, er
 // ListRejected returns rejected source tombstones filtered by optional search query.
 func (s *Store) ListRejected(ctx context.Context, query string, limit int) ([]RejectedSource, error) {
 	var args []any
-	q := `SELECT id, platform, source_item_id, source_url, canonical_url, title, creator_name, rejected_at FROM rejected_sources`
+	q := `SELECT id, platform, source_item_id, source_url, canonical_url, title, creator_name, rejected_at,
+	             media_type, duration_seconds, content_sha256, phash
+	      FROM rejected_sources`
 	if sQuery := strings.TrimSpace(query); sQuery != "" {
 		like := "%" + sQuery + "%"
 		q += ` WHERE title LIKE ? OR creator_name LIKE ? OR source_url LIKE ? OR source_item_id LIKE ?`
@@ -927,7 +980,8 @@ func (s *Store) ListRejected(ctx context.Context, query string, limit int) ([]Re
 	var out []RejectedSource
 	for rows.Next() {
 		var r RejectedSource
-		if err := rows.Scan(&r.ID, &r.Platform, &r.SourceItemID, &r.SourceURL, &r.CanonicalURL, &r.Title, &r.CreatorName, &r.RejectedAt); err != nil {
+		if err := rows.Scan(&r.ID, &r.Platform, &r.SourceItemID, &r.SourceURL, &r.CanonicalURL, &r.Title, &r.CreatorName, &r.RejectedAt,
+			&r.MediaType, &r.DurationSeconds, &r.ContentSHA256, &r.PHash); err != nil {
 			return nil, err
 		}
 		out = append(out, r)
@@ -1162,6 +1216,9 @@ func scanItem(row scanner) (Item, error) {
 		&it.PublishedAt, &it.FetchedAt, &it.DecidedAt,
 		&it.StagedPath, &it.LibraryPath, &it.ThumbPath, &it.RemoteMediaURL,
 		&it.Width, &it.Height, &it.DurationSeconds, &it.FileSize, &it.MimeType, &it.ErrorMessage,
+		&it.ContentSHA256, &it.PHash,
+		&it.DupOfItemID, &it.DupOfRejectedID,
+		&it.DupScore, &it.DupReason,
 	)
 	return it, err
 }
@@ -1206,6 +1263,9 @@ func buildItemWhere(f ItemFilter) (string, []any) {
 		like := "%" + q + "%"
 		clauses = append(clauses, `(i.title LIKE ? OR i.description LIKE ? OR c.name LIKE ? OR i.source_url LIKE ? OR EXISTS (SELECT 1 FROM item_categories ic JOIN categories cat ON cat.id = ic.category_id WHERE ic.item_id = i.id AND cat.name LIKE ?))`)
 		args = append(args, like, like, like, like, like)
+	}
+	if f.OnlyDuplicates {
+		clauses = append(clauses, "(i.dup_of_item_id IS NOT NULL OR i.dup_of_rejected_id IS NOT NULL)")
 	}
 	if len(clauses) == 0 {
 		return "", nil

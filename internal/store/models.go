@@ -31,10 +31,11 @@ const (
 	StatusFailed      = "failed"
 )
 
-// JobKind and JobStatus values for background pull/download runs.
+// JobKind and JobStatus values for background pull/download/index runs.
 const (
 	JobKindPull     = "pull"
 	JobKindDownload = "download"
+	JobKindIndex    = "index"
 
 	JobQueued    = "queued"
 	JobRunning   = "running"
@@ -92,6 +93,24 @@ type Category struct {
 	TotalCount    int
 }
 
+// DupItemSummary carries comparison fields for a flagged duplicate's matched item.
+type DupItemSummary struct {
+	ID              int64
+	CreatorName     string
+	Platform        string
+	MediaType       string
+	Status          string
+	Title           string
+	SourceURL       string
+	ThumbPath       string
+	LibraryPath     string
+	StagedPath      string
+	Width           int
+	Height          int
+	DurationSeconds float64
+	FileSize        int64
+}
+
 // Item represents a single pulled media piece (video, short, or image).
 type Item struct {
 	ID              int64
@@ -120,20 +139,46 @@ type Item struct {
 	FileSize        int64
 	MimeType        string
 	ErrorMessage    string
+	ContentSHA256   string
+	PHash           string
+	DupOfItemID     int64
+	DupOfRejectedID int64
+	DupScore        int
+	DupReason       string
+	DupItem         *DupItemSummary
+	DupRejected     *RejectedSource
 	Categories      []Category
 }
 
 // RejectedSource records a rejected item so future pulls skip it permanently
 // unless explicitly restored.
 type RejectedSource struct {
-	ID           int64
-	Platform     string
-	SourceItemID string
-	SourceURL    string
-	CanonicalURL string
-	Title        string
-	CreatorName  string
-	RejectedAt   string
+	ID              int64
+	Platform        string
+	SourceItemID    string
+	SourceURL       string
+	CanonicalURL    string
+	Title           string
+	CreatorName     string
+	RejectedAt      string
+	MediaType       string
+	DurationSeconds float64
+	ContentSHA256   string
+	PHash           string
+}
+
+// FingerprintRecord is a lightweight row used for fast cross-platform duplicate matching.
+type FingerprintRecord struct {
+	ItemID          int64
+	RejectedID      int64
+	CreatorID       int64
+	Status          string
+	Platform        string
+	MediaType       string
+	DurationSeconds float64
+	ContentSHA256   string
+	PHash           string
+	Title           string
 }
 
 // Job records a pull or deferred-download task.
@@ -159,17 +204,18 @@ type Job struct {
 
 // ItemFilter filters queue or library item listings.
 type ItemFilter struct {
-	Statuses    []string
-	CreatorID   int64
-	CreatorSlug string
-	Platform    string
-	MediaType   string
-	CategoryIDs []int64
-	Category    string // category slug
-	Query       string
-	Sort        string // newest, approved, oldest, title, creator
-	Limit       int
-	Offset      int
+	Statuses       []string
+	CreatorID      int64
+	CreatorSlug    string
+	Platform       string
+	MediaType      string
+	CategoryIDs    []int64
+	Category       string // category slug
+	Query          string
+	Sort           string // newest, approved, oldest, title, creator
+	OnlyDuplicates bool
+	Limit          int
+	Offset         int
 }
 
 // UpsertItemInput holds metadata discovered for a new incoming item.
@@ -192,18 +238,25 @@ type UpsertItemInput struct {
 	DurationSeconds float64
 	FileSize        int64
 	MimeType        string
+	ContentSHA256   string
+	PHash           string
+	DupOfItemID     int64
+	DupOfRejectedID int64
+	DupScore        int
+	DupReason       string
 }
 
 // Counts summarizes item counts across statuses for navigation badges.
 type Counts struct {
-	Pending     int
-	Downloading int
-	Approved    int
-	Failed      int
-	Rejected    int
-	Creators    int
-	Sources     int
-	Categories  int
+	Pending           int
+	Downloading       int
+	Approved          int
+	Failed            int
+	Rejected          int
+	FlaggedDuplicates int
+	Creators          int
+	Sources           int
+	Categories        int
 }
 
 // RejectCleanup lists relative paths under MEDIA_DIR to remove after rejection.

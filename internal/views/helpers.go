@@ -282,6 +282,13 @@ func PreviewKind(it store.Item) string {
 	return "image"
 }
 
+func dupPreviewKind(d *store.DupItemSummary) string {
+	if d != nil && (d.MediaType == store.MediaVideo || d.MediaType == store.MediaShort) && (d.LibraryPath != "" || d.StagedPath != "") {
+		return "video"
+	}
+	return "image"
+}
+
 // PreviewSrc returns the best local URL for lightbox preview of an item.
 func PreviewSrc(it store.Item) string {
 	if it.LibraryPath != "" || it.StagedPath != "" {

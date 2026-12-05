@@ -85,7 +85,7 @@ func TestCreatorsCategoriesAndApprovalLifecycle(t *testing.T) {
 
 	// Approve and attach both categories.
 	if err := st.MarkItemApproved(ctx, it.ID, "library/demo-creator/youtube/video/clip.mp4", "thumbs/demo-creator/youtube/abc123.jpg",
-		1920, 1080, 125.5, 42000, "video/mp4", []int64{catVFX.ID, catTutorials.ID}, true); err != nil {
+		1920, 1080, 125.5, 42000, "video/mp4", "", "", []int64{catVFX.ID, catTutorials.ID}, true); err != nil {
 		t.Fatalf("MarkItemApproved: %v", err)
 	}
 
@@ -177,5 +177,171 @@ func TestRejectionMemoryPersistsAcrossCreatorDeletionAndUnreject(t *testing.T) {
 		MediaType:    MediaImage,
 	}); err != nil || !createdAfterRestore {
 		t.Fatalf("expected item insert after Unreject: created=%v err=%v", createdAfterRestore, err)
+	}
+}
+
+func TestDeduplicationFingerprintsAndHydration(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+
+	creator, err := st.CreateCreator(ctx, "CrossPoster", "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Approved YouTube short initially missing fingerprints (legacy item).
+	orig, _, err := st.InsertPendingItem(ctx, UpsertItemInput{
+		CreatorID:    creator.ID,
+		Platform:     PlatformYouTube,
+		SourceItemID: "yt_short_1",
+		SourceURL:    "https://www.youtube.com/shorts/yt_short_1",
+		CanonicalURL: "https://www.youtube.com/shorts/yt_short_1",
+		Title:        "Dance Clip",
+		MediaType:    MediaShort,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.MarkItemApproved(ctx, orig.ID, "library/crossposter/youtube/short/yt_short_1.mp4", "thumbs/crossposter/youtube/yt_short_1.jpg",
+		1080, 1920, 18.0, 2000000, "video/mp4", "", "", nil, false); err != nil {
+		t.Fatal(err)
+	}
+
+	missing, err := st.ListItemsMissingFingerprints(ctx)
+	if err != nil || len(missing) != 1 || missing[0].ID != orig.ID {
+		t.Fatalf("ListItemsMissingFingerprints = %+v (err=%v), want [%d]", missing, err, orig.ID)
+	}
+
+	if err := st.UpdateItemFingerprints(ctx, orig.ID, "sha-orig", "v4:0001000200030004,0001000200030005,0001000200030006,0001000200030007", 0, 0, 0, 0); err != nil {
+		t.Fatalf("UpdateItemFingerprints: %v", err)
+	}
+	missingAfter, err := st.ListItemsMissingFingerprints(ctx)
+	if err != nil || len(missingAfter) != 0 {
+		t.Fatalf("expected 0 missing fingerprints after update, got %d (err=%v)", len(missingAfter), err)
+	}
+
+	// Pending Twitter cross-post flagged against the approved YouTube short.
+	dupPending, _, err := st.InsertPendingItem(ctx, UpsertItemInput{
+		CreatorID:       creator.ID,
+		Platform:        PlatformTwitter,
+		SourceItemID:    "tw_vid_1",
+		SourceURL:       "https://x.com/crossposter/status/101",
+		CanonicalURL:    "https://x.com/crossposter/status/101",
+		Title:           "Dance Clip on X",
+		MediaType:       MediaVideo,
+		DurationSeconds: 18.1,
+		ContentSHA256:   "sha-tw-reencode",
+		PHash:           "v4:0001000200030004,0001000200030005,0001000200030006,0001000200030007",
+		DupOfItemID:     orig.ID,
+		DupScore:        98,
+		DupReason:       "98% video frame match",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Non-duplicate pending item rejected -> must persist hashes to rejected_sources.
+	unwanted, _, err := st.InsertPendingItem(ctx, UpsertItemInput{
+		CreatorID:     creator.ID,
+		Platform:      PlatformYouTube,
+		SourceItemID:  "yt_skip_1",
+		SourceURL:     "https://www.youtube.com/watch?v=yt_skip_1",
+		CanonicalURL:  "https://www.youtube.com/watch?v=yt_skip_1",
+		Title:         "Ad Promo",
+		MediaType:     MediaImage,
+		ContentSHA256: "sha-unwanted",
+		PHash:         "i:ff00ff00ff00ff00",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.RejectItem(ctx, unwanted.ID); err != nil {
+		t.Fatalf("RejectItem unwanted: %v", err)
+	}
+	rejs, err := st.ListRejected(ctx, "Ad Promo", 10)
+	if err != nil || len(rejs) != 1 {
+		t.Fatalf("ListRejected = %+v err=%v", rejs, err)
+	}
+	if rejs[0].ContentSHA256 != "sha-unwanted" || rejs[0].PHash != "i:ff00ff00ff00ff00" {
+		t.Errorf("rejected hashes not persisted: sha=%q phash=%q", rejs[0].ContentSHA256, rejs[0].PHash)
+	}
+
+	// Flagged pending item matching rejected source.
+	dupRej, _, err := st.InsertPendingItem(ctx, UpsertItemInput{
+		CreatorID:       creator.ID,
+		Platform:        PlatformTwitter,
+		SourceItemID:    "tw_ad_1",
+		SourceURL:       "https://x.com/crossposter/status/102",
+		CanonicalURL:    "https://x.com/crossposter/status/102",
+		Title:           "Ad Promo on X",
+		MediaType:       MediaImage,
+		DupOfRejectedID: rejs[0].ID,
+		DupScore:        100,
+		DupReason:       "Matches rejected (100% visual image match)",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Verify counts, OnlyDuplicates filter, and hydration of both DupItem and DupRejected.
+	counts, err := st.Counts(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if counts.FlaggedDuplicates != 2 {
+		t.Errorf("Counts.FlaggedDuplicates = %d, want 2", counts.FlaggedDuplicates)
+	}
+
+	flagged, total, err := st.ListItems(ctx, ItemFilter{
+		Statuses:       []string{StatusPending},
+		OnlyDuplicates: true,
+	})
+	if err != nil || total != 2 || len(flagged) != 2 {
+		t.Fatalf("ListItems(OnlyDuplicates) total=%d len=%d err=%v", total, len(flagged), err)
+	}
+
+	loadedDupItem, err := st.GetItem(ctx, dupPending.ID)
+	if err != nil || loadedDupItem.DupItem == nil || loadedDupItem.DupItem.ID != orig.ID || loadedDupItem.DupItem.Title != "Dance Clip" {
+		t.Fatalf("DupItem hydration failed: %+v err=%v", loadedDupItem.DupItem, err)
+	}
+	loadedDupRej, err := st.GetItem(ctx, dupRej.ID)
+	if err != nil || loadedDupRej.DupRejected == nil || loadedDupRej.DupRejected.ID != rejs[0].ID {
+		t.Fatalf("DupRejected hydration failed: %+v err=%v", loadedDupRej.DupRejected, err)
+	}
+
+	// Rejecting a duplicate of an existing library item tombstones its URL without copying visual hashes.
+	if _, err := st.RejectItem(ctx, dupPending.ID); err != nil {
+		t.Fatalf("RejectItem dupPending: %v", err)
+	}
+	twRejs, err := st.ListRejected(ctx, "Dance Clip on X", 10)
+	if err != nil || len(twRejs) != 1 {
+		t.Fatalf("ListRejected tw = %+v err=%v", twRejs, err)
+	}
+	if twRejs[0].ContentSHA256 != "" || twRejs[0].PHash != "" {
+		t.Errorf("rejecting duplicate of existing item should not store visual hashes in rejected_sources: sha=%q phash=%q", twRejs[0].ContentSHA256, twRejs[0].PHash)
+	}
+
+	// ListFingerprints returns both active item fingerprints and rejected fingerprints.
+	fps, err := st.ListFingerprints(ctx)
+	if err != nil {
+		t.Fatalf("ListFingerprints: %v", err)
+	}
+	var sawOrig, sawRej bool
+	for _, fp := range fps {
+		if fp.ItemID == orig.ID && fp.ContentSHA256 == "sha-orig" {
+			sawOrig = true
+		}
+		if fp.RejectedID == rejs[0].ID && fp.PHash == "i:ff00ff00ff00ff00" {
+			sawRej = true
+		}
+	}
+	if !sawOrig || !sawRej {
+		t.Errorf("ListFingerprints missing expected records: sawOrig=%v sawRej=%v (got %+v)", sawOrig, sawRej, fps)
+	}
+
+	// Verify migrated jobs table permits JobKindIndex.
+	jobID, err := st.CreateJob(ctx, JobKindIndex, 0, 0, 0, "Index library")
+	if err != nil || jobID <= 0 {
+		t.Fatalf("CreateJob(JobKindIndex) = %d, %v", jobID, err)
 	}
 }

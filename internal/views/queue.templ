@@ -16,19 +16,34 @@ templ QueuePage(d QueuePageData) {
 					{ strconv.Itoa(d.Total) } item(s) · keys: j/k move · a approve · r reject · space preview
 				</p>
 			</div>
-			if d.Total > 0 {
-				<form method="post" action="/queue/approve-all" onsubmit="return confirm('Approve all matching pending items?');">
-					<input type="hidden" name="creator" value={ strconv.FormatInt(d.Filter.CreatorID, 10) }/>
-					<input type="hidden" name="platform" value={ d.Filter.Platform }/>
-					<input type="hidden" name="type" value={ d.Filter.MediaType }/>
-					<input type="hidden" name="q" value={ d.Filter.Query }/>
-					<button type="submit" class="btn btn-good">Approve All Shown</button>
+			<div class="flex flex-wrap items-center gap-2">
+				<form method="post" action="/jobs/index">
+					<button type="submit" class="btn">Scan Duplicates</button>
 				</form>
-			}
+				if d.Layout.Counts.FlaggedDuplicates > 0 {
+					<form method="post" action="/queue/reject-duplicates" onsubmit="return confirm('Reject all flagged duplicates matching this filter and block their links?');">
+						<input type="hidden" name="creator" value={ strconv.FormatInt(d.Filter.CreatorID, 10) }/>
+						<input type="hidden" name="platform" value={ d.Filter.Platform }/>
+						<input type="hidden" name="type" value={ d.Filter.MediaType }/>
+						<input type="hidden" name="q" value={ d.Filter.Query }/>
+						<button type="submit" class="btn btn-bad">Reject All Flagged Duplicates ({ strconv.Itoa(d.Layout.Counts.FlaggedDuplicates) })</button>
+					</form>
+				}
+				if d.Total > 0 {
+					<form method="post" action="/queue/approve-all" onsubmit="return confirm('Approve all matching pending items?');">
+						<input type="hidden" name="creator" value={ strconv.FormatInt(d.Filter.CreatorID, 10) }/>
+						<input type="hidden" name="platform" value={ d.Filter.Platform }/>
+						<input type="hidden" name="type" value={ d.Filter.MediaType }/>
+						<input type="hidden" name="q" value={ d.Filter.Query }/>
+						<button type="submit" class="btn btn-good">Approve All Shown</button>
+					</form>
+				}
+			</div>
 		</div>
 		<form method="get" action="/queue" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-2 mb-4 p-3 bg-panel border border-line">
 			<select name="status">
 				<option value="active" selected?={ d.Filter.Status == "" || d.Filter.Status == "active" }>Pending / Downloading / Failed</option>
+				<option value="duplicates" selected?={ d.Filter.Status == "duplicates" }>Flagged duplicates ({ strconv.Itoa(d.Layout.Counts.FlaggedDuplicates) })</option>
 				<option value="pending" selected?={ d.Filter.Status == "pending" }>Pending only</option>
 				<option value="downloading" selected?={ d.Filter.Status == "downloading" }>Downloading</option>
 				<option value="failed" selected?={ d.Filter.Status == "failed" }>Failed</option>
@@ -76,7 +91,12 @@ templ QueuePage(d QueuePageData) {
 templ QueueCard(it store.Item, categories []store.Category, focused bool) {
 	<article
 		id={ fmt.Sprintf("queue-item-%d", it.ID) }
-		class={ "queue-card border border-line bg-panel p-3 grid grid-cols-1 md:grid-cols-[220px_1fr_180px] gap-4 items-start", templ.KV("is-focused", focused) }
+		class={
+			"queue-card border bg-panel p-3 grid grid-cols-1 md:grid-cols-[220px_1fr_190px] gap-4 items-start",
+			templ.KV("border-warn/80", it.DupOfItemID > 0 || it.DupOfRejectedID > 0),
+			templ.KV("border-line", it.DupOfItemID == 0 && it.DupOfRejectedID == 0),
+			templ.KV("is-focused", focused),
+		}
 	>
 		<div class="relative bg-well border border-line aspect-video overflow-hidden flex items-center justify-center">
 			if PreviewSrc(it) != "" {
@@ -142,6 +162,59 @@ templ QueueCard(it store.Item, categories []store.Category, focused bool) {
 					{ it.SourceURL }
 				</a>
 			</div>
+			if it.DupItem != nil {
+				<div class="p-2 border border-warn/60 bg-warn/10 flex items-center gap-3">
+					<div class="w-24 aspect-video bg-well border border-line shrink-0 overflow-hidden flex items-center justify-center">
+						if it.DupItem.ThumbPath != "" {
+							<button
+								type="button"
+								class="w-full h-full block cursor-pointer"
+								data-preview-src={ fmt.Sprintf("/media/%d/file", it.DupItem.ID) }
+								data-preview-kind={ dupPreviewKind(it.DupItem) }
+								data-preview-title={ it.DupItem.Title }
+								data-preview-url={ it.DupItem.SourceURL }
+							>
+								<img src={ fmt.Sprintf("/media/%d/thumb", it.DupItem.ID) } alt={ it.DupItem.Title } class="w-full h-full object-cover" loading="lazy"/>
+							</button>
+						} else if it.DupItem.MediaType == store.MediaImage {
+							<img src={ fmt.Sprintf("/media/%d/file", it.DupItem.ID) } alt={ it.DupItem.Title } class="w-full h-full object-cover" loading="lazy"/>
+						} else {
+							<span class="text-[10px] font-mono text-faint">#{ strconv.FormatInt(it.DupItem.ID, 10) }</span>
+						}
+					</div>
+					<div class="min-w-0 text-xs space-y-0.5">
+						<div class="font-mono text-warn font-medium">
+							Possible duplicate ({ strconv.Itoa(it.DupScore) }% match) of
+							if it.DupItem.Status == store.StatusApproved {
+								<a href={ templ.SafeURL(fmt.Sprintf("/library/%d", it.DupItem.ID)) } target="_blank" class="underline hover:text-ink">#{ strconv.FormatInt(it.DupItem.ID, 10) }</a>
+							} else {
+								<span>#{ strconv.FormatInt(it.DupItem.ID, 10) } ({ it.DupItem.Status })</span>
+							}
+						</div>
+						<div class="text-ink truncate">{ it.DupItem.Title }</div>
+						<div class="font-mono text-[11px] text-mute flex flex-wrap gap-2">
+							<span>{ PlatformLabel(it.DupItem.Platform) }</span>
+							if res := FormatResolution(it.DupItem.Width, it.DupItem.Height); res != "" {
+								<span>{ res }</span>
+							}
+							if dur := FormatDuration(it.DupItem.DurationSeconds); dur != "" {
+								<span>{ dur }</span>
+							}
+							if sz := FormatBytes(it.DupItem.FileSize); sz != "" {
+								<span>{ sz }</span>
+							}
+						</div>
+					</div>
+				</div>
+			} else if it.DupRejected != nil {
+				<div class="p-2 border border-bad/60 bg-bad/10 text-xs space-y-0.5">
+					<div class="font-mono text-bad font-medium">
+						Matches previously rejected item ({ strconv.Itoa(it.DupScore) }% match · { PlatformLabel(it.DupRejected.Platform) })
+					</div>
+					<div class="text-ink truncate">{ it.DupRejected.Title }</div>
+					<div class="font-mono text-[11px] text-faint truncate">{ it.DupRejected.SourceURL }</div>
+				</div>
+			}
 			if it.ErrorMessage != "" {
 				<div class="text-xs font-mono text-bad bg-bad/10 border border-bad/40 px-2 py-1 break-words">
 					{ it.ErrorMessage }
@@ -186,6 +259,8 @@ templ QueueCard(it store.Item, categories []store.Category, focused bool) {
 						Retry Approve
 					} else if it.Status == store.StatusDownloading {
 						Downloading...
+					} else if it.DupItem != nil {
+						Keep Both (A)
 					} else if it.StagedPath != "" {
 						Approve (A)
 					} else {
@@ -193,6 +268,25 @@ templ QueueCard(it store.Item, categories []store.Category, focused bool) {
 					}
 				</button>
 			</form>
+			if it.DupItem != nil && it.DupItem.Status == store.StatusApproved {
+				<form
+					method="post"
+					action={ templ.SafeURL(fmt.Sprintf("/queue/%d/replace", it.ID)) }
+					hx-post={ fmt.Sprintf("/queue/%d/replace", it.ID) }
+					hx-target={ fmt.Sprintf("#queue-item-%d", it.ID) }
+					hx-swap="outerHTML"
+					class="flex-1"
+				>
+					<button
+						type="submit"
+						class="btn w-full justify-center border-warn text-warn hover:bg-warn/10"
+						disabled?={ it.Status == store.StatusDownloading }
+						title="Keep this copy instead and remove the older lower-quality copy"
+					>
+						Replace #{ strconv.FormatInt(it.DupItem.ID, 10) }
+					</button>
+				</form>
+			}
 			<form
 				method="post"
 				action={ templ.SafeURL(fmt.Sprintf("/queue/%d/reject", it.ID)) }

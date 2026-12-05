@@ -49,7 +49,7 @@ func setupSpatialTest(t *testing.T, sessionMode bool, pathPrefix string) (*Serve
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := st.MarkItemApproved(ctx, it1.ID, "library/alice/youtube/short/2026-11-01_sh1.mp4", "", 1080, 1920, 15.0, 1024, "video/mp4", nil, false); err != nil {
+	if err := st.MarkItemApproved(ctx, it1.ID, "library/alice/youtube/short/2026-11-01_sh1.mp4", "", 1080, 1920, 15.0, 1024, "video/mp4", "", "", nil, false); err != nil {
 		t.Fatal(err)
 	}
 
@@ -66,7 +66,7 @@ func setupSpatialTest(t *testing.T, sessionMode bool, pathPrefix string) (*Serve
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := st.MarkItemApproved(ctx, it2.ID, "library/alice/twitter/image/2026-11-02_im1.png", "", 800, 600, 0, 512, "image/png", nil, false); err != nil {
+	if err := st.MarkItemApproved(ctx, it2.ID, "library/alice/twitter/image/2026-11-02_im1.png", "", 800, 600, 0, 512, "image/png", "", "", nil, false); err != nil {
 		t.Fatal(err)
 	}
 

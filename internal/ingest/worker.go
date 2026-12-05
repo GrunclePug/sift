@@ -31,16 +31,18 @@ const (
 	taskPullSource taskKind = iota
 	taskDownloadItem
 	taskPullURL
+	taskIndexLibrary
 )
 
 type workerTask struct {
-	kind       taskKind
-	jobID      int64
-	sourceID   int64
-	creatorID  int64
-	itemID     int64
-	rawURL     string
-	stageVideo bool
+	kind          taskKind
+	jobID         int64
+	sourceID      int64
+	creatorID     int64
+	itemID        int64
+	replaceItemID int64
+	rawURL        string
+	stageVideo    bool
 }
 
 // Manager runs bounded background pull and download workers and coordinates
@@ -58,6 +60,7 @@ type Manager struct {
 	mu            sync.Mutex
 	activeSources map[int64]bool
 	activeItems   map[int64]bool
+	activeIndex   bool
 	closed        bool
 }
 
@@ -259,6 +262,108 @@ func (m *Manager) ApproveItem(ctx context.Context, itemID int64, categoryIDs []i
 	return m.store.GetItem(ctx, itemID)
 }
 
+// ReplaceDuplicateItem approves itemID and replaces the matched existing
+// approved item (item.DupOfItemID), inheriting the existing item's categories
+// and tombstoning the replaced item's URL (without its perceptual hash so the
+// replacement copy stays unmatched). For hybrid un-staged videos, the old copy
+// is removed only after the new copy finishes downloading.
+func (m *Manager) ReplaceDuplicateItem(ctx context.Context, itemID int64, categoryIDs []int64, replaceCats bool) (store.Item, error) {
+	item, err := m.store.GetItem(ctx, itemID)
+	if err != nil {
+		return store.Item{}, err
+	}
+	if item.DupOfItemID <= 0 {
+		return m.ApproveItem(ctx, itemID, categoryIDs, replaceCats)
+	}
+	oldItem, err := m.store.GetItem(ctx, item.DupOfItemID)
+	if err != nil {
+		return m.ApproveItem(ctx, itemID, categoryIDs, replaceCats)
+	}
+
+	mergedCats := categoryIDs
+	if !replaceCats {
+		seen := make(map[int64]bool)
+		for _, c := range oldItem.Categories {
+			if !seen[c.ID] {
+				seen[c.ID] = true
+				mergedCats = append(mergedCats, c.ID)
+			}
+		}
+		for _, c := range item.Categories {
+			if !seen[c.ID] {
+				seen[c.ID] = true
+				mergedCats = append(mergedCats, c.ID)
+			}
+		}
+		replaceCats = len(mergedCats) > 0
+	}
+
+	// Fast path: staged file already on disk.
+	if item.StagedPath != "" {
+		if stagedAbs, err := media.ResolveContained(m.cfg.MediaDir, item.StagedPath); err == nil {
+			if _, stErr := os.Stat(stagedAbs); stErr == nil {
+				approved, err := m.finalizeLocalFile(ctx, item, stagedAbs, "", mergedCats, replaceCats)
+				if err != nil {
+					return store.Item{}, err
+				}
+				m.retireReplacedItem(ctx, oldItem, approved.ID)
+				return approved, nil
+			}
+		}
+	}
+
+	// Deferred download path: retire oldItem only once download succeeds.
+	m.mu.Lock()
+	if m.closed {
+		m.mu.Unlock()
+		return store.Item{}, errors.New("worker pool is stopping")
+	}
+	if m.activeItems[itemID] {
+		m.mu.Unlock()
+		return m.store.GetItem(ctx, itemID)
+	}
+	m.activeItems[itemID] = true
+	m.mu.Unlock()
+
+	if err := m.store.MarkItemDownloading(ctx, itemID, mergedCats, replaceCats); err != nil {
+		m.clearActiveItem(itemID)
+		return store.Item{}, err
+	}
+	jobID, err := m.store.CreateJob(ctx, store.JobKindDownload, item.CreatorID, item.SourceID, item.ID, fmt.Sprintf("Download replacement %s", item.Title))
+	if err != nil {
+		m.clearActiveItem(itemID)
+		_ = m.store.MarkItemFailed(ctx, itemID, err.Error())
+		return store.Item{}, err
+	}
+	if err := m.enqueue(workerTask{kind: taskDownloadItem, jobID: jobID, itemID: itemID, replaceItemID: oldItem.ID}); err != nil {
+		m.clearActiveItem(itemID)
+		_ = m.store.MarkItemFailed(ctx, itemID, err.Error())
+		_ = m.store.FinishJob(ctx, jobID, store.JobFailed, 0, 0, 0, "Failed to enqueue replacement download", err.Error())
+		return store.Item{}, err
+	}
+	return m.store.GetItem(ctx, itemID)
+}
+
+func (m *Manager) retireReplacedItem(ctx context.Context, oldItem store.Item, replacementID int64) {
+	// Tombstone the old platform link without its visual hash so the lower-quality
+	// source won't re-pull while the higher-quality replacement stays clean.
+	_ = m.store.RecordRejectedSource(ctx, store.RejectedSource{
+		Platform:     oldItem.Platform,
+		SourceItemID: oldItem.SourceItemID,
+		SourceURL:    oldItem.SourceURL,
+		CanonicalURL: oldItem.CanonicalURL,
+		Title:        "[Replaced by higher-quality copy] " + oldItem.Title,
+		CreatorName:  oldItem.CreatorName,
+	})
+	if replacementID > 0 {
+		_ = m.store.RepointDuplicates(ctx, oldItem.ID, replacementID)
+	}
+	if cleanup, err := m.store.DeleteItem(ctx, oldItem.ID); err == nil {
+		m.cleanupFiles(cleanup)
+		m.notifyCatalogChange()
+	}
+}
+
 // RejectItem tombstones the item in rejected_sources and deletes any local files.
 func (m *Manager) RejectItem(ctx context.Context, itemID int64) error {
 	before, err := m.store.GetItem(ctx, itemID)
@@ -345,7 +450,9 @@ func (m *Manager) handleTask(ctx context.Context, task workerTask) {
 		m.runPullSingleURL(ctx, task)
 	case taskDownloadItem:
 		defer m.clearActiveItem(task.itemID)
-		m.runDownloadItem(ctx, task.jobID, task.itemID)
+		m.runDownloadItem(ctx, task.jobID, task.itemID, task.replaceItemID)
+	case taskIndexLibrary:
+		m.runIndexLibrary(ctx, task.jobID)
 	}
 }
 
@@ -533,6 +640,9 @@ func (m *Manager) ingestDiscovered(ctx context.Context, src store.Source, entry 
 		in.StagedPath = stagedRel
 		in.ThumbPath = stagedRel
 		applyProbeToInput(&in, probeRes)
+		if abs, rErr := media.ResolveContained(m.cfg.MediaDir, stagedRel); rErr == nil {
+			in.ContentSHA256, in.PHash, _ = media.ComputeFingerprint(ctx, m.cfg.FFmpegBin, abs, store.MediaImage, 0)
+		}
 		downloaded = true
 
 	case src.StageVideos:
@@ -544,6 +654,9 @@ func (m *Manager) ingestDiscovered(ctx context.Context, src store.Source, entry 
 		in.StagedPath = stagedRel
 		in.ThumbPath = thumbRel
 		applyProbeToInput(&in, probeRes)
+		if abs, rErr := media.ResolveContained(m.cfg.MediaDir, stagedRel); rErr == nil {
+			in.ContentSHA256, in.PHash, _ = media.ComputeFingerprint(ctx, m.cfg.FFmpegBin, abs, entry.MediaType, in.DurationSeconds)
+		}
 		downloaded = true
 
 	default:
@@ -551,10 +664,42 @@ func (m *Manager) ingestDiscovered(ctx context.Context, src store.Source, entry 
 		if entry.ThumbURL != "" {
 			if thumbRel, tErr := m.cacheThumb(ctx, src.CreatorSlug, entry); tErr == nil {
 				in.ThumbPath = thumbRel
+				if abs, rErr := media.ResolveContained(m.cfg.MediaDir, thumbRel); rErr == nil {
+					in.PHash, _ = media.ThumbPHash(ctx, m.cfg.FFmpegBin, abs)
+				}
 			} else {
 				m.logger.Debug("thumbnail cache skipped", "item", entry.SourceItemID, "err", tErr)
 			}
 		}
+	}
+
+	// Cross-platform deduplication:
+	// - Exact SHA-256 byte matches are auto-skipped and tombstoned so future pulls skip before downloading.
+	// - Perceptual matches are queued with duplicate metadata for side-by-side review or bulk reject.
+	if match, ok := m.matchDuplicate(ctx, 0, in.ContentSHA256, in.PHash, in.DurationSeconds); ok {
+		if match.Exact {
+			if in.StagedPath != "" {
+				_ = media.RemoveRel(m.cfg.MediaDir, in.StagedPath)
+			}
+			if in.ThumbPath != "" && in.ThumbPath != in.StagedPath {
+				_ = media.RemoveRel(m.cfg.MediaDir, in.ThumbPath)
+			}
+			_ = m.store.RecordRejectedSource(ctx, store.RejectedSource{
+				Platform:        entry.Platform,
+				SourceItemID:    entry.SourceItemID,
+				SourceURL:       entry.SourceURL,
+				CanonicalURL:    entry.CanonicalURL,
+				Title:           "[Exact duplicate] " + entry.Title,
+				CreatorName:     src.CreatorName,
+				MediaType:       entry.MediaType,
+				DurationSeconds: in.DurationSeconds,
+			})
+			return false, true, false, nil
+		}
+		in.DupOfItemID = match.ItemID
+		in.DupOfRejectedID = match.RejectedID
+		in.DupScore = match.Score
+		in.DupReason = match.Reason
 	}
 
 	_, created, err := m.store.InsertPendingItem(ctx, in)
@@ -576,7 +721,7 @@ func (m *Manager) ingestDiscovered(ctx context.Context, src store.Source, entry 
 	return true, false, downloaded, nil
 }
 
-func (m *Manager) runDownloadItem(ctx context.Context, jobID, itemID int64) {
+func (m *Manager) runDownloadItem(ctx context.Context, jobID, itemID, replaceItemID int64) {
 	item, err := m.store.GetItem(ctx, itemID)
 	if err != nil {
 		_ = m.store.FinishJob(ctx, jobID, store.JobFailed, 0, 0, 0, "Item not found", err.Error())
@@ -615,6 +760,11 @@ func (m *Manager) runDownloadItem(ctx context.Context, jobID, itemID int64) {
 		_ = m.store.MarkItemFailed(ctx, itemID, err.Error())
 		_ = m.store.FinishJob(ctx, jobID, store.JobFailed, 0, 0, 0, "Finalize failed", err.Error())
 		return
+	}
+	if replaceItemID > 0 {
+		if oldItem, err := m.store.GetItem(ctx, replaceItemID); err == nil {
+			m.retireReplacedItem(ctx, oldItem, itemID)
+		}
 	}
 	_ = m.store.FinishJob(ctx, jobID, store.JobCompleted, 0, 0, 1, fmt.Sprintf("Approved and downloaded %s", item.Title), "")
 }
@@ -670,6 +820,24 @@ func (m *Manager) finalizeLocalFile(ctx context.Context, item store.Item, srcAbs
 	}
 
 	probeRes := media.Probe(ctx, m.cfg.FFprobeBin, libAbs)
+	dur := probeRes.DurationSeconds
+	if dur <= 0 {
+		dur = item.DurationSeconds
+	}
+	shaHex := item.ContentSHA256
+	phash := item.PHash
+	// Always compute full video/image fingerprints on the finalized library file
+	// so hybrid videos upgrade from thumbnail-only "t:" to 4-frame "v4:" + SHA-256.
+	if shaHex == "" || phash == "" || (item.MediaType != store.MediaImage && strings.HasPrefix(phash, "t:")) {
+		if s, p, fpErr := media.ComputeFingerprint(ctx, m.cfg.FFmpegBin, libAbs, item.MediaType, dur); fpErr == nil {
+			if s != "" {
+				shaHex = s
+			}
+			if p != "" {
+				phash = p
+			}
+		}
+	}
 
 	thumbRel := item.ThumbPath
 	// If the item is an image and previously used staged_path as thumb, point thumb_path to library_path.
@@ -709,6 +877,7 @@ func (m *Manager) finalizeLocalFile(ctx context.Context, item store.Item, srcAbs
 		ctx, item.ID, libRel, thumbRel,
 		probeRes.Width, probeRes.Height, probeRes.DurationSeconds,
 		probeRes.FileSize, probeRes.MimeType,
+		shaHex, phash,
 		categoryIDs, replaceCats,
 	); err != nil {
 		return store.Item{}, err

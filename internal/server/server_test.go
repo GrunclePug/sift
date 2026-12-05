@@ -235,3 +235,154 @@ func TestWebUIRoutesAuthAndTriage(t *testing.T) {
 		}
 	}
 }
+
+func TestDuplicateQueueRoutes(t *testing.T) {
+	srv, st, mediaDir := setupTestServer(t, "", "")
+	ctx := context.Background()
+
+	creator, err := st.CreateCreator(ctx, "DupCreator", "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	writeMedia := func(rel, body string) {
+		abs, err := media.ResolveContained(mediaDir, rel)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Dir(abs), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(abs, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	writeMedia("library/dupcreator/youtube/image/orig.jpg", "old-copy-bytes")
+	writeMedia("staging/dupcreator/twitter/dup1.jpg", "better-copy-bytes")
+	writeMedia("staging/dupcreator/twitter/dup2.jpg", "extra-dup-bytes")
+	writeMedia("staging/dupcreator/twitter/unique.jpg", "unique-bytes")
+
+	orig, _, err := st.InsertPendingItem(ctx, store.UpsertItemInput{
+		CreatorID:    creator.ID,
+		Platform:     store.PlatformYouTube,
+		SourceItemID: "yt_orig",
+		SourceURL:    "https://www.youtube.com/watch?v=yt_orig",
+		CanonicalURL: "https://www.youtube.com/watch?v=yt_orig",
+		Title:        "Original Copy",
+		MediaType:    store.MediaImage,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.MarkItemApproved(ctx, orig.ID, "library/dupcreator/youtube/image/orig.jpg", "library/dupcreator/youtube/image/orig.jpg", 640, 360, 0, 14, "image/jpeg", "sha-old", "i:0000000000000001", nil, false); err != nil {
+		t.Fatal(err)
+	}
+
+	dup1, _, err := st.InsertPendingItem(ctx, store.UpsertItemInput{
+		CreatorID:    creator.ID,
+		Platform:     store.PlatformTwitter,
+		SourceItemID: "tw_dup1",
+		SourceURL:    "https://x.com/dupcreator/status/1",
+		CanonicalURL: "https://x.com/dupcreator/status/1",
+		Title:        "Higher Quality Crosspost",
+		MediaType:    store.MediaImage,
+		StagedPath:   "staging/dupcreator/twitter/dup1.jpg",
+		ThumbPath:    "staging/dupcreator/twitter/dup1.jpg",
+		DupOfItemID:  orig.ID,
+		DupScore:     97,
+		DupReason:    "97% visual image match",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dup2, _, err := st.InsertPendingItem(ctx, store.UpsertItemInput{
+		CreatorID:    creator.ID,
+		Platform:     store.PlatformTwitter,
+		SourceItemID: "tw_dup2",
+		SourceURL:    "https://x.com/dupcreator/status/2",
+		CanonicalURL: "https://x.com/dupcreator/status/2",
+		Title:        "Redundant Copy",
+		MediaType:    store.MediaImage,
+		StagedPath:   "staging/dupcreator/twitter/dup2.jpg",
+		ThumbPath:    "staging/dupcreator/twitter/dup2.jpg",
+		DupOfItemID:  orig.ID,
+		DupScore:     95,
+		DupReason:    "95% visual image match",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	unique, _, err := st.InsertPendingItem(ctx, store.UpsertItemInput{
+		CreatorID:    creator.ID,
+		Platform:     store.PlatformTwitter,
+		SourceItemID: "tw_unique",
+		SourceURL:    "https://x.com/dupcreator/status/3",
+		CanonicalURL: "https://x.com/dupcreator/status/3",
+		Title:        "Brand New Post",
+		MediaType:    store.MediaImage,
+		StagedPath:   "staging/dupcreator/twitter/unique.jpg",
+		ThumbPath:    "staging/dupcreator/twitter/unique.jpg",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// GET /queue?status=duplicates shows flagged items and excludes unique ones.
+	rec := httptest.NewRecorder()
+	srv.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/queue?status=duplicates", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /queue?status=duplicates = %d", rec.Code)
+	}
+	html := rec.Body.String()
+	if !strings.Contains(html, "Higher Quality Crosspost") || !strings.Contains(html, "Original Copy") || !strings.Contains(html, "Reject All Flagged Duplicates") {
+		t.Errorf("duplicates queue page missing expected comparison content")
+	}
+	if strings.Contains(html, "Brand New Post") {
+		t.Errorf("duplicates filter should exclude non-duplicate items")
+	}
+
+	// POST /queue/{id}/replace via HTMX approves dup1 and retires orig.
+	repReq := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/queue/%d/replace", dup1.ID), nil)
+	repReq.Header.Set("HX-Request", "true")
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, repReq)
+	if rec.Code != http.StatusOK || rec.Body.Len() != 0 {
+		t.Fatalf("POST /queue/{id}/replace = %d body=%q", rec.Code, rec.Body.String())
+	}
+	if _, err := st.GetItem(ctx, orig.ID); err != store.ErrNotFound {
+		t.Errorf("orig item %d should be removed after replace, err=%v", orig.ID, err)
+	}
+	gotDup1, err := st.GetItem(ctx, dup1.ID)
+	if err != nil || gotDup1.Status != store.StatusApproved {
+		t.Fatalf("dup1 status = %q err=%v, want approved", gotDup1.Status, err)
+	}
+
+	// dup2 should automatically repoint from retired orig to the replacement dup1.
+	gotDup2Before, err := st.GetItem(ctx, dup2.ID)
+	if err != nil || gotDup2Before.DupOfItemID != dup1.ID {
+		t.Fatalf("dup2 should repoint to replacement %d, got dup_of_item_id=%d err=%v", dup1.ID, gotDup2Before.DupOfItemID, err)
+	}
+
+	// POST /queue/reject-duplicates rejects dup2 and leaves unique pending.
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/queue/reject-duplicates", nil))
+	if rec.Code != http.StatusSeeOther {
+		t.Fatalf("POST /queue/reject-duplicates = %d, want 303", rec.Code)
+	}
+	gotDup2, err := st.GetItem(ctx, dup2.ID)
+	if err != nil || gotDup2.Status != store.StatusRejected {
+		t.Errorf("dup2 status = %q err=%v, want rejected", gotDup2.Status, err)
+	}
+	gotUnique, err := st.GetItem(ctx, unique.ID)
+	if err != nil || gotUnique.Status != store.StatusPending {
+		t.Errorf("unique item should remain pending, got status=%q err=%v", gotUnique.Status, err)
+	}
+
+	// POST /jobs/index queues a background index job and redirects.
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/jobs/index", nil))
+	if rec.Code != http.StatusSeeOther {
+		t.Fatalf("POST /jobs/index = %d, want 303", rec.Code)
+	}
+}

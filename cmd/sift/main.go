@@ -103,6 +103,7 @@ func main() {
 
 	mgr := ingest.NewManager(st, cfg, logger, onCatalogChange)
 	mgr.Start(ctx)
+	mgr.EnqueueIndexLibraryIfNeeded(ctx)
 
 	webSrv := &http.Server{
 		Addr:              cfg.Addr,
