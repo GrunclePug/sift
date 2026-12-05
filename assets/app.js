@@ -193,11 +193,67 @@
     }
   }
 
+  function advanceDeckAfterRemoval(deck, removedCount) {
+    if (!deck) return;
+    if (typeof deck._totalRemaining === "number") {
+      deck._totalRemaining = Math.max(0, deck._totalRemaining - removedCount);
+    }
+    var targetIdx = typeof deck._pendingIndex === "number" ? deck._pendingIndex : activeSlideIndex(deck);
+    deck._pendingIndex = undefined;
+    showDeckSlide(deck, targetIdx);
+  }
+
   function initDeck() {
     var deck = getActiveDeck();
     if (!deck) return;
     updateMuteButtons(getMutedPref());
     showDeckSlide(deck, activeSlideIndex(deck));
+
+    // HTMX outerHTML swaps with an empty 200 response remove the slide without
+    // firing htmx:afterSwap (o.elts is empty), so observe slide removals directly.
+    var container = deck.querySelector("#review-deck-slides, #dup-deck-slides") || deck;
+    if (typeof MutationObserver === "function" && !container._siftObserved) {
+      container._siftObserved = true;
+      var observer = new MutationObserver(function (mutations) {
+        var removedSlides = 0;
+        mutations.forEach(function (m) {
+          m.removedNodes.forEach(function (node) {
+            if (node.nodeType === 1 && node.classList && node.classList.contains("review-slide")) {
+              removedSlides++;
+            }
+          });
+        });
+        if (removedSlides > 0) {
+          advanceDeckAfterRemoval(deck, removedSlides);
+        }
+      });
+      observer.observe(container, { childList: true });
+    }
+  }
+
+  function initQueueList() {
+    var list = document.getElementById("queue-list");
+    if (!list || typeof MutationObserver !== "function" || list._siftObserved) return;
+    list._siftObserved = true;
+    var observer = new MutationObserver(function (mutations) {
+      var removed = false;
+      mutations.forEach(function (m) {
+        m.removedNodes.forEach(function (node) {
+          if (node.nodeType === 1 && node.classList && node.classList.contains("queue-card")) {
+            removed = true;
+          }
+        });
+      });
+      if (removed) {
+        var cards = getQueueCards();
+        if (cards.length > 0 && !document.querySelector(".queue-card.is-focused")) {
+          var targetIdx = typeof list._pendingIndex === "number" ? list._pendingIndex : 0;
+          list._pendingIndex = undefined;
+          focusCard(targetIdx);
+        }
+      }
+    });
+    observer.observe(list, { childList: true });
   }
 
   // --- List View Queue Cards ---
@@ -410,6 +466,7 @@
       }
 
       if (deckKind === "queue") {
+        if (activeSlide.getAttribute("data-submitting") === "1") return;
         if (ev.key === "a") {
           ev.preventDefault();
           var approveBtn = activeSlide.querySelector("[data-action='approve']");
@@ -423,6 +480,7 @@
       }
 
       if (deckKind === "duplicates") {
+        if (activeSlide.getAttribute("data-submitting") === "1") return;
         if (ev.key === "1") {
           ev.preventDefault();
           var leftBtn = activeSlide.querySelector("[data-action='keep-left']");
@@ -499,38 +557,41 @@
     }
   });
 
-  // Capture slide index & stop video immediately before HTMX removes a triaged slide.
+  // Capture slide/card index & stop video immediately before HTMX removes a triaged item.
   document.body.addEventListener("htmx:beforeRequest", function (ev) {
     var deck = getActiveDeck();
-    if (!deck) return;
-    var slide = ev.target && ev.target.closest ? ev.target.closest(".review-slide") : null;
-    if (!slide) return;
-    deck._pendingIndex = activeSlideIndex(deck);
-    teardownVideos(slide);
-  });
-
-  // Advance deck cleanly or re-focus list card after HTMX swaps out a triaged item/pair.
-  document.body.addEventListener("htmx:afterSwap", function () {
-    var deck = getActiveDeck();
     if (deck) {
-      if (typeof deck._totalRemaining === "number" && deck._totalRemaining > 0) {
-        deck._totalRemaining--;
+      var slide = ev.target && ev.target.closest ? ev.target.closest(".review-slide") : null;
+      if (slide) {
+        deck._pendingIndex = activeSlideIndex(deck);
+        slide.setAttribute("data-submitting", "1");
+        teardownVideos(slide);
       }
-      var targetIdx = typeof deck._pendingIndex === "number" ? deck._pendingIndex : activeSlideIndex(deck);
-      deck._pendingIndex = undefined;
-      showDeckSlide(deck, targetIdx);
       return;
     }
-
-    var cards = getQueueCards();
-    if (cards.length > 0 && !document.querySelector(".queue-card.is-focused")) {
-      focusCard(0);
+    var list = document.getElementById("queue-list");
+    if (list) {
+      list._pendingIndex = focusedIndex();
     }
   });
 
-  if (document.readyState === "loading") {
-    document.addEventListener("DOMContentLoaded", initDeck);
-  } else {
+  function clearSubmitting(ev) {
+    var slide = ev.target && ev.target.closest ? ev.target.closest(".review-slide") : null;
+    if (slide) {
+      slide.removeAttribute("data-submitting");
+    }
+  }
+  document.body.addEventListener("htmx:responseError", clearSubmitting);
+  document.body.addEventListener("htmx:sendError", clearSubmitting);
+
+  function initAll() {
     initDeck();
+    initQueueList();
+  }
+
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", initAll);
+  } else {
+    initAll();
   }
 })();

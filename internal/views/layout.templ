@@ -9,9 +9,9 @@ templ Layout(d LayoutData) {
 			<meta charset="utf-8"/>
 			<meta name="viewport" content="width=device-width, initial-scale=1"/>
 			<title>{ d.Title } — sift</title>
-			<link rel="stylesheet" href="/assets/app.css"/>
+			<link rel="stylesheet" href={ "/assets/app.css?v=" + d.Version }/>
 			<script src="/assets/htmx.min.js" defer></script>
-			<script src="/assets/app.js" defer></script>
+			<script src={ "/assets/app.js?v=" + d.Version } defer></script>
 		</head>
 		<body class="min-h-screen bg-canvas text-ink flex flex-col">
 			<header class="border-b border-line bg-panel">
