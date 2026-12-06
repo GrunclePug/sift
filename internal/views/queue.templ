@@ -49,7 +49,7 @@ templ QueuePage(d QueuePageData) {
 					</a>
 				}
 				if d.Total > 0 {
-					<form method="post" action="/queue/approve-all" onsubmit="return confirm('Approve all clean pending items in this chunk?');">
+					<form method="post" action="/queue/approve-all" data-confirm="Approve all clean pending items in this chunk?">
 						<input type="hidden" name="creator" value={ strconv.FormatInt(d.Filter.CreatorID, 10) }/>
 						<input type="hidden" name="cat" value={ strconv.FormatInt(d.Filter.CategoryID, 10) }/>
 						<input type="hidden" name="platform" value={ d.Filter.Platform }/>

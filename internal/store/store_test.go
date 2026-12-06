@@ -2,8 +2,11 @@ package store
 
 import (
 	"context"
+	"database/sql"
+	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func openTestStore(t *testing.T) *Store {
@@ -14,6 +17,49 @@ func openTestStore(t *testing.T) *Store {
 	}
 	t.Cleanup(func() { _ = st.Close() })
 	return st
+}
+
+func TestSQLitePools(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	path := filepath.Join(t.TempDir(), "data", "sift ?#%.db")
+	st, err := Open(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = st.Close() }()
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("database path: %v", err)
+	}
+	if got := st.write.Stats().MaxOpenConnections; got != 1 {
+		t.Errorf("writer max connections = %d, want 1", got)
+	}
+	if got := st.read.Stats().MaxOpenConnections; got != 4 {
+		t.Errorf("reader max connections = %d, want 4", got)
+	}
+	if _, err := st.read.ExecContext(ctx, "CREATE TABLE unexpected (id INTEGER)"); err == nil {
+		t.Fatal("reader accepted a write")
+	}
+
+	snapshot, err := st.read.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = snapshot.Rollback() }()
+	var count int
+	if err := snapshot.QueryRowContext(ctx, "SELECT COUNT(*) FROM creators").Scan(&count); err != nil || count != 0 {
+		t.Fatalf("initial snapshot: count=%d, err=%v", count, err)
+	}
+	creator, err := st.CreateCreator(ctx, "Concurrent creator", "", nil)
+	if err != nil {
+		t.Fatalf("write while a read snapshot is open: %v", err)
+	}
+	if err := snapshot.QueryRowContext(ctx, "SELECT COUNT(*) FROM creators").Scan(&count); err != nil || count != 0 {
+		t.Fatalf("snapshot after write: count=%d, err=%v", count, err)
+	}
+	if _, err := st.GetCreator(ctx, creator.ID); err != nil {
+		t.Fatalf("read outside snapshot: %v", err)
+	}
 }
 
 func TestCreatorsCategoriesAndApprovalLifecycle(t *testing.T) {

@@ -228,67 +228,11 @@
     }
   }
 
-  function advanceDeckAfterRemoval(deck, removedCount) {
-    if (!deck) return;
-    if (typeof deck._totalRemaining === "number") {
-      deck._totalRemaining = Math.max(0, deck._totalRemaining - removedCount);
-    }
-    var targetIdx = typeof deck._pendingIndex === "number" ? deck._pendingIndex : activeSlideIndex(deck);
-    deck._pendingIndex = undefined;
-    showDeckSlide(deck, targetIdx);
-  }
-
   function initDeck() {
     var deck = getActiveDeck();
     if (!deck) return;
     updateMuteButtons(getMutedPref());
     showDeckSlide(deck, activeSlideIndex(deck));
-
-    // HTMX outerHTML swaps with an empty 200 response remove the slide without
-    // firing htmx:afterSwap (o.elts is empty), so observe slide removals directly.
-    var container = deck.querySelector("#review-deck-slides, #dup-deck-slides, #rejected-deck-slides") || deck;
-    if (typeof MutationObserver === "function" && !container._siftObserved) {
-      container._siftObserved = true;
-      var observer = new MutationObserver(function (mutations) {
-        var removedSlides = 0;
-        mutations.forEach(function (m) {
-          m.removedNodes.forEach(function (node) {
-            if (node.nodeType === 1 && node.classList && node.classList.contains("review-slide")) {
-              removedSlides++;
-            }
-          });
-        });
-        if (removedSlides > 0) {
-          advanceDeckAfterRemoval(deck, removedSlides);
-        }
-      });
-      observer.observe(container, { childList: true });
-    }
-  }
-
-  function initQueueList() {
-    var list = document.getElementById("queue-list");
-    if (!list || typeof MutationObserver !== "function" || list._siftObserved) return;
-    list._siftObserved = true;
-    var observer = new MutationObserver(function (mutations) {
-      var removed = false;
-      mutations.forEach(function (m) {
-        m.removedNodes.forEach(function (node) {
-          if (node.nodeType === 1 && node.classList && node.classList.contains("queue-card")) {
-            removed = true;
-          }
-        });
-      });
-      if (removed) {
-        var cards = getQueueCards();
-        if (cards.length > 0 && !document.querySelector(".queue-card.is-focused")) {
-          var targetIdx = typeof list._pendingIndex === "number" ? list._pendingIndex : 0;
-          list._pendingIndex = undefined;
-          focusCard(targetIdx);
-        }
-      }
-    });
-    observer.observe(list, { childList: true });
   }
 
   // --- List View Queue Cards ---
@@ -580,8 +524,18 @@
     }
   });
 
-  // Platform-aware source form defaults.
+  document.addEventListener("submit", function (ev) {
+    var message = ev.target.getAttribute("data-confirm");
+    if (message && !window.confirm(message)) ev.preventDefault();
+  });
+
   document.addEventListener("change", function (ev) {
+    if (ev.target.matches("select[data-submit-on-change]")) {
+      ev.target.form.requestSubmit();
+      return;
+    }
+
+    // Platform-aware source form defaults.
     var sel = ev.target.closest("[data-platform-select]");
     if (!sel) return;
     var form = sel.closest("form");
@@ -605,41 +559,52 @@
     }
   });
 
-  // Capture slide/card index & stop video immediately before HTMX removes a triaged item.
-  document.body.addEventListener("htmx:beforeRequest", function (ev) {
-    var deck = getActiveDeck();
-    if (deck) {
-      var slide = ev.target && ev.target.closest ? ev.target.closest(".review-slide") : null;
-      if (slide) {
-        deck._pendingIndex = activeSlideIndex(deck);
-        slide.setAttribute("data-submitting", "1");
-        teardownVideos(slide);
-      }
-      return;
-    }
-    var list = document.getElementById("queue-list");
-    if (list) {
-      list._pendingIndex = focusedIndex();
+  document.addEventListener("htmx:before:request", function (ev) {
+    var slide = ev.detail.ctx.sourceElement.closest(".review-slide");
+    if (!slide) return;
+    slide.setAttribute("data-submitting", "1");
+    teardownVideos(slide);
+  });
+
+  var triageSwaps = new WeakMap();
+  document.addEventListener("htmx:before:swap", function (ev) {
+    var ctx = ev.detail.ctx;
+    var target = ctx.target;
+    if (target instanceof Element && target.classList.contains("review-slide")) {
+      var deck = target.closest("[data-deck]");
+      triageSwaps.set(ctx, {
+        target: target,
+        deck: deck,
+        index: target.classList.contains("is-active") ? activeSlideIndex(deck) : null
+      });
+    } else if (target instanceof Element && target.classList.contains("queue-card")) {
+      triageSwaps.set(ctx, { target: target, index: focusedIndex() });
     }
   });
 
-  function clearSubmitting(ev) {
-    var slide = ev.target && ev.target.closest ? ev.target.closest(".review-slide") : null;
-    if (slide) {
-      slide.removeAttribute("data-submitting");
+  // htmx dispatches on document when an outer swap detaches the requesting form.
+  document.addEventListener("htmx:after:swap", function (ev) {
+    var change = triageSwaps.get(ev.detail.ctx);
+    if (!change || change.target.isConnected) return;
+    if (change.deck) {
+      change.deck._totalRemaining = Math.max(0, change.deck._totalRemaining - 1);
+      showDeckSlide(change.deck, change.index === null ? activeSlideIndex(change.deck) : change.index);
+    } else if (!document.querySelector(".queue-card.is-focused")) {
+      focusCard(change.index);
     }
-  }
-  document.body.addEventListener("htmx:responseError", clearSubmitting);
-  document.body.addEventListener("htmx:sendError", clearSubmitting);
+  });
 
-  function initAll() {
-    initDeck();
-    initQueueList();
-  }
+  document.addEventListener("htmx:finally:request", function (ev) {
+    var slide = ev.detail.ctx.sourceElement.closest(".review-slide");
+    if (!slide || !slide.isConnected) return;
+    slide.removeAttribute("data-submitting");
+    var deck = slide.closest("[data-deck]");
+    if (slide.classList.contains("is-active")) hydrateSlide(slide, deck.getAttribute("data-deck"));
+  });
 
   if (document.readyState === "loading") {
-    document.addEventListener("DOMContentLoaded", initAll);
+    document.addEventListener("DOMContentLoaded", initDeck);
   } else {
-    initAll();
+    initDeck();
   }
 })();

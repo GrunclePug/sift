@@ -22,7 +22,7 @@ const rejectedEffectiveMediaTypeSQL = `COALESCE(
 // items metadata (remote_media_url, dimensions, creator_id, source_id).
 func (s *Store) GetRejectedSource(ctx context.Context, id int64) (RejectedSource, error) {
 	var r RejectedSource
-	err := s.db.QueryRowContext(ctx, `
+	err := s.read.QueryRowContext(ctx, `
 		SELECT r.id, r.platform, r.source_item_id, r.source_url, r.canonical_url,
 		       r.title, r.creator_name, r.rejected_at,
 		       `+rejectedEffectiveMediaTypeSQL+`,
@@ -58,7 +58,7 @@ func (s *Store) ListRejectedFiltered(ctx context.Context, f RejectedFilter) ([]R
 		LEFT JOIN items i ON i.platform = r.platform AND i.source_item_id = r.source_item_id`
 
 	var total int
-	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) `+fromSQL+where, args...).Scan(&total); err != nil {
+	if err := s.read.QueryRowContext(ctx, `SELECT COUNT(*) `+fromSQL+where, args...).Scan(&total); err != nil {
 		return nil, 0, fmt.Errorf("count rejected sources: %w", err)
 	}
 
@@ -80,7 +80,7 @@ func (s *Store) ListRejectedFiltered(ctx context.Context, f RejectedFilter) ([]R
 		qArgs = append(qArgs, f.Limit, max(0, f.Offset))
 	}
 
-	rows, err := s.db.QueryContext(ctx, qSQL, qArgs...)
+	rows, err := s.read.QueryContext(ctx, qSQL, qArgs...)
 	if err != nil {
 		return nil, 0, fmt.Errorf("list rejected filtered: %w", err)
 	}
@@ -112,7 +112,7 @@ func (s *Store) RejectedChunks(ctx context.Context, creatorName string, hideAuto
 		CreatorName:   creatorName,
 		HideAutoDupes: hideAutoDupes,
 	})
-	rows, err := s.db.QueryContext(ctx, `
+	rows, err := s.read.QueryContext(ctx, `
 		SELECT r.platform, `+rejectedEffectiveMediaTypeSQL+` AS mt, COUNT(*)
 		FROM rejected_sources r
 		LEFT JOIN items i ON i.platform = r.platform AND i.source_item_id = r.source_item_id`+where+`
@@ -142,7 +142,7 @@ func (s *Store) RejectedChunks(ctx context.Context, creatorName string, hideAuto
 // and restores (or inserts) the corresponding items row ready for ApproveItem,
 // without deleting existing item metadata or failing on sibling carousel URLs.
 func (s *Store) PrepareRejectedForApproval(ctx context.Context, rej RejectedSource, creatorID int64, title, remoteMediaURL string) (int64, error) {
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.write.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, err
 	}
@@ -223,7 +223,7 @@ func (s *Store) PrepareRejectedForApproval(ctx context.Context, rej RejectedSour
 // FindCreatorByName looks up a creator case-insensitively by name.
 func (s *Store) FindCreatorByName(ctx context.Context, name string) (Creator, error) {
 	var id int64
-	err := s.db.QueryRowContext(ctx, `SELECT id FROM creators WHERE LOWER(name) = LOWER(?) LIMIT 1`, strings.TrimSpace(name)).Scan(&id)
+	err := s.read.QueryRowContext(ctx, `SELECT id FROM creators WHERE LOWER(name) = LOWER(?) LIMIT 1`, strings.TrimSpace(name)).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Creator{}, ErrNotFound
 	}

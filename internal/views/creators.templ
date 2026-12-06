@@ -109,7 +109,7 @@ templ CreatorsPage(d CreatorsPageData) {
 								<form method="post" action={ templ.SafeURL(fmt.Sprintf("/creators/%d/pull", c.ID)) }>
 									<button type="submit" class="btn btn-primary">Pull Creator</button>
 								</form>
-								<form method="post" action={ templ.SafeURL(fmt.Sprintf("/creators/%d/delete", c.ID)) } onsubmit="return confirm('Delete creator and all its downloaded files? Rejection tombstones are kept.');">
+								<form method="post" action={ templ.SafeURL(fmt.Sprintf("/creators/%d/delete", c.ID)) } data-confirm="Delete creator and all its downloaded files? Rejection tombstones are kept.">
 									<button type="submit" class="btn btn-bad">Delete</button>
 								</form>
 							</div>
@@ -179,7 +179,7 @@ templ CreatorsPage(d CreatorsPageData) {
 															<button type="submit" class="btn text-xs" title="Walk the entire source history without stopping early">Full Rescan</button>
 														</form>
 													}
-													<form method="post" action={ templ.SafeURL(fmt.Sprintf("/sources/%d/delete", src.ID)) } onsubmit="return confirm('Remove this source? Existing approved items stay.');">
+													<form method="post" action={ templ.SafeURL(fmt.Sprintf("/sources/%d/delete", src.ID)) } data-confirm="Remove this source? Existing approved items stay.">
 														<button type="submit" class="btn btn-bad">Remove</button>
 													</form>
 												</div>

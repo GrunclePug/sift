@@ -12,7 +12,7 @@ import (
 // Counts returns high-level entity and queue counters.
 func (s *Store) Counts(ctx context.Context) (Counts, error) {
 	var c Counts
-	rows, err := s.db.QueryContext(ctx, `SELECT status, COUNT(*) FROM items GROUP BY status`)
+	rows, err := s.read.QueryContext(ctx, `SELECT status, COUNT(*) FROM items GROUP BY status`)
 	if err != nil {
 		return c, fmt.Errorf("count items by status: %w", err)
 	}
@@ -37,10 +37,10 @@ func (s *Store) Counts(ctx context.Context) (Counts, error) {
 	if err := rows.Err(); err != nil {
 		return c, err
 	}
-	_ = s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM rejected_sources`).Scan(&c.Rejected)
-	_ = s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM duplicate_pairs WHERE status = ?`, DupStatusOpen).Scan(&c.OpenDuplicatePairs)
+	_ = s.read.QueryRowContext(ctx, `SELECT COUNT(*) FROM rejected_sources`).Scan(&c.Rejected)
+	_ = s.read.QueryRowContext(ctx, `SELECT COUNT(*) FROM duplicate_pairs WHERE status = ?`, DupStatusOpen).Scan(&c.OpenDuplicatePairs)
 	c.FlaggedDuplicates = c.OpenDuplicatePairs
-	_ = s.db.QueryRowContext(ctx, `
+	_ = s.read.QueryRowContext(ctx, `
 		SELECT COUNT(*) FROM items i
 		WHERE i.status IN ('pending','downloading','failed')
 		  AND i.dup_of_item_id IS NULL
@@ -49,9 +49,9 @@ func (s *Store) Counts(ctx context.Context) (Counts, error) {
 		      SELECT 1 FROM duplicate_pairs dp
 		      WHERE dp.status = 'open' AND (dp.left_item_id = i.id OR dp.right_item_id = i.id)
 		  )`).Scan(&c.QueueClean)
-	_ = s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM creators`).Scan(&c.Creators)
-	_ = s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM sources`).Scan(&c.Sources)
-	_ = s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM categories`).Scan(&c.Categories)
+	_ = s.read.QueryRowContext(ctx, `SELECT COUNT(*) FROM creators`).Scan(&c.Creators)
+	_ = s.read.QueryRowContext(ctx, `SELECT COUNT(*) FROM sources`).Scan(&c.Sources)
+	_ = s.read.QueryRowContext(ctx, `SELECT COUNT(*) FROM categories`).Scan(&c.Categories)
 	return c, nil
 }
 
@@ -69,7 +69,7 @@ func (s *Store) CreateCreator(ctx context.Context, name, notes string, categoryI
 	}
 	now := nowUTC()
 
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.write.BeginTx(ctx, nil)
 	if err != nil {
 		return Creator{}, fmt.Errorf("begin create creator: %w", err)
 	}
@@ -113,7 +113,7 @@ func (s *Store) UpdateCreator(ctx context.Context, id int64, name, notes string,
 	}
 	now := nowUTC()
 
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.write.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
@@ -148,7 +148,7 @@ func (s *Store) UpdateCreator(ctx context.Context, id int64, name, notes string,
 // DeleteCreator removes a creator and returns relative file paths of its items
 // so the caller can remove files from disk. Rejected source tombstones persist.
 func (s *Store) DeleteCreator(ctx context.Context, id int64) ([]RejectCleanup, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT staged_path, library_path, thumb_path FROM items WHERE creator_id = ?`, id)
+	rows, err := s.read.QueryContext(ctx, `SELECT staged_path, library_path, thumb_path FROM items WHERE creator_id = ?`, id)
 	if err != nil {
 		return nil, fmt.Errorf("list creator files: %w", err)
 	}
@@ -163,7 +163,7 @@ func (s *Store) DeleteCreator(ctx context.Context, id int64) ([]RejectCleanup, e
 	}
 	_ = rows.Close()
 
-	res, err := s.db.ExecContext(ctx, `DELETE FROM creators WHERE id = ?`, id)
+	res, err := s.write.ExecContext(ctx, `DELETE FROM creators WHERE id = ?`, id)
 	if err != nil {
 		return nil, fmt.Errorf("delete creator: %w", err)
 	}
@@ -176,7 +176,7 @@ func (s *Store) DeleteCreator(ctx context.Context, id int64) ([]RejectCleanup, e
 // GetCreator loads a creator with its sources and default categories.
 func (s *Store) GetCreator(ctx context.Context, id int64) (Creator, error) {
 	var c Creator
-	err := s.db.QueryRowContext(ctx, `
+	err := s.read.QueryRowContext(ctx, `
 		SELECT c.id, c.name, c.slug, c.notes, c.created_at, c.updated_at,
 		       COALESCE((SELECT COUNT(*) FROM items i WHERE i.creator_id = c.id AND i.status IN ('pending','downloading','failed')), 0),
 		       COALESCE((SELECT COUNT(*) FROM items i WHERE i.creator_id = c.id AND i.status = 'approved'), 0)
@@ -204,7 +204,7 @@ func (s *Store) GetCreator(ctx context.Context, id int64) (Creator, error) {
 
 // ListCreators returns all creators sorted by name with their sources and categories.
 func (s *Store) ListCreators(ctx context.Context) ([]Creator, error) {
-	rows, err := s.db.QueryContext(ctx, `
+	rows, err := s.read.QueryContext(ctx, `
 		SELECT c.id, c.name, c.slug, c.notes, c.created_at, c.updated_at,
 		       COALESCE((SELECT COUNT(*) FROM items i WHERE i.creator_id = c.id AND i.status IN ('pending','downloading','failed')), 0),
 		       COALESCE((SELECT COUNT(*) FROM items i WHERE i.creator_id = c.id AND i.status = 'approved'), 0)
@@ -243,7 +243,7 @@ func (s *Store) ListCreators(ctx context.Context) ([]Creator, error) {
 
 // ListCreatorCategories returns default categories attached to a creator.
 func (s *Store) ListCreatorCategories(ctx context.Context, creatorID int64) ([]Category, error) {
-	rows, err := s.db.QueryContext(ctx, `
+	rows, err := s.read.QueryContext(ctx, `
 		SELECT cat.id, cat.name, cat.slug, cat.color, cat.created_at
 		FROM categories cat
 		JOIN creator_categories cc ON cc.category_id = cat.id
@@ -280,7 +280,7 @@ func (s *Store) CreateSource(ctx context.Context, src Source) (Source, error) {
 		src.Label = src.InputURL
 	}
 	now := nowUTC()
-	res, err := s.db.ExecContext(ctx, `
+	res, err := s.write.ExecContext(ctx, `
 		INSERT INTO sources (
 			creator_id, platform, label, input_url,
 			include_videos, include_shorts, include_images,
@@ -314,7 +314,7 @@ func (s *Store) UpdateSource(ctx context.Context, src Source) error {
 	if src.Extractor == "" {
 		src.Extractor = ExtractorAuto
 	}
-	res, err := s.db.ExecContext(ctx, `
+	res, err := s.write.ExecContext(ctx, `
 		UPDATE sources SET
 			platform = ?, label = ?, input_url = ?,
 			include_videos = ?, include_shorts = ?, include_images = ?,
@@ -339,7 +339,7 @@ func (s *Store) UpdateSource(ctx context.Context, src Source) error {
 
 // DeleteSource deletes a source by ID (existing items keep their creator link).
 func (s *Store) DeleteSource(ctx context.Context, id int64) error {
-	res, err := s.db.ExecContext(ctx, `DELETE FROM sources WHERE id = ?`, id)
+	res, err := s.write.ExecContext(ctx, `DELETE FROM sources WHERE id = ?`, id)
 	if err != nil {
 		return fmt.Errorf("delete source: %w", err)
 	}
@@ -351,7 +351,7 @@ func (s *Store) DeleteSource(ctx context.Context, id int64) error {
 
 // GetSource loads one source joined with its creator name and slug.
 func (s *Store) GetSource(ctx context.Context, id int64) (Source, error) {
-	row := s.db.QueryRowContext(ctx, `
+	row := s.read.QueryRowContext(ctx, `
 		SELECT s.id, s.creator_id, c.name, c.slug, s.platform, s.label, s.input_url,
 		       s.include_videos, s.include_shorts, s.include_images,
 		       s.stage_videos, s.max_video_height,
@@ -369,7 +369,7 @@ func (s *Store) GetSource(ctx context.Context, id int64) (Source, error) {
 
 // ListSourcesByCreator returns all sources for a creator.
 func (s *Store) ListSourcesByCreator(ctx context.Context, creatorID int64) ([]Source, error) {
-	rows, err := s.db.QueryContext(ctx, `
+	rows, err := s.read.QueryContext(ctx, `
 		SELECT s.id, s.creator_id, c.name, c.slug, s.platform, s.label, s.input_url,
 		       s.include_videos, s.include_shorts, s.include_images,
 		       s.stage_videos, s.max_video_height,
@@ -396,7 +396,7 @@ func (s *Store) ListSourcesByCreator(ctx context.Context, creatorID int64) ([]So
 
 // ListEnabledSources returns every enabled source across all creators.
 func (s *Store) ListEnabledSources(ctx context.Context) ([]Source, error) {
-	rows, err := s.db.QueryContext(ctx, `
+	rows, err := s.read.QueryContext(ctx, `
 		SELECT s.id, s.creator_id, c.name, c.slug, s.platform, s.label, s.input_url,
 		       s.include_videos, s.include_shorts, s.include_images,
 		       s.stage_videos, s.max_video_height,
@@ -423,7 +423,7 @@ func (s *Store) ListEnabledSources(ctx context.Context) ([]Source, error) {
 
 // MarkSourcePulled records the outcome of a pull against a source.
 func (s *Store) MarkSourcePulled(ctx context.Context, sourceID int64, errMsg string) error {
-	_, err := s.db.ExecContext(ctx,
+	_, err := s.write.ExecContext(ctx,
 		`UPDATE sources SET last_pulled_at = ?, last_error = ?, updated_at = ? WHERE id = ?`,
 		nowUTC(), strings.TrimSpace(errMsg), nowUTC(), sourceID,
 	)
@@ -444,7 +444,7 @@ func (s *Store) CreateCategory(ctx context.Context, name, color string) (Categor
 		return Category{}, err
 	}
 	now := nowUTC()
-	res, err := s.db.ExecContext(ctx,
+	res, err := s.write.ExecContext(ctx,
 		`INSERT INTO categories (name, slug, color, created_at) VALUES (?, ?, ?, ?)`,
 		name, slug, color, now,
 	)
@@ -468,7 +468,7 @@ func (s *Store) UpdateCategory(ctx context.Context, id int64, name, color string
 	if err != nil {
 		return err
 	}
-	res, err := s.db.ExecContext(ctx,
+	res, err := s.write.ExecContext(ctx,
 		`UPDATE categories SET name = ?, slug = ?, color = ? WHERE id = ?`,
 		name, slug, sanitizeColor(color), id,
 	)
@@ -483,7 +483,7 @@ func (s *Store) UpdateCategory(ctx context.Context, id int64, name, color string
 
 // DeleteCategory removes a category and its item/creator associations.
 func (s *Store) DeleteCategory(ctx context.Context, id int64) error {
-	res, err := s.db.ExecContext(ctx, `DELETE FROM categories WHERE id = ?`, id)
+	res, err := s.write.ExecContext(ctx, `DELETE FROM categories WHERE id = ?`, id)
 	if err != nil {
 		return fmt.Errorf("delete category: %w", err)
 	}
@@ -495,7 +495,7 @@ func (s *Store) DeleteCategory(ctx context.Context, id int64) error {
 
 // ListCategories returns all categories with approved and total item counts.
 func (s *Store) ListCategories(ctx context.Context) ([]Category, error) {
-	rows, err := s.db.QueryContext(ctx, `
+	rows, err := s.read.QueryContext(ctx, `
 		SELECT cat.id, cat.name, cat.slug, cat.color, cat.created_at,
 		       COALESCE((SELECT COUNT(*) FROM item_categories ic JOIN items i ON i.id = ic.item_id WHERE ic.category_id = cat.id AND i.status = 'approved'), 0),
 		       COALESCE((SELECT COUNT(*) FROM item_categories ic WHERE ic.category_id = cat.id), 0)
@@ -521,8 +521,14 @@ func (s *Store) ListCategories(ctx context.Context) ([]Category, error) {
 // IsRejectedOrTracked checks whether an item was previously rejected (by
 // platform+source_item_id or canonical URL) or already exists in items.
 func (s *Store) IsRejectedOrTracked(ctx context.Context, platform, sourceItemID, sourceURL, canonicalURL string) (rejected bool, exists bool, err error) {
+	return isRejectedOrTracked(ctx, s.read, platform, sourceItemID, sourceURL, canonicalURL)
+}
+
+func isRejectedOrTracked(ctx context.Context, db interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}, platform, sourceItemID, sourceURL, canonicalURL string) (rejected bool, exists bool, err error) {
 	var found int
-	err = s.db.QueryRowContext(ctx, `
+	err = db.QueryRowContext(ctx, `
 		SELECT 1 FROM rejected_sources
 		WHERE (platform = ? AND source_item_id = ?)
 		   OR (canonical_url <> '' AND canonical_url = ?)
@@ -535,7 +541,7 @@ func (s *Store) IsRejectedOrTracked(ctx context.Context, platform, sourceItemID,
 		return false, false, fmt.Errorf("check rejected_sources: %w", err)
 	}
 
-	err = s.db.QueryRowContext(ctx, `
+	err = db.QueryRowContext(ctx, `
 		SELECT 1 FROM items
 		WHERE (platform = ? AND source_item_id = ?)
 		   OR (canonical_url <> '' AND canonical_url = ?)
@@ -553,17 +559,15 @@ func (s *Store) IsRejectedOrTracked(ctx context.Context, platform, sourceItemID,
 // attaches the creator's default categories. Returns (item, created, err); if the
 // item already exists or was rejected, created is false.
 func (s *Store) InsertPendingItem(ctx context.Context, in UpsertItemInput) (Item, bool, error) {
-	rejected, exists, err := s.IsRejectedOrTracked(ctx, in.Platform, in.SourceItemID, in.SourceURL, in.CanonicalURL)
+	now := nowUTC()
+	tx, err := s.write.BeginTx(ctx, nil)
 	if err != nil {
 		return Item{}, false, err
 	}
-	if rejected || exists {
-		return Item{}, false, nil
-	}
+	defer func() { _ = tx.Rollback() }()
 
-	now := nowUTC()
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
+	rejected, exists, err := isRejectedOrTracked(ctx, tx, in.Platform, in.SourceItemID, in.SourceURL, in.CanonicalURL)
+	if err != nil || rejected || exists {
 		return Item{}, false, err
 	}
 
@@ -595,12 +599,10 @@ func (s *Store) InsertPendingItem(ctx context.Context, in UpsertItemInput) (Item
 		in.ContentSHA256, in.PHash, dupItemID, dupRejID, in.DupScore, strings.TrimSpace(in.DupReason),
 	)
 	if err != nil {
-		_ = tx.Rollback()
 		return Item{}, false, fmt.Errorf("insert pending item: %w", err)
 	}
 	id, err := res.LastInsertId()
 	if err != nil {
-		_ = tx.Rollback()
 		return Item{}, false, err
 	}
 
@@ -608,7 +610,6 @@ func (s *Store) InsertPendingItem(ctx context.Context, in UpsertItemInput) (Item
 	if _, err := tx.ExecContext(ctx, `
 		INSERT OR IGNORE INTO item_categories (item_id, category_id)
 		SELECT ?, category_id FROM creator_categories WHERE creator_id = ?`, id, in.CreatorID); err != nil {
-		_ = tx.Rollback()
 		return Item{}, false, fmt.Errorf("apply default categories: %w", err)
 	}
 
@@ -624,7 +625,6 @@ func (s *Store) InsertPendingItem(ctx context.Context, in UpsertItemInput) (Item
 			) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
 			leftID, rightID, in.DupScore, strings.TrimSpace(in.DupReason), inferMatchKind(in.DupScore, in.DupReason), DupStatusOpen, now, now,
 		); err != nil {
-			_ = tx.Rollback()
 			return Item{}, false, fmt.Errorf("record duplicate pair: %w", err)
 		}
 	} else if in.DupOfRejectedID > 0 {
@@ -634,7 +634,6 @@ func (s *Store) InsertPendingItem(ctx context.Context, in UpsertItemInput) (Item
 			) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
 			id, in.DupOfRejectedID, in.DupScore, strings.TrimSpace(in.DupReason), inferMatchKind(in.DupScore, in.DupReason), DupStatusOpen, now, now,
 		); err != nil {
-			_ = tx.Rollback()
 			return Item{}, false, fmt.Errorf("record rejected duplicate pair: %w", err)
 		}
 	}
@@ -648,7 +647,7 @@ func (s *Store) InsertPendingItem(ctx context.Context, in UpsertItemInput) (Item
 
 // GetItem fetches a single item with creator details, categories, and duplicate link info.
 func (s *Store) GetItem(ctx context.Context, id int64) (Item, error) {
-	row := s.db.QueryRowContext(ctx, `
+	row := s.read.QueryRowContext(ctx, `
 		SELECT i.id, i.creator_id, c.name, c.slug, COALESCE(i.source_id, 0),
 		       i.platform, i.source_item_id, i.source_url, i.canonical_url,
 		       i.title, i.description, i.media_type, i.status,
@@ -686,7 +685,7 @@ func (s *Store) ListItems(ctx context.Context, f ItemFilter) ([]Item, int, error
 
 	var total int
 	countSQL := `SELECT COUNT(*) FROM items i JOIN creators c ON c.id = i.creator_id` + where
-	if err := s.db.QueryRowContext(ctx, countSQL, args...).Scan(&total); err != nil {
+	if err := s.read.QueryRowContext(ctx, countSQL, args...).Scan(&total); err != nil {
 		return nil, 0, fmt.Errorf("count items: %w", err)
 	}
 
@@ -723,7 +722,7 @@ func (s *Store) ListItems(ctx context.Context, f ItemFilter) ([]Item, int, error
 		qArgs = append(qArgs, f.Limit, max(0, f.Offset))
 	}
 
-	rows, err := s.db.QueryContext(ctx, querySQL, qArgs...)
+	rows, err := s.read.QueryContext(ctx, querySQL, qArgs...)
 	if err != nil {
 		return nil, 0, fmt.Errorf("list items: %w", err)
 	}
@@ -759,7 +758,7 @@ func (s *Store) ListItems(ctx context.Context, f ItemFilter) ([]Item, int, error
 
 // SetItemCategories replaces the category assignments for an item.
 func (s *Store) SetItemCategories(ctx context.Context, itemID int64, categoryIDs []int64) error {
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.write.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
@@ -791,7 +790,7 @@ func (s *Store) ListItemCategories(ctx context.Context, itemID int64) ([]Categor
 // MarkItemDownloading marks a queued/failed item as downloading and optionally
 // replaces its category selection.
 func (s *Store) MarkItemDownloading(ctx context.Context, itemID int64, categoryIDs []int64, replaceCats bool) error {
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.write.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
@@ -827,7 +826,7 @@ func (s *Store) MarkItemDownloading(ctx context.Context, itemID int64, categoryI
 
 // MarkItemApproved finalizes an item as approved with its library path, probed metadata, and fingerprints.
 func (s *Store) MarkItemApproved(ctx context.Context, itemID int64, libraryPath, thumbPath string, width, height int, duration float64, fileSize int64, mimeType, sha256Hex, phash string, categoryIDs []int64, replaceCats bool) error {
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.write.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
@@ -890,7 +889,7 @@ func (s *Store) MarkItemApproved(ctx context.Context, itemID int64, libraryPath,
 
 // MarkItemFailed records a download failure on an item so the user can retry or reject it.
 func (s *Store) MarkItemFailed(ctx context.Context, itemID int64, errMsg string) error {
-	_, err := s.db.ExecContext(ctx,
+	_, err := s.write.ExecContext(ctx,
 		`UPDATE items SET status = ?, error_message = ? WHERE id = ?`,
 		StatusFailed, strings.TrimSpace(errMsg), itemID,
 	)
@@ -900,7 +899,7 @@ func (s *Store) MarkItemFailed(ctx context.Context, itemID int64, errMsg string)
 // RejectItem marks an item rejected, inserts a persistent tombstone into
 // rejected_sources, clears its stored paths, and returns the paths to remove from disk.
 func (s *Store) RejectItem(ctx context.Context, itemID int64) (RejectCleanup, error) {
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.write.BeginTx(ctx, nil)
 	if err != nil {
 		return RejectCleanup{}, err
 	}
@@ -988,7 +987,7 @@ func (s *Store) RejectItem(ctx context.Context, itemID int64) (RejectCleanup, er
 // and returns its file paths for cleanup.
 func (s *Store) DeleteItem(ctx context.Context, itemID int64) (RejectCleanup, error) {
 	var cleanup RejectCleanup
-	err := s.db.QueryRowContext(ctx, `SELECT staged_path, library_path, thumb_path FROM items WHERE id = ?`, itemID).
+	err := s.read.QueryRowContext(ctx, `SELECT staged_path, library_path, thumb_path FROM items WHERE id = ?`, itemID).
 		Scan(&cleanup.StagedPath, &cleanup.LibraryPath, &cleanup.ThumbPath)
 	if errors.Is(err, sql.ErrNoRows) {
 		return RejectCleanup{}, ErrNotFound
@@ -996,7 +995,7 @@ func (s *Store) DeleteItem(ctx context.Context, itemID int64) (RejectCleanup, er
 	if err != nil {
 		return RejectCleanup{}, err
 	}
-	if _, err := s.db.ExecContext(ctx, `DELETE FROM items WHERE id = ?`, itemID); err != nil {
+	if _, err := s.write.ExecContext(ctx, `DELETE FROM items WHERE id = ?`, itemID); err != nil {
 		return RejectCleanup{}, err
 	}
 	return cleanup, nil
@@ -1018,7 +1017,7 @@ func (s *Store) ListRejected(ctx context.Context, query string, limit int) ([]Re
 		q += ` LIMIT ?`
 		args = append(args, limit)
 	}
-	rows, err := s.db.QueryContext(ctx, q, args...)
+	rows, err := s.read.QueryContext(ctx, q, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -1038,7 +1037,7 @@ func (s *Store) ListRejected(ctx context.Context, query string, limit int) ([]Re
 // Unreject removes a tombstone from rejected_sources and deletes any matching
 // rejected item row so future pulls can discover the link again.
 func (s *Store) Unreject(ctx context.Context, rejectedID int64) error {
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.write.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
@@ -1078,7 +1077,7 @@ func (s *Store) CreateJob(ctx context.Context, kind string, creatorID, sourceID,
 	if itemID > 0 {
 		iID = itemID
 	}
-	res, err := s.db.ExecContext(ctx, `
+	res, err := s.write.ExecContext(ctx, `
 		INSERT INTO jobs (kind, creator_id, source_id, item_id, status, message, created_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?)`,
 		kind, cID, sID, iID, JobQueued, strings.TrimSpace(msg), nowUTC(),
@@ -1091,7 +1090,7 @@ func (s *Store) CreateJob(ctx context.Context, kind string, creatorID, sourceID,
 
 // StartJob transitions a job to running.
 func (s *Store) StartJob(ctx context.Context, jobID int64, msg string) error {
-	_, err := s.db.ExecContext(ctx,
+	_, err := s.write.ExecContext(ctx,
 		`UPDATE jobs SET status = ?, message = ?, started_at = ? WHERE id = ?`,
 		JobRunning, strings.TrimSpace(msg), nowUTC(), jobID,
 	)
@@ -1100,7 +1099,7 @@ func (s *Store) StartJob(ctx context.Context, jobID int64, msg string) error {
 
 // UpdateJobProgress updates counters and status message for an in-flight job.
 func (s *Store) UpdateJobProgress(ctx context.Context, jobID int64, discovered, skipped, downloaded int, msg string) error {
-	_, err := s.db.ExecContext(ctx,
+	_, err := s.write.ExecContext(ctx,
 		`UPDATE jobs SET discovered = ?, skipped = ?, downloaded = ?, message = ? WHERE id = ?`,
 		discovered, skipped, downloaded, strings.TrimSpace(msg), jobID,
 	)
@@ -1109,7 +1108,7 @@ func (s *Store) UpdateJobProgress(ctx context.Context, jobID int64, discovered, 
 
 // FinishJob marks a job completed, failed, or cancelled.
 func (s *Store) FinishJob(ctx context.Context, jobID int64, status string, discovered, skipped, downloaded int, msg, errMsg string) error {
-	_, err := s.db.ExecContext(ctx, `
+	_, err := s.write.ExecContext(ctx, `
 		UPDATE jobs SET status = ?, discovered = ?, skipped = ?, downloaded = ?, message = ?, error_message = ?, finished_at = ?
 		WHERE id = ?`,
 		status, discovered, skipped, downloaded, strings.TrimSpace(msg), strings.TrimSpace(errMsg), nowUTC(), jobID,
@@ -1122,7 +1121,7 @@ func (s *Store) ListJobs(ctx context.Context, limit int) ([]Job, error) {
 	if limit <= 0 {
 		limit = 50
 	}
-	rows, err := s.db.QueryContext(ctx, `
+	rows, err := s.read.QueryContext(ctx, `
 		SELECT j.id, j.kind,
 		       COALESCE(j.creator_id, 0), COALESCE(c.name, ''),
 		       COALESCE(j.source_id, 0), COALESCE(s.label, ''),
@@ -1160,12 +1159,12 @@ func (s *Store) ListJobs(ctx context.Context, limit int) ([]Job, error) {
 // RecoverInterruptedJobs marks any jobs left running/queued from a prior crash as failed.
 func (s *Store) RecoverInterruptedJobs(ctx context.Context) error {
 	now := nowUTC()
-	if _, err := s.db.ExecContext(ctx, `
+	if _, err := s.write.ExecContext(ctx, `
 		UPDATE jobs SET status = ?, error_message = 'interrupted by server restart', finished_at = ?
 		WHERE status IN (?, ?)`, JobFailed, now, JobQueued, JobRunning); err != nil {
 		return err
 	}
-	if _, err := s.db.ExecContext(ctx, `
+	if _, err := s.write.ExecContext(ctx, `
 		UPDATE items SET status = ?, error_message = 'download interrupted by restart; retry to resume'
 		WHERE status = ?`, StatusFailed, StatusDownloading); err != nil {
 		return err
@@ -1183,7 +1182,7 @@ func (s *Store) uniqueSlug(ctx context.Context, table, base string, excludeID in
 	for i := 2; i < 1000; i++ {
 		var existing int64
 		query := fmt.Sprintf(`SELECT id FROM %s WHERE slug = ? LIMIT 1`, table)
-		err := s.db.QueryRowContext(ctx, query, candidate).Scan(&existing)
+		err := s.read.QueryRowContext(ctx, query, candidate).Scan(&existing)
 		if errors.Is(err, sql.ErrNoRows) || (err == nil && existing == excludeID) {
 			return candidate, nil
 		}
@@ -1335,7 +1334,7 @@ func (s *Store) loadCategoriesForItems(ctx context.Context, itemIDs []int64) (ma
 		JOIN categories cat ON cat.id = ic.category_id
 		WHERE ic.item_id IN (` + strings.Join(placeholders, ",") + `)
 		ORDER BY LOWER(cat.name) ASC`
-	rows, err := s.db.QueryContext(ctx, query, args...)
+	rows, err := s.read.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
