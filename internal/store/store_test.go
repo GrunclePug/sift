@@ -482,18 +482,50 @@ func TestDuplicatePairsQueueChunksAndKeptBothMemory(t *testing.T) {
 		t.Errorf("DuplicatePairCounts = %+v", pc)
 	}
 
-	// Mark library pair as kept_both -> subsequent UpsertDuplicatePair must NOT reopen it!
+	// A rescan must honor Keep Both even when the decision is still committing.
 	libPairs, _, err := st.ListDuplicatePairs(ctx, DuplicatePairFilter{Scope: "library"})
 	if err != nil || len(libPairs) != 1 || libPairs[0].LeftItemID != libA.ID || libPairs[0].RightItemID != libB.ID {
 		t.Fatalf("ListDuplicatePairs(library) = %+v err=%v", libPairs, err)
 	}
-	if err := st.SetDuplicatePairStatus(ctx, libPairs[0].ID, DupStatusKeptBoth); err != nil {
-		t.Fatal(err)
-	}
-	recreated, err := st.UpsertDuplicatePair(ctx, libA.ID, libB.ID, 0, 99, "99% video match", DupMatchDuplicate)
-	if err != nil || recreated {
-		t.Fatalf("kept_both pair must not reopen on rescan: recreated=%v err=%v", recreated, err)
-	}
+	t.Run("concurrent rescan preserves Keep Both", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		id := libPairs[0].ID
+		tx, err := st.write.BeginTx(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = tx.Rollback() }()
+		if _, err := tx.ExecContext(ctx, "UPDATE duplicate_pairs SET status = ? WHERE id = ?", DupStatusKeptBoth, id); err != nil {
+			t.Fatal(err)
+		}
+
+		waitCount := st.write.Stats().WaitCount
+		done := make(chan error, 1)
+		go func() {
+			_, err := st.UpsertDuplicatePair(ctx, libA.ID, libB.ID, 0, 99, "99% video match", DupMatchDuplicate)
+			done <- err
+		}()
+		ticker := time.NewTicker(time.Millisecond)
+		defer ticker.Stop()
+		for st.write.Stats().WaitCount == waitCount {
+			select {
+			case <-ctx.Done():
+				t.Fatal("rescan did not wait for the writer")
+			case <-ticker.C:
+			}
+		}
+		if err := tx.Commit(); err != nil {
+			t.Fatal(err)
+		}
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+		pair, err := st.GetDuplicatePair(ctx, id)
+		if err != nil || pair.Status != DupStatusKeptBoth {
+			t.Fatalf("pair status after rescan = %q, err = %v", pair.Status, err)
+		}
+	})
 
 	// ClearOpenSimilarPairs clears the open similar pair cleanly.
 	cleared, err := st.ClearOpenSimilarPairs(ctx)

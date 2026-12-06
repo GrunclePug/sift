@@ -210,9 +210,27 @@ func (s *Store) RepointDuplicatePairs(ctx context.Context, oldItemID, newItemID 
 // already resolved as kept_both (which is permanently remembered across rescans).
 // For item-vs-item pairs, IDs are canonicalized so left_item_id < right_item_id.
 func (s *Store) UpsertDuplicatePair(ctx context.Context, leftItemID, rightItemID, rightRejectedID int64, score int, reason, matchKind string) (bool, error) {
-	if leftItemID <= 0 {
+	if leftItemID <= 0 || leftItemID == rightItemID || (rightItemID <= 0 && rightRejectedID <= 0) {
 		return false, nil
 	}
+
+	tx, err := s.write.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	opened, err := upsertDuplicatePair(ctx, tx, leftItemID, rightItemID, rightRejectedID, score, reason, matchKind)
+	if err != nil {
+		return false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	return opened, nil
+}
+
+func upsertDuplicatePair(ctx context.Context, tx *sql.Tx, leftItemID, rightItemID, rightRejectedID int64, score int, reason, matchKind string) (bool, error) {
 	if matchKind == "" {
 		matchKind = inferMatchKind(score, reason)
 	}
@@ -220,16 +238,13 @@ func (s *Store) UpsertDuplicatePair(ctx context.Context, leftItemID, rightItemID
 	now := nowUTC()
 
 	if rightItemID > 0 {
-		if leftItemID == rightItemID {
-			return false, nil
-		}
 		if leftItemID > rightItemID {
 			leftItemID, rightItemID = rightItemID, leftItemID
 		}
 		var existingID int64
 		var existingStatus, existingKind string
 		var existingScore int
-		err := s.read.QueryRowContext(ctx, `
+		err := tx.QueryRowContext(ctx, `
 			SELECT id, status, match_kind, score
 			FROM duplicate_pairs
 			WHERE left_item_id = ? AND right_item_id = ?`,
@@ -246,7 +261,7 @@ func (s *Store) UpsertDuplicatePair(ctx context.Context, leftItemID, rightItemID
 			if newScore == existingScore && existingStatus == DupStatusOpen && newKind == existingKind {
 				return false, nil
 			}
-			_, err = s.write.ExecContext(ctx, `
+			_, err = tx.ExecContext(ctx, `
 				UPDATE duplicate_pairs
 				SET score = ?, reason = ?, match_kind = ?, status = ?, updated_at = ?
 				WHERE id = ?`,
@@ -257,7 +272,7 @@ func (s *Store) UpsertDuplicatePair(ctx context.Context, leftItemID, rightItemID
 		if !errors.Is(err, sql.ErrNoRows) {
 			return false, err
 		}
-		_, err = s.write.ExecContext(ctx, `
+		_, err = tx.ExecContext(ctx, `
 			INSERT INTO duplicate_pairs (
 				left_item_id, right_item_id, score, reason, match_kind, status, created_at, updated_at
 			) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -269,7 +284,7 @@ func (s *Store) UpsertDuplicatePair(ctx context.Context, leftItemID, rightItemID
 	if rightRejectedID > 0 {
 		var existingID int64
 		var existingStatus string
-		err := s.read.QueryRowContext(ctx, `
+		err := tx.QueryRowContext(ctx, `
 			SELECT id, status FROM duplicate_pairs
 			WHERE left_item_id = ? AND right_rejected_id = ?`,
 			leftItemID, rightRejectedID,
@@ -281,7 +296,7 @@ func (s *Store) UpsertDuplicatePair(ctx context.Context, leftItemID, rightItemID
 			if existingStatus == DupStatusOpen {
 				return false, nil
 			}
-			_, err = s.write.ExecContext(ctx, `
+			_, err = tx.ExecContext(ctx, `
 				UPDATE duplicate_pairs SET score = ?, reason = ?, match_kind = ?, status = ?, updated_at = ?
 				WHERE id = ?`,
 				score, reason, matchKind, DupStatusOpen, now, existingID,
@@ -291,7 +306,7 @@ func (s *Store) UpsertDuplicatePair(ctx context.Context, leftItemID, rightItemID
 		if !errors.Is(err, sql.ErrNoRows) {
 			return false, err
 		}
-		_, err = s.write.ExecContext(ctx, `
+		_, err = tx.ExecContext(ctx, `
 			INSERT INTO duplicate_pairs (
 				left_item_id, right_rejected_id, score, reason, match_kind, status, created_at, updated_at
 			) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
