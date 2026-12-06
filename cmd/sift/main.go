@@ -25,6 +25,11 @@ import (
 var Version = "dev"
 
 func main() {
+	os.Exit(run())
+}
+
+// run returns the process status after deferred cleanup has finished.
+func run() int {
 	var (
 		envFile        string
 		showVersion    bool
@@ -45,13 +50,13 @@ func main() {
 
 	if showVersion {
 		fmt.Println(Version)
-		return
+		return 0
 	}
 
 	cfg, err := config.Load(envFile)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "sift: config error: %v\n", err)
-		os.Exit(1)
+		return 1
 	}
 	if addrFlag != "" {
 		cfg.Addr = addrFlag
@@ -70,7 +75,7 @@ func main() {
 	}
 	if err := cfg.Validate(); err != nil {
 		fmt.Fprintf(os.Stderr, "sift: invalid config: %v\n", err)
-		os.Exit(1)
+		return 1
 	}
 
 	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: cfg.LogLevel}))
@@ -80,13 +85,13 @@ func main() {
 
 	if err := media.EnsureLayout(cfg.MediaDir); err != nil {
 		logger.Error("prepare media directory", "dir", cfg.MediaDir, "err", err)
-		os.Exit(1)
+		return 1
 	}
 
 	st, err := store.Open(ctx, cfg.DBPath)
 	if err != nil {
 		logger.Error("open store", "db", cfg.DBPath, "err", err)
-		os.Exit(1)
+		return 1
 	}
 	defer func() { _ = st.Close() }()
 
@@ -141,11 +146,13 @@ func main() {
 		})
 	}
 
+	var exitCode int
 	select {
 	case <-ctx.Done():
 		logger.Info("shutting down")
 	case err := <-errCh:
 		logger.Error("server error", "err", err)
+		exitCode = 1
 		stop()
 	}
 
@@ -162,4 +169,11 @@ func main() {
 	}
 	mgr.Stop()
 	wg.Wait()
+	// Also report any listener failure that arrived during signal-driven shutdown.
+	close(errCh)
+	for err := range errCh {
+		logger.Error("server error", "err", err)
+		exitCode = 1
+	}
+	return exitCode
 }
