@@ -30,12 +30,14 @@ templ LibraryPage(d LibraryPageData) {
 			hx-get="/library"
 			hx-target="#library-results"
 			hx-select="#library-results"
+			hx-swap="outerMorph"
+			hx-sync="replace"
 			hx-push-url="true"
-			hx-trigger="change, submit, keyup changed delay:300ms from:input[name='q']"
+			hx-trigger="change, submit, keyup changed delay:300ms from:#library-search"
 			class="space-y-3 mb-5 p-3 bg-panel border border-line"
 		>
 			<div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-2">
-				<input type="search" name="q" value={ d.Filter.Query } placeholder="Search title, creator, tag..." class="lg:col-span-2"/>
+				<input id="library-search" type="search" name="q" value={ d.Filter.Query } placeholder="Search title, creator, tag..." class="lg:col-span-2"/>
 				<select name="creator">
 					<option value="">All creators</option>
 					for _, c := range d.Creators {
@@ -98,7 +100,7 @@ templ LibraryPage(d LibraryPageData) {
 			} else {
 				<div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3">
 					for _, it := range d.Items {
-						<article class="border border-line bg-panel flex flex-col overflow-hidden hover:border-line-strong">
+						<article id={ fmt.Sprintf("library-item-%d", it.ID) } class="border border-line bg-panel flex flex-col overflow-hidden hover:border-line-strong">
 							<div class="relative bg-well aspect-video border-b border-line overflow-hidden">
 								<a href={ templ.SafeURL(fmt.Sprintf("/library/%d", it.ID)) } class="block w-full h-full">
 									if it.MediaType == store.MediaImage {
@@ -254,11 +256,11 @@ templ ItemDetailPage(d ItemDetailData) {
 				</section>
 				<section class="p-3 bg-panel border border-line space-y-2">
 					<h2 class="text-xs font-mono uppercase text-mute">Remove</h2>
-					<form method="post" action={ templ.SafeURL(fmt.Sprintf("/library/%d/delete", d.Item.ID)) } onsubmit="return confirm('Delete file and permanently block this source from future pulls?');">
+					<form method="post" action={ templ.SafeURL(fmt.Sprintf("/library/%d/delete", d.Item.ID)) } data-confirm="Delete file and permanently block this source from future pulls?">
 						<input type="hidden" name="remember" value="1"/>
 						<button type="submit" class="btn btn-bad w-full justify-center">Delete &amp; Never Pull Again</button>
 					</form>
-					<form method="post" action={ templ.SafeURL(fmt.Sprintf("/library/%d/delete", d.Item.ID)) } onsubmit="return confirm('Delete local file without blocking future pulls?');">
+					<form method="post" action={ templ.SafeURL(fmt.Sprintf("/library/%d/delete", d.Item.ID)) } data-confirm="Delete local file without blocking future pulls?">
 						<input type="hidden" name="remember" value="0"/>
 						<button type="submit" class="btn w-full justify-center">Delete Copy Only</button>
 					</form>

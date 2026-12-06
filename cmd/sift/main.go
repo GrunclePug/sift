@@ -76,17 +76,25 @@ func main() {
 	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: cfg.LogLevel}))
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
-	defer stop()
+	err = run(ctx, cfg, logger)
+	stop()
+	if err != nil {
+		logger.Error("sift stopped", "err", err)
+		os.Exit(1)
+	}
+}
+
+func run(ctx context.Context, cfg config.Config, logger *slog.Logger) error {
+	ctx, cancelRun := context.WithCancel(ctx)
+	defer cancelRun()
 
 	if err := media.EnsureLayout(cfg.MediaDir); err != nil {
-		logger.Error("prepare media directory", "dir", cfg.MediaDir, "err", err)
-		os.Exit(1)
+		return fmt.Errorf("prepare media directory %q: %w", cfg.MediaDir, err)
 	}
 
 	st, err := store.Open(ctx, cfg.DBPath)
 	if err != nil {
-		logger.Error("open store", "db", cfg.DBPath, "err", err)
-		os.Exit(1)
+		return fmt.Errorf("open store %q: %w", cfg.DBPath, err)
 	}
 	defer func() { _ = st.Close() }()
 
@@ -141,12 +149,12 @@ func main() {
 		})
 	}
 
+	var serveErr error
 	select {
 	case <-ctx.Done():
 		logger.Info("shutting down")
-	case err := <-errCh:
-		logger.Error("server error", "err", err)
-		stop()
+	case serveErr = <-errCh:
+		cancelRun()
 	}
 
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -162,4 +170,9 @@ func main() {
 	}
 	mgr.Stop()
 	wg.Wait()
+	close(errCh)
+	for err := range errCh {
+		serveErr = errors.Join(serveErr, err)
+	}
+	return serveErr
 }

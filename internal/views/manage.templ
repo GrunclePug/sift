@@ -37,7 +37,7 @@ templ CategoriesPage(d CategoriesPageData) {
 							<span class="badge">{ strconv.Itoa(cat.ApprovedCount) } approved</span>
 							<span class="badge text-faint">{ strconv.Itoa(cat.TotalCount) } total</span>
 						</div>
-						<form method="post" action={ templ.SafeURL(fmt.Sprintf("/categories/%d/delete", cat.ID)) } onsubmit="return confirm('Delete this category?');">
+						<form method="post" action={ templ.SafeURL(fmt.Sprintf("/categories/%d/delete", cat.ID)) } data-confirm="Delete this category?">
 							<button type="submit" class="btn btn-bad text-xs">Delete</button>
 						</form>
 					</div>
@@ -109,7 +109,7 @@ templ JobsPage(d JobsPageData) {
 				<h2 class="text-xs font-mono uppercase text-mute">Recent Jobs</h2>
 				<span class="text-[11px] font-mono text-faint">Auto-refreshes every 3s</span>
 			</div>
-			<div id="jobs-table" hx-get="/jobs/table" hx-trigger="every 3s" hx-swap="innerHTML">
+			<div id="jobs-table" hx-get="/jobs/table" hx-trigger="every 3s" hx-swap="innerMorph">
 				@JobsTable(d.Jobs)
 			</div>
 		</section>
@@ -135,7 +135,7 @@ templ JobsTable(jobs []store.Job) {
 				</thead>
 				<tbody class="divide-y divide-line">
 					for _, j := range jobs {
-						<tr class="hover:bg-raised/60">
+						<tr id={ "job-" + strconv.FormatInt(j.ID, 10) } class="hover:bg-raised/60">
 							<td class="px-3 py-2 font-mono text-faint">#{ strconv.FormatInt(j.ID, 10) }</td>
 							<td class="px-3 py-2 font-mono"><span class="badge">{ j.Kind }</span></td>
 							<td class="px-3 py-2 font-mono">

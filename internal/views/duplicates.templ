@@ -30,7 +30,7 @@ templ DuplicatesPage(d DuplicatesPageData) {
 					</form>
 				}
 				if d.PairCounts.Queue > 0 && d.PairCounts.Duplicates > 0 {
-					<form method="post" action="/duplicates/reject-incoming" onsubmit="return confirm('Reject incoming queue items that are exact or perceptual duplicates of items already in your library or rejected list? Library-vs-library and similar pairs will not be touched.');">
+					<form method="post" action="/duplicates/reject-incoming" data-confirm="Reject incoming queue items that are exact or perceptual duplicates of items already in your library or rejected list? Library-vs-library and similar pairs will not be touched.">
 						<input type="hidden" name="creator" value={ strconv.FormatInt(d.Filter.CreatorID, 10) }/>
 						<button type="submit" class="btn btn-bad text-xs">Reject Incoming Duplicates</button>
 					</form>
@@ -105,7 +105,7 @@ templ DuplicatesPage(d DuplicatesPageData) {
 					if d.Filter.Scope != "" {
 						<input type="hidden" name="scope" value={ d.Filter.Scope }/>
 					}
-					<select name="creator" class="text-xs" onchange="this.form.submit()">
+					<select name="creator" class="text-xs" data-submit-on-change>
 						<option value="">All creators</option>
 						for _, c := range d.Creators {
 							<option value={ strconv.FormatInt(c.ID, 10) } selected?={ d.Filter.CreatorID == c.ID }>{ c.Name }</option>

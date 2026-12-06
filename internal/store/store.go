@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -24,68 +25,105 @@ var migrationFS embed.FS
 // ErrNotFound reports a missing domain record.
 var ErrNotFound = errors.New("not found")
 
-// Store wraps the SQLite database connection pool.
+// Store holds the serialized writer and the read-only SQLite pool.
 type Store struct {
-	db *sql.DB
+	write *sql.DB
+	read  *sql.DB
 }
 
 // Open opens (or creates) the SQLite database at path and applies pending migrations.
 func Open(ctx context.Context, path string) (*Store, error) {
-	isFile := path != ":memory:" && !strings.HasPrefix(path, "file:")
-	if isFile {
-		dir := filepath.Dir(path)
-		if dir != "" && dir != "." {
-			if err := os.MkdirAll(dir, 0o700); err != nil {
-				return nil, fmt.Errorf("create db dir %s: %w", dir, err)
-			}
+	dsn, err := databaseURL(path)
+	if err != nil {
+		return nil, err
+	}
+	isPath := !strings.HasPrefix(path, "file:")
+	if isPath {
+		if err := os.MkdirAll(filepath.Dir(dsn.Path), 0o700); err != nil {
+			return nil, fmt.Errorf("create db directory: %w", err)
 		}
 	}
 
-	db, err := sql.Open("sqlite", buildDSN(path))
+	writeURL := dsn
+	params := writeURL.Query()
+	params["_pragma"] = append(params["_pragma"], "journal_mode(WAL)", "busy_timeout(5000)", "synchronous(NORMAL)", "foreign_keys(ON)")
+	params.Set("_txlock", "immediate")
+	writeURL.RawQuery = params.Encode()
+	write, err := openPool(ctx, writeURL.String(), 1)
 	if err != nil {
-		return nil, fmt.Errorf("open sqlite: %w", err)
+		return nil, fmt.Errorf("open sqlite writer: %w", err)
 	}
-	db.SetMaxOpenConns(4)
-	db.SetMaxIdleConns(2)
-
-	if err := db.PingContext(ctx); err != nil {
-		_ = db.Close()
-		return nil, fmt.Errorf("ping sqlite: %w", err)
-	}
-	if isFile {
-		_ = os.Chmod(path, 0o600)
+	if isPath {
+		_ = os.Chmod(dsn.Path, 0o600)
 	}
 
-	s := &Store{db: db}
+	s := &Store{write: write}
 	if err := s.migrate(ctx); err != nil {
-		_ = db.Close()
+		_ = write.Close()
 		return nil, fmt.Errorf("migrate db: %w", err)
+	}
+
+	params = dsn.Query()
+	params.Set("mode", "ro")
+	params.Set("_pragma", "busy_timeout(5000)")
+	params.Del("_txlock")
+	dsn.RawQuery = params.Encode()
+	s.read, err = openPool(ctx, dsn.String(), 4)
+	if err != nil {
+		_ = write.Close()
+		return nil, fmt.Errorf("open sqlite reader: %w", err)
 	}
 	return s, nil
 }
 
-// Close closes the underlying SQLite connection pool.
+func openPool(ctx context.Context, dsn string, size int) (*sql.DB, error) {
+	db, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		return nil, err
+	}
+	db.SetMaxOpenConns(size)
+	db.SetMaxIdleConns(size)
+	if err := db.PingContext(ctx); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	return db, nil
+}
+
+// Close closes the reader before the writer.
 func (s *Store) Close() error {
-	return s.db.Close()
+	readErr := s.read.Close()
+	return errors.Join(readErr, s.write.Close())
 }
 
-// Ping verifies database connectivity.
+// Ping verifies connectivity to both pools.
 func (s *Store) Ping(ctx context.Context) error {
-	return s.db.PingContext(ctx)
+	return errors.Join(s.read.PingContext(ctx), s.write.PingContext(ctx))
 }
 
-func buildDSN(path string) string {
-	pragmas := "_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=synchronous(NORMAL)&_pragma=foreign_keys(ON)&_txlock=immediate"
-	if path == ":memory:" {
-		return "file::memory:?cache=shared&" + pragmas
-	}
+func databaseURL(path string) (url.URL, error) {
 	if strings.HasPrefix(path, "file:") {
-		if strings.Contains(path, "?") {
-			return path + "&" + pragmas
+		dsn, err := url.Parse(path)
+		if err != nil {
+			return url.URL{}, fmt.Errorf("parse sqlite URI: %w", err)
 		}
-		return path + "?" + pragmas
+		opaque, err := url.PathUnescape(dsn.Opaque)
+		if err != nil {
+			return url.URL{}, fmt.Errorf("decode sqlite URI path: %w", err)
+		}
+		if (opaque == "" && dsn.Path == "") || opaque == ":memory:" || dsn.Query().Get("mode") == "memory" {
+			return url.URL{}, errors.New("sqlite requires an on-disk database file")
+		}
+		return *dsn, nil
 	}
-	return "file:" + path + "?" + pragmas
+	if path == "" || path == ":memory:" {
+		return url.URL{}, errors.New("sqlite requires an on-disk database file")
+	}
+	absolute, err := filepath.Abs(path)
+	if err != nil {
+		return url.URL{}, fmt.Errorf("resolve sqlite path: %w", err)
+	}
+	return url.URL{Scheme: "file", Path: absolute}, nil
 }
 
 type migration struct {
@@ -120,8 +158,14 @@ func (s *Store) migrate(ctx context.Context) error {
 	}
 	slices.SortFunc(migs, func(a, b migration) int { return a.version - b.version })
 
+	tx, err := s.write.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin migrations: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
 	var current int
-	if err := s.db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&current); err != nil {
+	if err := tx.QueryRowContext(ctx, "PRAGMA user_version").Scan(&current); err != nil {
 		return fmt.Errorf("read user_version: %w", err)
 	}
 
@@ -129,23 +173,14 @@ func (s *Store) migrate(ctx context.Context) error {
 		if m.version <= current {
 			continue
 		}
-		tx, err := s.db.BeginTx(ctx, nil)
-		if err != nil {
-			return fmt.Errorf("begin migration %s: %w", m.name, err)
-		}
 		if _, err := tx.ExecContext(ctx, m.sql); err != nil {
-			_ = tx.Rollback()
 			return fmt.Errorf("exec migration %s: %w", m.name, err)
 		}
 		if _, err := tx.ExecContext(ctx, fmt.Sprintf("PRAGMA user_version = %d", m.version)); err != nil {
-			_ = tx.Rollback()
 			return fmt.Errorf("set user_version %d: %w", m.version, err)
 		}
-		if err := tx.Commit(); err != nil {
-			return fmt.Errorf("commit migration %s: %w", m.name, err)
-		}
 	}
-	return nil
+	return tx.Commit()
 }
 
 func nowUTC() string {

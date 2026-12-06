@@ -14,7 +14,7 @@ import (
 func (s *Store) ListFingerprints(ctx context.Context) ([]FingerprintRecord, error) {
 	var out []FingerprintRecord
 
-	rows, err := s.db.QueryContext(ctx, `
+	rows, err := s.read.QueryContext(ctx, `
 		SELECT id, creator_id, status, platform, media_type, duration_seconds, content_sha256, phash, title
 		FROM items
 		WHERE status <> ? AND (content_sha256 <> '' OR phash <> '')`, StatusRejected)
@@ -35,7 +35,7 @@ func (s *Store) ListFingerprints(ctx context.Context) ([]FingerprintRecord, erro
 	}
 	_ = rows.Close()
 
-	rRows, err := s.db.QueryContext(ctx, `
+	rRows, err := s.read.QueryContext(ctx, `
 		SELECT id, platform, media_type, duration_seconds, content_sha256, phash, title
 		FROM rejected_sources
 		WHERE content_sha256 <> '' OR phash <> ''`)
@@ -57,7 +57,7 @@ func (s *Store) ListFingerprints(ctx context.Context) ([]FingerprintRecord, erro
 // ListItemsMissingFingerprints returns approved or pending items that have a
 // local file (library, staged, or thumbnail) but are missing SHA-256 or phash.
 func (s *Store) ListItemsMissingFingerprints(ctx context.Context) ([]Item, error) {
-	rows, err := s.db.QueryContext(ctx, `
+	rows, err := s.read.QueryContext(ctx, `
 		SELECT i.id, i.creator_id, c.name, c.slug, COALESCE(i.source_id, 0),
 		       i.platform, i.source_item_id, i.source_url, i.canonical_url,
 		       i.title, i.description, i.media_type, i.status,
@@ -92,7 +92,7 @@ func (s *Store) ListItemsMissingFingerprints(ctx context.Context) ([]Item, error
 
 // UpdateItemFingerprints saves computed hashes and optional probed dimensions/duration.
 func (s *Store) UpdateItemFingerprints(ctx context.Context, itemID int64, sha256Hex, phash string, width, height int, duration float64, fileSize int64) error {
-	_, err := s.db.ExecContext(ctx, `
+	_, err := s.write.ExecContext(ctx, `
 		UPDATE items SET
 			content_sha256 = CASE WHEN ? <> '' THEN ? ELSE content_sha256 END,
 			phash = CASE WHEN ? <> '' THEN ? ELSE phash END,
@@ -122,7 +122,7 @@ func (s *Store) SetItemDuplicate(ctx context.Context, itemID, dupItemID, dupReje
 	if dupRejectedID > 0 {
 		dRej = dupRejectedID
 	}
-	if _, err := s.db.ExecContext(ctx, `
+	if _, err := s.write.ExecContext(ctx, `
 		UPDATE items SET dup_of_item_id = ?, dup_of_rejected_id = ?, dup_score = ?, dup_reason = ?
 		WHERE id = ?`, dItem, dRej, score, strings.TrimSpace(reason), itemID); err != nil {
 		return err
@@ -141,7 +141,7 @@ func (s *Store) SetItemDuplicate(ctx context.Context, itemID, dupItemID, dupReje
 
 // ClearItemDuplicateFlags removes legacy dup_of_* columns on an item (e.g. after Keep Both).
 func (s *Store) ClearItemDuplicateFlags(ctx context.Context, itemID int64) error {
-	_, err := s.db.ExecContext(ctx, `
+	_, err := s.write.ExecContext(ctx, `
 		UPDATE items SET dup_of_item_id = NULL, dup_of_rejected_id = NULL, dup_score = 0, dup_reason = ''
 		WHERE id = ?`, itemID)
 	return err
@@ -150,7 +150,7 @@ func (s *Store) ClearItemDuplicateFlags(ctx context.Context, itemID int64) error
 // RepointDuplicates moves duplicate links pointing at oldItemID onto newItemID
 // before oldItemID is removed during a replacement.
 func (s *Store) RepointDuplicates(ctx context.Context, oldItemID, newItemID int64) error {
-	if _, err := s.db.ExecContext(ctx,
+	if _, err := s.write.ExecContext(ctx,
 		`UPDATE items SET dup_of_item_id = ? WHERE dup_of_item_id = ? AND id <> ?`,
 		newItemID, oldItemID, newItemID,
 	); err != nil {
@@ -165,7 +165,7 @@ func (s *Store) RepointDuplicatePairs(ctx context.Context, oldItemID, newItemID 
 	if oldItemID <= 0 || newItemID <= 0 || oldItemID == newItemID {
 		return nil
 	}
-	rows, err := s.db.QueryContext(ctx, `
+	rows, err := s.read.QueryContext(ctx, `
 		SELECT id, left_item_id, COALESCE(right_item_id, 0), COALESCE(right_rejected_id, 0), score, reason, match_kind
 		FROM duplicate_pairs
 		WHERE status = ? AND (left_item_id = ? OR right_item_id = ?)`,
@@ -210,9 +210,27 @@ func (s *Store) RepointDuplicatePairs(ctx context.Context, oldItemID, newItemID 
 // already resolved as kept_both (which is permanently remembered across rescans).
 // For item-vs-item pairs, IDs are canonicalized so left_item_id < right_item_id.
 func (s *Store) UpsertDuplicatePair(ctx context.Context, leftItemID, rightItemID, rightRejectedID int64, score int, reason, matchKind string) (bool, error) {
-	if leftItemID <= 0 {
+	if leftItemID <= 0 || leftItemID == rightItemID || (rightItemID <= 0 && rightRejectedID <= 0) {
 		return false, nil
 	}
+
+	tx, err := s.write.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	opened, err := upsertDuplicatePair(ctx, tx, leftItemID, rightItemID, rightRejectedID, score, reason, matchKind)
+	if err != nil {
+		return false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	return opened, nil
+}
+
+func upsertDuplicatePair(ctx context.Context, tx *sql.Tx, leftItemID, rightItemID, rightRejectedID int64, score int, reason, matchKind string) (bool, error) {
 	if matchKind == "" {
 		matchKind = inferMatchKind(score, reason)
 	}
@@ -220,16 +238,13 @@ func (s *Store) UpsertDuplicatePair(ctx context.Context, leftItemID, rightItemID
 	now := nowUTC()
 
 	if rightItemID > 0 {
-		if leftItemID == rightItemID {
-			return false, nil
-		}
 		if leftItemID > rightItemID {
 			leftItemID, rightItemID = rightItemID, leftItemID
 		}
 		var existingID int64
 		var existingStatus, existingKind string
 		var existingScore int
-		err := s.db.QueryRowContext(ctx, `
+		err := tx.QueryRowContext(ctx, `
 			SELECT id, status, match_kind, score
 			FROM duplicate_pairs
 			WHERE left_item_id = ? AND right_item_id = ?`,
@@ -246,7 +261,7 @@ func (s *Store) UpsertDuplicatePair(ctx context.Context, leftItemID, rightItemID
 			if newScore == existingScore && existingStatus == DupStatusOpen && newKind == existingKind {
 				return false, nil
 			}
-			_, err = s.db.ExecContext(ctx, `
+			_, err = tx.ExecContext(ctx, `
 				UPDATE duplicate_pairs
 				SET score = ?, reason = ?, match_kind = ?, status = ?, updated_at = ?
 				WHERE id = ?`,
@@ -257,7 +272,7 @@ func (s *Store) UpsertDuplicatePair(ctx context.Context, leftItemID, rightItemID
 		if !errors.Is(err, sql.ErrNoRows) {
 			return false, err
 		}
-		_, err = s.db.ExecContext(ctx, `
+		_, err = tx.ExecContext(ctx, `
 			INSERT INTO duplicate_pairs (
 				left_item_id, right_item_id, score, reason, match_kind, status, created_at, updated_at
 			) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -269,7 +284,7 @@ func (s *Store) UpsertDuplicatePair(ctx context.Context, leftItemID, rightItemID
 	if rightRejectedID > 0 {
 		var existingID int64
 		var existingStatus string
-		err := s.db.QueryRowContext(ctx, `
+		err := tx.QueryRowContext(ctx, `
 			SELECT id, status FROM duplicate_pairs
 			WHERE left_item_id = ? AND right_rejected_id = ?`,
 			leftItemID, rightRejectedID,
@@ -281,7 +296,7 @@ func (s *Store) UpsertDuplicatePair(ctx context.Context, leftItemID, rightItemID
 			if existingStatus == DupStatusOpen {
 				return false, nil
 			}
-			_, err = s.db.ExecContext(ctx, `
+			_, err = tx.ExecContext(ctx, `
 				UPDATE duplicate_pairs SET score = ?, reason = ?, match_kind = ?, status = ?, updated_at = ?
 				WHERE id = ?`,
 				score, reason, matchKind, DupStatusOpen, now, existingID,
@@ -291,7 +306,7 @@ func (s *Store) UpsertDuplicatePair(ctx context.Context, leftItemID, rightItemID
 		if !errors.Is(err, sql.ErrNoRows) {
 			return false, err
 		}
-		_, err = s.db.ExecContext(ctx, `
+		_, err = tx.ExecContext(ctx, `
 			INSERT INTO duplicate_pairs (
 				left_item_id, right_rejected_id, score, reason, match_kind, status, created_at, updated_at
 			) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -306,7 +321,7 @@ func (s *Store) UpsertDuplicatePair(ctx context.Context, leftItemID, rightItemID
 // GetDuplicatePair loads one duplicate_pairs row hydrated with full item details.
 func (s *Store) GetDuplicatePair(ctx context.Context, id int64) (DuplicatePair, error) {
 	var p DuplicatePair
-	err := s.db.QueryRowContext(ctx, `
+	err := s.read.QueryRowContext(ctx, `
 		SELECT id, left_item_id, COALESCE(right_item_id, 0), COALESCE(right_rejected_id, 0),
 		       score, reason, match_kind, status, created_at, updated_at
 		FROM duplicate_pairs WHERE id = ?`, id,
@@ -362,7 +377,7 @@ func (s *Store) ListDuplicatePairs(ctx context.Context, f DuplicatePairFilter) (
 	whereSQL := " WHERE " + strings.Join(clauses, " AND ")
 
 	var total int
-	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) `+fromSQL+whereSQL, args...).Scan(&total); err != nil {
+	if err := s.read.QueryRowContext(ctx, `SELECT COUNT(*) `+fromSQL+whereSQL, args...).Scan(&total); err != nil {
 		return nil, 0, fmt.Errorf("count duplicate pairs: %w", err)
 	}
 
@@ -379,7 +394,7 @@ func (s *Store) ListDuplicatePairs(ctx context.Context, f DuplicatePairFilter) (
 		qArgs = append(qArgs, f.Limit, max(0, f.Offset))
 	}
 
-	rows, err := s.db.QueryContext(ctx, qSQL, qArgs...)
+	rows, err := s.read.QueryContext(ctx, qSQL, qArgs...)
 	if err != nil {
 		return nil, 0, fmt.Errorf("list duplicate pairs: %w", err)
 	}
@@ -408,7 +423,7 @@ func (s *Store) ListDuplicatePairs(ctx context.Context, f DuplicatePairFilter) (
 // DuplicatePairCounts returns open pair counts split by kind and scope for filter tabs.
 func (s *Store) DuplicatePairCounts(ctx context.Context) (DuplicateCounts, error) {
 	var c DuplicateCounts
-	err := s.db.QueryRowContext(ctx, `
+	err := s.read.QueryRowContext(ctx, `
 		SELECT
 			COUNT(*),
 			COALESCE(SUM(CASE WHEN dp.match_kind IN ('exact', 'duplicate') THEN 1 ELSE 0 END), 0),
@@ -425,7 +440,7 @@ func (s *Store) DuplicatePairCounts(ctx context.Context) (DuplicateCounts, error
 
 // SetDuplicatePairStatus updates a duplicate_pairs row's status (e.g. kept_both or resolved).
 func (s *Store) SetDuplicatePairStatus(ctx context.Context, id int64, status string) error {
-	res, err := s.db.ExecContext(ctx,
+	res, err := s.write.ExecContext(ctx,
 		`UPDATE duplicate_pairs SET status = ?, updated_at = ? WHERE id = ?`,
 		status, nowUTC(), id,
 	)
@@ -440,7 +455,7 @@ func (s *Store) SetDuplicatePairStatus(ctx context.Context, id int64, status str
 
 // ClearOpenSimilarPairs deletes all currently open 'similar' pairs without marking them kept_both.
 func (s *Store) ClearOpenSimilarPairs(ctx context.Context) (int64, error) {
-	res, err := s.db.ExecContext(ctx, `DELETE FROM duplicate_pairs WHERE status = ? AND match_kind = ?`, DupStatusOpen, DupMatchSimilar)
+	res, err := s.write.ExecContext(ctx, `DELETE FROM duplicate_pairs WHERE status = ? AND match_kind = ?`, DupStatusOpen, DupMatchSimilar)
 	if err != nil {
 		return 0, err
 	}
@@ -451,7 +466,7 @@ func (s *Store) ClearOpenSimilarPairs(ctx context.Context) (int64, error) {
 // CountOtherOpenPairsForItem reports how many OTHER open duplicate_pairs reference itemID.
 func (s *Store) CountOtherOpenPairsForItem(ctx context.Context, excludePairID, itemID int64) (int, error) {
 	var n int
-	err := s.db.QueryRowContext(ctx, `
+	err := s.read.QueryRowContext(ctx, `
 		SELECT COUNT(*) FROM duplicate_pairs
 		WHERE status = ? AND id <> ? AND (left_item_id = ? OR right_item_id = ?)`,
 		DupStatusOpen, excludePairID, itemID, itemID,
@@ -491,7 +506,7 @@ func (s *Store) QueueChunks(ctx context.Context, statuses []string, creatorID, c
 		chunkArgs = append(chunkArgs, categoryID)
 	}
 
-	rows, err := s.db.QueryContext(ctx, `
+	rows, err := s.read.QueryContext(ctx, `
 		SELECT i.platform, i.media_type, COUNT(*)
 		FROM items i`+chunkWhere+`
 		GROUP BY i.platform, i.media_type
@@ -518,7 +533,7 @@ func (s *Store) QueueChunks(ctx context.Context, statuses []string, creatorID, c
 	}
 	_ = rows.Close()
 
-	catRows, err := s.db.QueryContext(ctx, `
+	catRows, err := s.read.QueryContext(ctx, `
 		SELECT cat.id, cat.name, cat.slug, cat.color, cat.created_at, COUNT(DISTINCT i.id)
 		FROM categories cat
 		JOIN item_categories ic ON ic.category_id = cat.id
@@ -585,7 +600,7 @@ func (s *Store) hydrateDuplicatePairs(ctx context.Context, pairs []DuplicatePair
 			FROM items i
 			JOIN creators c ON c.id = i.creator_id
 			WHERE i.id IN (` + strings.Join(ph, ",") + `)`
-		rows, err := s.db.QueryContext(ctx, q, args...)
+		rows, err := s.read.QueryContext(ctx, q, args...)
 		if err != nil {
 			return fmt.Errorf("hydrate pair items: %w", err)
 		}
@@ -626,7 +641,7 @@ func (s *Store) hydrateDuplicatePairs(ctx context.Context, pairs []DuplicatePair
 			       media_type, duration_seconds, content_sha256, phash
 			FROM rejected_sources
 			WHERE id IN (` + strings.Join(ph, ",") + `)`
-		rows, err := s.db.QueryContext(ctx, q, args...)
+		rows, err := s.read.QueryContext(ctx, q, args...)
 		if err != nil {
 			return fmt.Errorf("hydrate pair rejected: %w", err)
 		}
@@ -687,7 +702,7 @@ func strongerMatchKind(a, b string) string {
 // (used when auto-skipping an exact SHA-256 duplicate before queuing it).
 func (s *Store) RecordRejectedSource(ctx context.Context, r RejectedSource) error {
 	now := nowUTC()
-	_, err := s.db.ExecContext(ctx, `
+	_, err := s.write.ExecContext(ctx, `
 		INSERT INTO rejected_sources (
 			platform, source_item_id, source_url, canonical_url,
 			title, creator_name, rejected_at,
@@ -742,7 +757,7 @@ func (s *Store) hydrateDuplicates(ctx context.Context, items []Item) error {
 			FROM items i
 			JOIN creators c ON c.id = i.creator_id
 			WHERE i.id IN (` + strings.Join(ph, ",") + `)`
-		rows, err := s.db.QueryContext(ctx, q, args...)
+		rows, err := s.read.QueryContext(ctx, q, args...)
 		if err != nil {
 			return fmt.Errorf("hydrate dup items: %w", err)
 		}
@@ -771,7 +786,7 @@ func (s *Store) hydrateDuplicates(ctx context.Context, items []Item) error {
 			       media_type, duration_seconds, content_sha256, phash
 			FROM rejected_sources
 			WHERE id IN (` + strings.Join(ph, ",") + `)`
-		rows, err := s.db.QueryContext(ctx, q, args...)
+		rows, err := s.read.QueryContext(ctx, q, args...)
 		if err != nil {
 			return fmt.Errorf("hydrate dup rejected: %w", err)
 		}

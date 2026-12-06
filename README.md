@@ -15,7 +15,7 @@ sift pulls content across creator channels and social feeds (YouTube videos and 
 * **Persistent rejection memory & chunked deny-list review**: rejecting an item deletes local files and records its canonical platform ID, normalized URL, and media fingerprint in SQLite so future pulls skip it before downloading or flag cross-posts. Browse rejected items by source/type chunk (e.g. Instagram Images) in a Review Deck with zero-disk on-demand previews and one-key **Approve to Library** (`a`).
 * **Filterable media library**: search approved items by title, description, creator, platform, content type, and multiple categories, with inline HTML5 video playback and range streaming.
 * **Mixed-Media-Spatial-Renderer API**: built-in HTTP server implementing `GET /health`, `POST /catalog/stream`, `POST /projection`, and `POST /viewport`, with server-described 3D layouts (Folders, Creator x Timeline, Grid, Sphere), live filters, and optional path-prefix mapping for shared network mounts.
-* **Single static binary**: pure Go (`CGO_ENABLED=0`) with embedded `templ` views, vendored HTMX, compiled Tailwind CSS, and pure-Go SQLite (`modernc.org/sqlite`).
+* **Single static binary**: pure Go (`CGO_ENABLED=0`) with embedded `templ` views, vendored htmx 4.0.2, compiled Tailwind CSS, and pure-Go SQLite (`modernc.org/sqlite`) with separate reader and writer pools.
 
 ## Installation
 
