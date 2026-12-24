@@ -269,7 +269,11 @@ func (p *panel) deleteItems(ctx context.Context, form form) (outcome, error) {
 		if item.Status != store.StatusApproved {
 			continue
 		}
-		if err := p.lib.Manager.DeleteItem(ctx, item.ID, form["remember"] != ""); err != nil {
+		err := p.lib.Manager.DeleteItem(ctx, item.ID, form["remember"] != "")
+		if errors.Is(err, store.ErrNotFound) {
+			continue
+		}
+		if err != nil {
 			return outcome{}, fmt.Errorf("deleted %s, then: %w", plural(deleted, "item"), err)
 		}
 		deleted++

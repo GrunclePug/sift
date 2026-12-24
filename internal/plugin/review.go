@@ -164,7 +164,7 @@ func (p *panel) approveKind(ctx context.Context, status, platform, mediaType str
 		if err == nil && len(items) > 0 {
 			_, err = p.lib.Manager.ApproveItem(ctx, id, nil, false)
 		}
-		if errors.Is(err, ingest.ErrDecided) {
+		if errors.Is(err, ingest.ErrDecided) || errors.Is(err, store.ErrNotFound) {
 			continue
 		}
 		if err != nil {
@@ -177,13 +177,15 @@ func (p *panel) approveKind(ctx context.Context, status, platform, mediaType str
 	if approved < len(ids) {
 		done = strconv.Itoa(approved) + " of " + done
 	}
-	if failed != nil {
-		return outcome{}, fmt.Errorf("approved %s: %w", done, failed)
-	}
 	if status == store.StatusFailed {
-		return outcome{notice: "Trying " + done + " again"}, nil
+		done = "Trying again: " + done
+	} else {
+		done = "Approved " + done
 	}
-	return outcome{notice: "Approved " + done}, nil
+	if failed != nil {
+		return outcome{}, fmt.Errorf("%s: %w", done, failed)
+	}
+	return outcome{notice: done}, nil
 }
 
 // linkForm saves a single video or post of a creator.
