@@ -85,10 +85,10 @@ Add the **Sift library** source in the viewer. See [Viewer Plugin](#viewer-plugi
 
 ## Viewer Plugin
 
-Mixed-Media-Spatial-Renderer starts sift itself and stops it on exit. Pulls and downloads run only while the viewer or a standalone sift is open.
+Mixed-Media-Spatial-Renderer starts sift itself and stops it on exit. Pulls and downloads run only while the viewer or a standalone sift is open. Downloads it cuts short resume at the next start, and an interrupted source gets a full pull next time.
 
 * **One library**: both modes read `.env` and `data/` in the sift directory. Only one sift can use a library at a time. If a standalone sift is running, the plugin waits for it to close.
-* **Source**: **Sift library** shows approved media. **Show the review queue** adds what waits for review, on by default. Queued videos stream from their site until approved.
+* **Source**: **Sift library** shows approved media. **Include the review queue** adds what waits for review, on by default. Queued videos stream from their site until approved.
 * **Layouts and filters**: items carry `sift.creator`, `sift.platform`, `sift.type`, `sift.status`, `sift.category`, `sift.duplicate` and `sift.error`, along with their date, size and duration. The folder layout groups them by creator, platform and type.
 * **Right-click menu**: **Approve** and **Reject** for queued items, **Open source page**, and **Open in sift**. Reject never touches approved media.
 * **Panel**: shows how much waits for review and what is running. **Approve** and **Reject** act on up to 64 selected items, and **Pull all** checks every source for new media.

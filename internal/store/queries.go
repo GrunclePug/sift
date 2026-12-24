@@ -1176,20 +1176,21 @@ func (s *Store) listJobs(ctx context.Context, clauses string, args ...any) ([]Jo
 	return out, rows.Err()
 }
 
-// RecoverInterruptedJobs marks any jobs left running/queued from a prior crash as failed.
+// RecoverInterruptedJobs closes the jobs a previous run left unfinished. A
+// source whose pull was cut short gets an error, so that its next pull is a
+// full one: an incremental pull would take the newest posts, already saved, as
+// a sign that it had caught up, and miss the ones after them.
 func (s *Store) RecoverInterruptedJobs(ctx context.Context) error {
-	now := nowUTC()
 	if _, err := s.write.ExecContext(ctx, `
-		UPDATE jobs SET status = ?, error_message = 'interrupted by server restart', finished_at = ?
-		WHERE status IN (?, ?)`, JobFailed, now, JobQueued, JobRunning); err != nil {
+		UPDATE sources SET last_error = 'the last pull was interrupted, so the next one checks every post'
+		WHERE last_error = '' AND id IN (SELECT source_id FROM jobs WHERE kind = ? AND status = ?)`,
+		JobKindPull, JobRunning); err != nil {
 		return err
 	}
-	if _, err := s.write.ExecContext(ctx, `
-		UPDATE items SET status = ?, error_message = 'download interrupted by restart; retry to resume'
-		WHERE status = ?`, StatusFailed, StatusDownloading); err != nil {
-		return err
-	}
-	return nil
+	_, err := s.write.ExecContext(ctx, `
+		UPDATE jobs SET status = ?, error_message = 'interrupted when sift stopped', finished_at = ?
+		WHERE status IN (?, ?)`, JobFailed, nowUTC(), JobQueued, JobRunning)
+	return err
 }
 
 // --- Helpers ---

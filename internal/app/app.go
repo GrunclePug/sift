@@ -52,6 +52,9 @@ func Open(ctx context.Context, cfg config.Config, version string, logger *slog.L
 	ctx, stop := context.WithCancel(ctx)
 	mgr := ingest.NewManager(st, cfg, logger)
 	mgr.Start(ctx)
+	if err := mgr.ResumeDownloads(ctx); err != nil {
+		logger.Warn("resume downloads", "err", err)
+	}
 	mgr.EnqueueIndexLibraryIfNeeded(ctx)
 
 	return &App{

@@ -292,6 +292,26 @@ func (m *Manager) ApproveItem(ctx context.Context, itemID int64, categoryIDs []i
 	return m.store.GetItem(ctx, itemID)
 }
 
+// ResumeDownloads queues the downloads a previous run did not finish. One that
+// would have replaced a duplicate now keeps both copies.
+func (m *Manager) ResumeDownloads(ctx context.Context) error {
+	items, _, err := m.store.ListItems(ctx, store.ItemFilter{
+		Statuses: []string{store.StatusDownloading}, Sort: "id",
+	})
+	if err != nil {
+		return err
+	}
+	for _, item := range items {
+		if _, err := m.ApproveItem(ctx, item.ID, nil, false); err != nil {
+			m.logger.Warn("resume download", "item", item.ID, "err", err)
+			if err := m.store.MarkItemFailed(ctx, item.ID, err.Error()); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 // ReplaceDuplicateItem approves itemID and replaces the matched existing
 // approved item (item.DupOfItemID), inheriting the existing item's categories
 // and tombstoning the replaced item's URL (without its perceptual hash so the
