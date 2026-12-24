@@ -595,22 +595,33 @@
     }
   });
 
-  // The button for the whole chunk leaves out items that were decided on since.
-  function dropFromChunk(id) {
-    var input = document.querySelector("#approve-chunk input[name='id'][value='" + id + "']");
-    if (!input) return;
-    var form = input.form;
-    input.remove();
-    var left = form.querySelectorAll("input[name='id']").length;
+  function setBulkCount(form, left) {
     form.querySelector("button span").textContent = "(" + left + ")";
-    form.classList.toggle("hidden", left === 0);
+    form.classList.toggle("hidden", left <= 0);
+  }
+
+  // The buttons for many at once leave out what was decided on since.
+  function dropFromBulk(decided) {
+    var ids = ["data-item-id", "data-left-id", "data-right-id"].map(function (name) {
+      return decided.getAttribute(name);
+    });
+    document.querySelectorAll("form[data-bulk]").forEach(function (form) {
+      form.querySelectorAll("input[name='id']").forEach(function (input) {
+        if (ids.indexOf(input.value) >= 0) input.remove();
+      });
+      setBulkCount(form, form.querySelectorAll("input[name='id']").length);
+    });
+    var similar = document.getElementById("clear-similar");
+    if (similar && decided.getAttribute("data-match-kind") === "similar") {
+      setBulkCount(similar, parseInt(similar.querySelector("button span").textContent.slice(1), 10) - 1);
+    }
   }
 
   // htmx dispatches on document when an outer swap detaches the requesting form.
   document.addEventListener("htmx:after:swap", function (ev) {
     var change = triageSwaps.get(ev.detail.ctx);
     if (!change || change.target.isConnected) return;
-    dropFromChunk(change.target.getAttribute("data-item-id"));
+    dropFromBulk(change.target);
     if (change.deck) {
       change.deck._totalRemaining = Math.max(0, change.deck._totalRemaining - 1);
       showDeckSlide(change.deck, change.index === null ? activeSlideIndex(change.deck) : change.index);

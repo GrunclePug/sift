@@ -330,20 +330,16 @@ type IncomingDuplicate struct {
 	action string
 }
 
-// RejectIncomingDuplicates rejects the queued items that IncomingDuplicates
-// lists, and returns how many.
-func (m *Manager) RejectIncomingDuplicates(ctx context.Context, f store.DuplicatePairFilter) (int, error) {
-	incoming, err := m.IncomingDuplicates(ctx, f)
-	if err != nil {
-		return 0, err
-	}
+// RejectIncomingDuplicates rejects queued items that IncomingDuplicates listed,
+// except for those that changed since, and returns how many.
+func (m *Manager) RejectIncomingDuplicates(ctx context.Context, incoming []IncomingDuplicate) int {
 	rejected := 0
 	for _, in := range incoming {
 		if _, err := m.ResolveDuplicatePair(ctx, in.pair.ID, in.action, in.pair.State()); err == nil {
 			rejected++
 		}
 	}
-	return rejected, nil
+	return rejected
 }
 
 func (m *Manager) resolveKeepOne(

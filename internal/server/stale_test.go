@@ -259,7 +259,7 @@ func TestRejectIncomingKeepsDownloads(t *testing.T) {
 	if err := r.st.MarkItemDownloading(t.Context(), downloading.ID, nil, false); err != nil {
 		t.Fatal(err)
 	}
-	r.post("/duplicates/reject-incoming", nil, "")
+	r.post("/duplicates/reject-incoming", url.Values{"id": {fmt.Sprint(downloading.ID), fmt.Sprint(waiting.ID)}}, "")
 	if got := r.status(downloading.ID); got != store.StatusDownloading {
 		t.Errorf("the approved copy being downloaded = %s", got)
 	}

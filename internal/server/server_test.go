@@ -403,7 +403,7 @@ func TestDuplicateQueueRoutes(t *testing.T) {
 
 	// POST /duplicates/reject-incoming rejects dup2 (since dup1 is approved) and leaves unique pending.
 	rec = httptest.NewRecorder()
-	srv.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/duplicates/reject-incoming", nil))
+	srv.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, fmt.Sprintf("/duplicates/reject-incoming?id=%d&id=%d", dup2.ID, unique.ID), nil))
 	if rec.Code != http.StatusSeeOther {
 		t.Fatalf("POST /duplicates/reject-incoming = %d, want 303", rec.Code)
 	}

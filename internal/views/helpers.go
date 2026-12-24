@@ -49,16 +49,16 @@ type QueueFilterState struct {
 
 // DuplicatesPageData backs /duplicates.
 type DuplicatesPageData struct {
-	Layout     LayoutData
-	Pairs      []store.DuplicatePair
-	Held       map[int64]bool // pairs nothing can be decided about for now
-	Total      int
-	HasMore    bool
-	PairCounts store.DuplicateCounts
-	Incoming   int // queued items that "Reject Incoming Duplicates" rejects
-	Clearable  int // pairs that "Clear Similar" dismisses
-	Creators   []store.Creator
-	Filter     DuplicatesFilterState
+	Layout      LayoutData
+	Pairs       []store.DuplicatePair
+	Held        map[int64]bool // pairs nothing can be decided about for now
+	Total       int
+	HasMore     bool
+	PairCounts  store.DuplicateCounts
+	IncomingIDs []int64 // queued items that "Reject Incoming Duplicates" rejects
+	Clearable   int     // pairs that "Clear Similar" dismisses
+	Creators    []store.Creator
+	Filter      DuplicatesFilterState
 }
 
 // DuplicatesFilterState tracks active filters on /duplicates.

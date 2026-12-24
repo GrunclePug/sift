@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -179,11 +180,15 @@ func (s *Server) handleApproveItem(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleRejectDuplicates(w http.ResponseWriter, r *http.Request) {
 	_ = r.ParseForm()
 	retURL := safeReturnPath(r.FormValue("return_to"), "/duplicates")
-	rejected, err := s.manager.RejectIncomingDuplicates(r.Context(), pairFilter(r))
+	incoming, err := s.manager.IncomingDuplicates(r.Context(), pairFilter(r))
 	if err != nil {
 		redirectWith(w, r, retURL, "", err.Error())
 		return
 	}
+	// More can have come in since the page was loaded, so only what it counted goes.
+	ids := parseInt64Slice(r.Form["id"])
+	incoming = slices.DeleteFunc(incoming, func(in ingest.IncomingDuplicate) bool { return !slices.Contains(ids, in.ItemID) })
+	rejected := s.manager.RejectIncomingDuplicates(r.Context(), incoming)
 	redirectWith(w, r, retURL, fmt.Sprintf("Rejected %d incoming duplicate(s) already matched in your library/rejected list", rejected), "")
 }
 
@@ -270,6 +275,10 @@ func (s *Server) handleDuplicates(w http.ResponseWriter, r *http.Request) {
 
 	filter := pairFilter(r)
 	incoming, _ := s.manager.IncomingDuplicates(r.Context(), filter)
+	incomingIDs := make([]int64, len(incoming))
+	for i, in := range incoming {
+		incomingIDs[i] = in.ItemID
+	}
 	clearable, _ := s.store.CountClearablePairs(r.Context(), filter)
 	filter.Limit = dupsBatchLimit
 	pairs, total, err := s.store.ListDuplicatePairs(r.Context(), filter)
@@ -286,15 +295,15 @@ func (s *Server) handleDuplicates(w http.ResponseWriter, r *http.Request) {
 	}
 
 	data := views.DuplicatesPageData{
-		Held:       held,
-		Layout:     s.layoutData(r, "Duplicate Review", "duplicates"),
-		Pairs:      pairs,
-		Total:      total,
-		HasMore:    total > len(pairs),
-		PairCounts: pairCounts,
-		Incoming:   len(incoming),
-		Clearable:  clearable,
-		Creators:   creators,
+		Held:        held,
+		Layout:      s.layoutData(r, "Duplicate Review", "duplicates"),
+		Pairs:       pairs,
+		Total:       total,
+		HasMore:     total > len(pairs),
+		PairCounts:  pairCounts,
+		IncomingIDs: incomingIDs,
+		Clearable:   clearable,
+		Creators:    creators,
 		Filter: views.DuplicatesFilterState{
 			Kind:      filter.MatchKind,
 			Scope:     filter.Scope,

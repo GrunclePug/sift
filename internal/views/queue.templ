@@ -50,7 +50,7 @@ templ QueuePage(d QueuePageData) {
 				}
 				if len(d.ApproveIDs) > 0 {
 					<form
-						id="approve-chunk"
+						data-bulk
 						method="post"
 						action="/queue/approve-all"
 						if d.Filter.Status == store.StatusFailed {

@@ -147,7 +147,7 @@ func TestPairButtonsDuringDownload(t *testing.T) {
 	if _, err := r.st.UpsertDuplicatePair(t.Context(), other.ID, free.ID, 0, 80, "Similar", store.DupMatchSimilar); err != nil {
 		t.Fatal(err)
 	}
-	if page := r.page("/duplicates"); !strings.Contains(page, "Clear Similar (1)") {
+	if page := r.page("/duplicates"); !strings.Contains(page, "Clear Similar <span>(1)") {
 		t.Error("the button to clear similar pairs doesn't count one of the two")
 	}
 	r.post("/duplicates/clear-similar", nil, "")
@@ -164,8 +164,8 @@ func TestPairButtonsDuringDownload(t *testing.T) {
 func TestPairActionsFollowFilters(t *testing.T) {
 	const reject, clear = "reject-incoming", "clear-similar"
 	button := map[string]*regexp.Regexp{
-		reject: regexp.MustCompile(`Reject Incoming Duplicates \((\d+)\)`),
-		clear:  regexp.MustCompile(`Clear Similar \((\d+)\)`),
+		reject: regexp.MustCompile(`Reject Incoming Duplicates <span>\((\d+)\)`),
+		clear:  regexp.MustCompile(`Clear Similar <span>\((\d+)\)`),
 	}
 	for _, c := range []struct {
 		action, filter string
@@ -244,8 +244,11 @@ func TestPairActionsFollowFilters(t *testing.T) {
 			for _, field := range hiddenField.FindAllStringSubmatch(form, -1) {
 				fields.Add(field[1], html.UnescapeString(field[2]))
 			}
+		} else {
+			for id := range 20 {
+				fields.Add("id", fmt.Sprint(id+1)) // the filters count, not only the items
+			}
 		}
-		// Without a button, this is a page from before the pairs were decided on.
 		back, err := url.Parse(r.post("/duplicates/"+c.action, fields, "").Header().Get("Location"))
 		if err != nil {
 			t.Fatal(err)
@@ -263,6 +266,27 @@ func TestPairActionsFollowFilters(t *testing.T) {
 		slices.Sort(gone)
 		if !slices.Equal(gone, c.want) {
 			t.Errorf("%s: %v are gone, want %v", name, gone, c.want)
+		}
+	}
+}
+
+// Copies that came in after the page was loaded are not on it, so they stay.
+func TestRejectIncomingFromOldPage(t *testing.T) {
+	r := newStaleRig(t)
+	saved := r.add("saved", 0)
+	r.approve(saved)
+	shown, later := r.add("shown", saved.ID), r.add("later", saved.ID)
+	for _, form := range []url.Values{{}, {"id": {fmt.Sprint(shown.ID)}}} {
+		r.post("/duplicates/reject-incoming", form, "")
+		want := store.StatusPending
+		if form.Has("id") {
+			want = store.ErrNotFound.Error()
+		}
+		if got := r.status(shown.ID); got != want {
+			t.Errorf("after rejecting %v, the copy is %s, want %s", form["id"], got, want)
+		}
+		if got := r.status(later.ID); got != store.StatusPending {
+			t.Errorf("after rejecting %v, the copy that came later is %s", form["id"], got)
 		}
 	}
 }

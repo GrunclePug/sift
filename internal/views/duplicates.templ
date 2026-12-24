@@ -25,15 +25,18 @@ templ DuplicatesPage(d DuplicatesPageData) {
 					<button type="submit" class="btn btn-primary">Scan Library</button>
 				</form>
 				if d.Clearable > 0 {
-					<form method="post" action="/duplicates/clear-similar">
+					<form id="clear-similar" method="post" action="/duplicates/clear-similar">
 						@duplicatesFilterFields(d.Filter)
-						<button type="submit" class="btn text-xs" title="Dismiss open similar pairs without marking Keep Both">Clear Similar ({ strconv.Itoa(d.Clearable) })</button>
+						<button type="submit" class="btn text-xs" title="Dismiss open similar pairs without marking Keep Both">Clear Similar <span>({ strconv.Itoa(d.Clearable) })</span></button>
 					</form>
 				}
-				if d.Incoming > 0 {
-					<form method="post" action="/duplicates/reject-incoming" data-confirm={ fmt.Sprintf("Reject %d incoming queue item(s) that are exact or perceptual duplicates of items already in your library or rejected list? Library-vs-library and similar pairs will not be touched.", d.Incoming) }>
+				if len(d.IncomingIDs) > 0 {
+					<form method="post" action="/duplicates/reject-incoming" data-bulk data-confirm="Reject incoming queue items that are exact or perceptual duplicates of items already in your library or rejected list? Library-vs-library and similar pairs will not be touched.">
 						@duplicatesFilterFields(d.Filter)
-						<button type="submit" class="btn btn-bad text-xs">Reject Incoming Duplicates ({ strconv.Itoa(d.Incoming) })</button>
+						for _, id := range d.IncomingIDs {
+							<input type="hidden" name="id" value={ strconv.FormatInt(id, 10) }/>
+						}
+						<button type="submit" class="btn btn-bad text-xs">Reject Incoming Duplicates <span>({ strconv.Itoa(len(d.IncomingIDs)) })</span></button>
 					</form>
 				}
 			</div>
@@ -176,6 +179,7 @@ templ DuplicatePairSlide(p store.DuplicatePair, active, held bool, returnURL str
 			data-pair-id={ strconv.FormatInt(p.ID, 10) }
 			data-left-id={ strconv.FormatInt(p.LeftItemID, 10) }
 			data-right-id={ strconv.FormatInt(p.RightItemID, 10) }
+			data-match-kind={ p.MatchKind }
 			class={
 				"review-slide dup-slide",
 				templ.KV("is-active", active),

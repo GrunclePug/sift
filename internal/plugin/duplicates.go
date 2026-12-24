@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/grunclepug/sift/internal/ingest"
 	"github.com/grunclepug/sift/internal/store"
 	"github.com/grunclepug/sift/internal/views"
 )
@@ -73,7 +74,7 @@ func (p *panel) allDuplicatesPage(ctx context.Context, id int64) ([]widget, erro
 	if err != nil {
 		return nil, err
 	}
-	queued, seen, err := p.queuedCopies(ctx)
+	copies, seen, err := p.queuedCopies(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -82,11 +83,11 @@ func (p *panel) allDuplicatesPage(ctx context.Context, id int64) ([]widget, erro
 		return nil, err
 	}
 	page := []widget{heading(join(pageDuplicates, id), "All duplicates"), text(plural(counts.Total, "pair") + " to decide on")}
-	if queued > 0 {
+	if len(copies) > 0 {
 		page = append(page,
 			widget{Kind: "hidden", Name: "seen", Value: seen},
 			text("Some queued items are copies of what is in the library or was rejected before."),
-			button("Reject the queued copies ("+strconv.Itoa(queued)+")", "reject-copies").confirm("Delete the queued copies?"))
+			button("Reject the queued copies ("+strconv.Itoa(len(copies))+")", "reject-copies").confirm("Delete the queued copies?"))
 	}
 	if similar > 0 {
 		page = append(page,
@@ -96,15 +97,15 @@ func (p *panel) allDuplicatesPage(ctx context.Context, id int64) ([]widget, erro
 	return append(append(page, divider()), scan()...), nil
 }
 
-// queuedCopies counts the queued items that are copies, and names them, so that
+// queuedCopies lists the queued items that are copies, and names them, so that
 // only what the user saw is rejected.
-func (p *panel) queuedCopies(ctx context.Context) (n int, seen string, err error) {
-	incoming, err := p.lib.Manager.IncomingDuplicates(ctx, store.DuplicatePairFilter{})
+func (p *panel) queuedCopies(ctx context.Context) (incoming []ingest.IncomingDuplicate, seen string, err error) {
+	incoming, err = p.lib.Manager.IncomingDuplicates(ctx, store.DuplicatePairFilter{})
 	var ids []int64
 	for _, in := range incoming {
 		ids = append(ids, in.ItemID)
 	}
-	return len(ids), names(ids), err
+	return incoming, names(ids), err
 }
 
 // names makes one text of ids, to compare what a page showed with what is there.
@@ -192,13 +193,15 @@ func (p *panel) scanDuplicates(ctx context.Context, form form) (outcome, error) 
 }
 
 func (p *panel) rejectCopies(ctx context.Context, form form) (outcome, error) {
-	if _, names, err := p.queuedCopies(ctx); err != nil {
+	copies, seen, err := p.queuedCopies(ctx)
+	if err != nil {
 		return outcome{}, err
-	} else if names != form["seen"] {
+	}
+	if seen != form["seen"] {
 		return outcome{}, errors.New("there are other copies now; have another look")
 	}
-	n, err := p.lib.Manager.RejectIncomingDuplicates(ctx, store.DuplicatePairFilter{})
-	return outcome{notice: "Rejected " + plural(n, "queued item")}, err
+	n := p.lib.Manager.RejectIncomingDuplicates(ctx, copies)
+	return outcome{notice: "Rejected " + plural(n, "queued item")}, nil
 }
 
 func (p *panel) clearSimilar(ctx context.Context) (outcome, error) {
