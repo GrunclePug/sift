@@ -11,7 +11,7 @@ TAILWIND_SHA256_ARM64 = 3d662377a86d71c43b549dc06b90db4586b4acd412bf827a3268e951
 
 # The viewer revision that sift's panel and its packer build from.
 VIEWER_REPO = https://github.com/poipoi300/Mixed-Media-Spatial-Renderer
-VIEWER_REV  = cd0286639b08d69960fd69ba09084076ac4900ff
+VIEWER_REV  = e9be5da3ed87c3af41c0e47855d0b258d595ff06
 PACKER      = tools/bin/spatial-viewer-pack
 
 ENV_FILE ?= .env

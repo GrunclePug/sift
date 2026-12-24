@@ -1,0 +1,248 @@
+package plugin
+
+import (
+	"context"
+	"fmt"
+	"maps"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/grunclepug/sift/internal/store"
+)
+
+// request sends the panel's request and returns the HTTP status and answer.
+func (h *fakeHost) request(method, path string, body any) (int, panelView) {
+	h.t.Helper()
+	var reply struct {
+		Status int
+		Body   struct{ Value panelView }
+	}
+	params := map[string]any{"method": method, "path": path, "query": []any{}, "body": map[string]any{"format": "json", "value": body}}
+	if err := h.call("http.handle", params, &reply); err != nil {
+		h.t.Fatal(err)
+	}
+	return reply.Status, reply.Body.Value
+}
+
+func (h *fakeHost) press(page, do string, values form) panelView {
+	h.t.Helper()
+	status, view := h.request("POST", "/sift/panel", panelRequest{Page: page, Do: do, Form: values})
+	if status != 200 {
+		h.t.Fatalf("%s on %s: status %d", do, page, status)
+	}
+	return view
+}
+
+// flat lists widgets with those in rows and cards.
+func flat(widgets []widget) []widget {
+	var out []widget
+	for _, w := range widgets {
+		out = append(append(out, w), flat(w.Items)...)
+	}
+	return out
+}
+
+// says returns the texts and values of a page, one per line.
+func says(view panelView) string {
+	var b strings.Builder
+	for _, w := range flat(view.Widgets) {
+		if w.Text+w.Value != "" || w.On {
+			fmt.Fprintln(&b, strings.TrimSpace(w.Text+" "+w.Value), map[bool]string{true: "on"}[w.On])
+		}
+	}
+	return b.String()
+}
+
+func TestPanelRoute(t *testing.T) {
+	t.Parallel()
+	h := startPlugin(t, newLibrary(t).cfg)
+	for _, c := range []struct {
+		method, path string
+		body         any
+		want         int
+	}{
+		{"POST", "/sift/panel", panelRequest{Page: pageReview}, 200},
+		{"POST", "/sift/panel", "nonsense", 400},
+		{"POST", "/sift/panel", nil, 200},
+		{"GET", "/sift/panel", nil, 404},
+		{"POST", "/sift/status", nil, 404},
+	} {
+		if got, _ := h.request(c.method, c.path, c.body); got != c.want {
+			t.Errorf("%s %s with %v = %d, want %d", c.method, c.path, c.body, got, c.want)
+		}
+	}
+	if view := h.press("creator/99", "", nil); view.Page != pageCreators {
+		t.Errorf("the page of a deleted creator leads to %q", view.Page)
+	}
+	if view := h.press(pageReview, "launch/1", nil); !view.Failed || view.Page != pageReview {
+		t.Errorf("an unknown button: %+v", view)
+	}
+}
+
+func TestManageCreators(t *testing.T) {
+	t.Parallel()
+	l := newLibrary(t)
+	h := startPlugin(t, l.cfg)
+
+	press := func(page, do string, values form, wantPage, wantText string) panelView {
+		t.Helper()
+		view := h.press(page, do, values)
+		if text := says(view); view.Failed || view.Page != wantPage || !strings.Contains(text, wantText) {
+			t.Fatalf("%s on %s led to %s (%q, failed: %v):\n%s\nwant %s with %q", do, page, view.Page, view.Notice, view.Failed, text, wantPage, wantText)
+		}
+		return view
+	}
+	refuse := func(page, do string, values form, want string) {
+		t.Helper()
+		if view := h.press(page, do, values); !view.Failed || view.Saved || view.Page != page || !strings.Contains(view.Notice, want) {
+			t.Errorf("%s on %s = %q on %s, saved: %v; want an error with %q", do, page, view.Notice, view.Page, view.Saved, want)
+		}
+	}
+
+	refuse(pageCreators, "add-creator", form{"name": " "}, "name is required")
+	if view := press(pageCreators, "add-creator", form{"name": "Bob"}, "add-source/2", "Bob"); !view.Saved {
+		t.Error("the panel keeps the name of a saved creator")
+	}
+	press(pageCreators, "", nil, pageCreators, "Bob")
+
+	refuse("add-source/2", "add-source/2", form{"address": "@bob"}, "choose which site")
+	press("add-source/2", "add-source/2", form{"address": "@bob", "site": "twitter"}, "source/1", "Twitter / X @bob")
+	page := press("source/1", "", nil, "source/1", "Not pulled yet")
+	for _, want := range []string{"Pull with the others on", "Videos on", "Images on", "Shorts and reels \n"} {
+		if !strings.Contains(says(page), want) {
+			t.Errorf("a new source lacks %q:\n%s", want, says(page))
+		}
+	}
+	press("add-source/2", "add-source/2", form{"address": "youtube.com/@bob"}, "source/2", "YouTube @bob")
+
+	refuse("source/1", "save-source/1", form{"on": "1"}, "at least one content type")
+	press("source/1", "save-source/1", form{"images": "1"}, "source/1", "Images on")
+	press("creator/2", "", nil, "creator/2", "off")
+	refuse("source-site/1", "save-source-site/1", form{"address": "", "site": "twitter", "height": "0"}, "enter a handle")
+	press("source-site/1", "save-source-site/1", form{"address": "@bobby", "site": "twitter", "height": "720", "extractor": "gallery-dl", "browser": "none"}, "source/1", "Twitter / X @bobby")
+	site := press("source-site/1", "", nil, "source-site/1", "@bobby")
+	for _, want := range []string{"Best video quality 720", "Downloader gallery-dl", "Cookies from browser none"} {
+		if !strings.Contains(says(site), want) {
+			t.Errorf("the source's settings lack %q:\n%s", want, says(site))
+		}
+	}
+	if says := says(press("source/1", "", nil, "source/1", "")); strings.Contains(says, "Videos on") {
+		t.Errorf("saving the address changed what is pulled:\n%s", says)
+	}
+
+	press("edit/2", "edit-creator/2", form{"name": "Bobby", "notes": "clips"}, "creator/2", "clips")
+	press("source/2", "remove-source/2", nil, "creator/2", "Bobby")
+	if view := press("creator/2", "pull-creator/2", nil, "creator/2", ""); !strings.HasPrefix(view.Notice, "Nothing to pull") {
+		t.Errorf("pulling only sources that are off: %q", view.Notice)
+	}
+	refuse(pageReview, "pull-link", form{"link": "https://example.test/1"}, "choose a creator")
+	refuse(pageReview, "pull-link", form{"creator": "2"}, "URL is required")
+	press("edit/2", "delete-creator/2", nil, pageCreators, "Alice")
+	refuse(pageCreators, "delete-creator/2", nil, "not found")
+}
+
+// TestPanelLeadsEverywhere follows every button that opens a page, then
+// presses all others.
+func TestPanelLeadsEverywhere(t *testing.T) {
+	t.Parallel()
+	l := newLibrary(t)
+	l.edit(func(ctx context.Context, st *store.Store) {
+		for i := range shownCreators + 1 {
+			if _, err := st.CreateCreator(ctx, fmt.Sprintf("Creator %d", i), "", nil); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for i := range shownSources + 1 {
+			src, err := st.CreateSource(ctx, store.Source{
+				CreatorID: l.creator.ID, Platform: store.PlatformTwitter, InputURL: fmt.Sprintf("https://x.com/alice%d", i), Enabled: true,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := st.MarkSourcePulled(ctx, src, "login required"); err != nil {
+				t.Fatal(err)
+			}
+		}
+	})
+	h := startPlugin(t, l.cfg)
+
+	seen := map[string]bool{pageReview: true}
+	buttons := map[string]string{} // the page each is on
+	for next := []string{pageReview}; len(next) > 0; next = next[1:] {
+		view := h.press(next[0], "", nil)
+		if view.Page != next[0] {
+			t.Errorf("%s leads to %s", next[0], view.Page)
+		}
+		names := map[string]bool{}
+		for _, w := range flat(view.Widgets) {
+			if w.Name != "" && names[w.Name] {
+				t.Errorf("%s has two values for %q", view.Page, w.Name)
+			}
+			names[w.Name] = true
+			if w.Do != "" {
+				buttons[w.Do] = view.Page
+			}
+			if w.Open != "" && !seen[w.Open] {
+				seen[w.Open] = true
+				next = append(next, w.Open)
+			}
+		}
+	}
+	for _, page := range []string{"creators/1", "creator/1/1", "edit/1", "add-source/1", "source/7", "source-site/7"} {
+		if !seen[page] {
+			t.Errorf("nothing leads to %s", page)
+		}
+	}
+	for _, do := range slices.Sorted(maps.Keys(buttons)) {
+		if view := h.press(buttons[do], do, nil); strings.Contains(view.Notice, "cannot") {
+			t.Errorf("%s: %s", do, view.Notice)
+		}
+	}
+}
+
+func TestPullErrorsInPanel(t *testing.T) {
+	source := func(id int64, creator, err string, on bool) store.Source {
+		return store.Source{ID: id, CreatorName: creator, Platform: store.PlatformTwitter, InputURL: "https://x.com/" + creator, LastError: err, Enabled: on}
+	}
+	broken, other := source(1, "alice", "login required", true), source(2, "bob", "timed out", true)
+	fine, off := source(3, "cleo", "", true), source(4, "dan", "gone", false)
+	jobs := []store.Job{{Kind: store.JobKindPull, SourceID: 1}}
+	for _, c := range []struct {
+		sources    []store.Source
+		jobs       []store.Job
+		want, page string
+	}{
+		{[]store.Source{fine, off}, nil, "", ""},
+		{[]store.Source{broken, fine}, nil, "The last pull of alice on Twitter / X @alice had errors.", "source/1"},
+		{[]store.Source{broken, fine}, jobs, "", ""},
+		{[]store.Source{broken, other, fine}, nil, "The last pulls of 2 sources had errors.", "creators"},
+	} {
+		var text, page string
+		for _, w := range pullErrors([]store.Creator{{Sources: c.sources}}, c.jobs) {
+			if w.Kind == "text" {
+				text = w.Text
+			}
+			page = w.Open
+		}
+		if text != c.want || page != c.page {
+			t.Errorf("pullErrors(%d sources, %d jobs) = %q to %q, want %q to %q", len(c.sources), len(c.jobs), text, page, c.want, c.page)
+		}
+	}
+}
+
+func TestSourceName(t *testing.T) {
+	for _, c := range []struct{ platform, address, want string }{
+		{store.PlatformYouTube, "https://www.youtube.com/@alice", "YouTube @alice"},
+		{store.PlatformTwitter, "https://x.com/alice", "Twitter / X @alice"},
+		{store.PlatformInstagram, "https://www.instagram.com/alice/", "Instagram @alice"},
+		{store.PlatformYouTube, "https://www.youtube.com/channel/UC123", "youtube.com/channel/UC123"},
+		{store.PlatformYouTube, "https://www.youtube.com/playlist?list=PL1", "youtube.com/playlist?list=PL1"},
+		{store.PlatformGeneric, "https://example.test/alice", "example.test/alice"},
+		{store.PlatformGeneric, "https://example.test/a/very/long/address/indeed", "example.test/a/very/long/addres…"},
+	} {
+		if got := sourceName(store.Source{Platform: c.platform, InputURL: c.address}); got != c.want {
+			t.Errorf("sourceName(%s) = %q, want %q", c.address, got, c.want)
+		}
+	}
+}

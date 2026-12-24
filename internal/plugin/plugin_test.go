@@ -244,6 +244,7 @@ func approve(t *testing.T, ctx context.Context, st *store.Store, item store.Item
 }
 
 func TestReviewFromViewer(t *testing.T) {
+	t.Parallel()
 	l := newLibrary(t)
 	saved := l.image("library/saved.png")
 	l.image("staging/new.png")
@@ -318,6 +319,7 @@ func TestReviewFromViewer(t *testing.T) {
 // An approval that comes while another decision on the item still runs must not
 // claim to have approved it.
 func TestApproveDuringAnotherDecision(t *testing.T) {
+	t.Parallel()
 	l := newLibrary(t)
 	gate := filepath.Join(t.TempDir(), "gate")
 	l.cfg.FFprobeBin = gate + ".sh"
@@ -358,6 +360,7 @@ func TestApproveDuringAnotherDecision(t *testing.T) {
 }
 
 func TestSourceSettings(t *testing.T) {
+	t.Parallel()
 	l := newLibrary(t)
 	l.image("library/saved.png")
 	l.image("staging/new.png")
@@ -395,6 +398,7 @@ func TestSourceSettings(t *testing.T) {
 }
 
 func TestQueuedVideoPlaysFromItsSite(t *testing.T) {
+	t.Parallel()
 	l := newLibrary(t)
 	args := filepath.Join(t.TempDir(), "args")
 	script := `#!/bin/sh
@@ -423,65 +427,8 @@ printf '{"requested_formats":[{"url":"https://cdn.test/v","http_headers":{"Refer
 	}
 }
 
-func TestPanelRoutes(t *testing.T) {
-	l := newLibrary(t)
-	l.edit(func(ctx context.Context, st *store.Store) {
-		l.add(ctx, st, store.UpsertItemInput{SourceItemID: "clip", SourceURL: "https://example.test/clip", MediaType: store.MediaVideo})
-		// Turned off, so its error is of no interest.
-		src, err := st.CreateSource(ctx, store.Source{CreatorID: l.creator.ID, Platform: store.PlatformTwitter, Label: "@off", InputURL: "https://x.com/off"})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := st.MarkSourcePulled(ctx, src, "login required"); err != nil {
-			t.Fatal(err)
-		}
-	})
-	h := startPlugin(t, l.cfg)
-
-	request := func(method, path string) (status int, value map[string]any) {
-		t.Helper()
-		var reply struct {
-			Status int
-			Body   struct{ Value map[string]any }
-		}
-		if err := h.call("http.handle", map[string]any{"method": method, "path": path}, &reply); err != nil {
-			t.Fatal(err)
-		}
-		return reply.Status, reply.Body.Value
-	}
-	if status, value := request("GET", "/sift/status"); status != 200 || value["waiting"] != 1.0 || value["jobs"] != 0.0 {
-		t.Errorf("status = %d %v", status, value)
-	}
-	if status, value := request("POST", "/sift/pull"); status != 200 || !strings.HasPrefix(value["message"].(string), "Nothing to pull") {
-		t.Errorf("pull = %d %v", status, value)
-	}
-	if status, _ := request("POST", "/sift/status"); status != 404 {
-		t.Errorf("unknown route = %d", status)
-	}
-}
-
-func TestPullErrorsInPanel(t *testing.T) {
-	broken := store.Source{ID: 1, CreatorName: "Alice", Label: "@alice", LastError: "login required"}
-	other := store.Source{ID: 2, CreatorName: "Bob", Label: "@bob", LastError: "timed out"}
-	fine := store.Source{ID: 3, CreatorName: "Cleo", Label: "@cleo"}
-	pulling := []store.Job{{Kind: store.JobKindPull, SourceID: 1}}
-	for _, c := range []struct {
-		sources []store.Source
-		jobs    []store.Job
-		want    string
-	}{
-		{[]store.Source{fine}, nil, ""},
-		{[]store.Source{broken, fine}, nil, "The last pull of Alice @alice had errors. Open sift for details."},
-		{[]store.Source{broken, fine}, pulling, ""},
-		{[]store.Source{broken, other, fine}, nil, "The last pulls of 2 sources had errors. Open sift for details."},
-	} {
-		if got := pullErrors(c.sources, c.jobs); got != c.want {
-			t.Errorf("pullErrors(%d sources, %d jobs) = %q, want %q", len(c.sources), len(c.jobs), got, c.want)
-		}
-	}
-}
-
 func TestLibraryOpenElsewhere(t *testing.T) {
+	t.Parallel()
 	l := newLibrary(t)
 	lock, err := store.Lock(l.cfg.DBPath)
 	if err != nil {

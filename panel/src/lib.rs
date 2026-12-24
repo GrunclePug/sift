@@ -1,5 +1,5 @@
-//! sift's panel in Mixed-Media-Spatial-Renderer: how much waits for review,
-//! what is running, and buttons to review the selection and start pulls.
+//! sift's panel in Mixed-Media-Spatial-Renderer. sift decides what is on it;
+//! this draws that and passes on what the user clicks and types.
 
 mod panel;
 
@@ -19,31 +19,25 @@ struct SiftPlugin {
 }
 
 impl SiftPlugin {
-    fn request_status(&mut self) {
-        match host::request_plugin_http(HttpMethod::Get, "/sift/status", None) {
-            Ok(id) => self.panel.status_requested(id),
-            Err(error) => self.panel.status_failed(error),
-        }
+    fn refresh(&mut self) {
+        let command = self.panel.refresh();
+        self.run(command, false);
     }
 
-    fn run(&mut self, command: Command) {
-        let sent = match command {
-            Command::Approve | Command::Reject => {
-                let action = if command == Command::Approve {
-                    "approve_selected"
-                } else {
-                    "reject_selected"
-                };
-                host::dispatch_action(action, self.panel.selected(), None)
+    fn run(&mut self, command: Command, click: bool) {
+        match command {
+            Command::Ask(body) => {
+                match host::request_plugin_http(HttpMethod::Post, "/sift/panel", Some(&body)) {
+                    Ok(id) => self.panel.asked(id, click),
+                    Err(error) => self.panel.ask_failed(error),
+                }
             }
-            Command::OpenWeb => host::dispatch_action("open_web", &[], None),
-            Command::PullAll => {
-                host::request_plugin_http(HttpMethod::Post, "/sift/pull", Some("{}"))
+            Command::Act(action) => {
+                match host::dispatch_action(&action, self.panel.selected(), None) {
+                    Ok(id) => self.panel.acted(id),
+                    Err(error) => host::toast(&error, true),
+                }
             }
-        };
-        match sent {
-            Ok(id) => self.panel.command_sent(command, id),
-            Err(error) => host::toast(&format!("sift: {error}"), true),
         }
     }
 
@@ -55,7 +49,7 @@ impl SiftPlugin {
         {
             return Ok(());
         }
-        self.panel.build().sync_to_host(&mut self.nodes)?;
+        self.panel.ui().sync_to_host(&mut self.nodes)?;
         self.shown = Some(self.panel.clone());
         Ok(())
     }
@@ -65,19 +59,19 @@ impl ViewerPlugin for SiftPlugin {
     fn init(&mut self, _: InitInfo) -> Result<(), String> {
         ui::set_panel(
             &PanelSpecBuilder::new("Library", PanelAnchor::RightColumn)
-                .width_px(286.)
-                .max_height_px(360.)
+                .width_px(330.)
+                .max_height_px(600.)
                 .build(),
         )?;
-        self.request_status();
+        self.refresh();
         self.show()
     }
 
     fn on_event(&mut self, event: ViewerEvent) {
         match event {
             ViewerEvent::FrameTick(seconds) => {
-                if self.panel.tick(seconds) {
-                    self.request_status();
+                if let Some(command) = self.panel.tick(seconds) {
+                    self.run(command, false);
                 }
             }
             ViewerEvent::SceneChanged(scene) => {
@@ -91,12 +85,20 @@ impl ViewerPlugin for SiftPlugin {
             }
             ViewerEvent::UiClick(node) => {
                 if let Some(command) = self.panel.clicked(node) {
-                    self.run(command);
+                    self.run(command, true);
+                }
+            }
+            ViewerEvent::UiToggle((node, on)) => self.panel.toggled(node, on),
+            ViewerEvent::UiSelect((node, index)) => self.panel.chose(node, index),
+            ViewerEvent::UiTextChange((node, text)) => self.panel.typed(node, text),
+            ViewerEvent::UiTextSubmit((node, text)) => {
+                if let Some(command) = self.panel.entered(node, text) {
+                    self.run(command, true);
                 }
             }
             ViewerEvent::BackendHttpResult((id, result)) => {
-                let result = result.and_then(|(status, body)| panel::reply(status, &body));
-                if let Some(notice) = self.panel.http_result(id, result) {
+                let result = result.and_then(|(status, body)| panel::reply(status, body));
+                if let Some(notice) = self.panel.answered(id, result) {
                     host::toast(&notice.text, notice.is_error);
                 }
             }
@@ -105,7 +107,7 @@ impl ViewerPlugin for SiftPlugin {
             ViewerEvent::BackendActionResult((id, result)) => {
                 self.panel.action_finished(id);
                 if let Err(error) = result {
-                    host::toast(&format!("sift: {error}"), true);
+                    host::toast(&error, true);
                 }
             }
             _ => {}
@@ -118,7 +120,7 @@ impl ViewerPlugin for SiftPlugin {
 
 export_viewer_plugin!(SiftPlugin);
 
-/// The error sift sends when a route fails.
+/// The error sift sends when a request fails.
 #[derive(json::serde::Deserialize)]
 #[serde(crate = "spatial_viewer_sdk::json::serde")]
 struct Failure {

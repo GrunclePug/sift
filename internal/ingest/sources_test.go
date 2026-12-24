@@ -308,3 +308,32 @@ func TestWebAddress(t *testing.T) {
 		}
 	}
 }
+
+func TestSetSourceInput(t *testing.T) {
+	for _, c := range []struct {
+		platform, typed   string
+		want, url, refuse string
+	}{
+		{"", "https://x.com/demo/", store.PlatformTwitter, "https://x.com/demo", ""},
+		{"", " youtube.com/@demo ", store.PlatformYouTube, "https://www.youtube.com/@demo", ""},
+		{store.PlatformInstagram, "@de.mo", store.PlatformInstagram, "https://www.instagram.com/de.mo/", ""},
+		{"", "@de.mo", "", "", "choose which site"},
+		{"", "demo", "", "", "choose which site"},
+		{store.PlatformTwitter, "  ", "", "", "enter a handle"},
+	} {
+		src := store.Source{Platform: c.platform, IncludeVideos: true}
+		err := SetSourceInput(&src, c.typed)
+		if c.refuse != "" {
+			if err == nil || !strings.Contains(err.Error(), c.refuse) || src.InputURL != "" {
+				t.Errorf("SetSourceInput(%q, %q) = %v, want an error with %q", c.platform, c.typed, err, c.refuse)
+			}
+			continue
+		}
+		if err != nil || src.Platform != c.want || src.InputURL != c.url || src.Label != strings.TrimSpace(c.typed) {
+			t.Errorf("SetSourceInput(%q, %q) = %+v, %v; want %s on %s", c.platform, c.typed, src, err, c.url, c.want)
+		}
+	}
+	if err := SetSourceInput(&store.Source{}, "https://x.com/demo"); err == nil {
+		t.Error("a source without any content type is accepted")
+	}
+}

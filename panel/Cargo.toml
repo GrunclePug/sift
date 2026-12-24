@@ -13,7 +13,7 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 # Keep this revision equal to VIEWER_REV in config.mk.
-spatial_viewer_sdk = { git = "https://github.com/poipoi300/Mixed-Media-Spatial-Renderer", rev = "cd0286639b08d69960fd69ba09084076ac4900ff", features = ["json"] }
+spatial_viewer_sdk = { git = "https://github.com/poipoi300/Mixed-Media-Spatial-Renderer", rev = "e9be5da3ed87c3af41c0e47855d0b258d595ff06", features = ["json"] }
 
 [profile.release]
 opt-level = "s"

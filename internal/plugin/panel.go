@@ -1,0 +1,269 @@
+package plugin
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strconv"
+	"strings"
+
+	"github.com/grunclepug/sift/internal/app"
+	"github.com/grunclepug/sift/internal/config"
+	"github.com/grunclepug/sift/internal/store"
+)
+
+// panel answers sift's panel in the viewer. The panel shows one page at a
+// time. It draws the widgets it gets, and sends back which button was pressed
+// with what the page's form says.
+type panel struct {
+	lib *app.App
+	cfg config.Config
+}
+
+type panelRequest struct {
+	// Page is what the panel shows, such as "creator/3".
+	Page string `json:"page"`
+	// Do is the Do of the button that was pressed. Without it, the panel only
+	// wants to see the page.
+	Do   string `json:"do"`
+	Form form   `json:"form"`
+}
+
+// form holds a page's fields, toggles ("1" when on) and selects by name.
+type form map[string]string
+
+type panelView struct {
+	Page    string   `json:"page"`
+	Widgets []widget `json:"widgets"`
+	// Busy asks the panel to refresh soon, because something is running.
+	Busy bool `json:"busy"`
+	// Notice tells how a button's work went.
+	Notice string `json:"notice,omitempty"`
+	Failed bool   `json:"failed,omitempty"`
+	// Saved lets the panel forget what was typed.
+	Saved bool `json:"saved,omitempty"`
+}
+
+// widget is one element of a page.
+type widget struct {
+	Kind string `json:"kind"`
+	// Text is what the widget says. A field, toggle or select has it as label.
+	Text string `json:"text,omitempty"`
+	Tone string `json:"tone,omitempty"`
+	// Name is where the form has the value of a field, toggle or select.
+	Name  string `json:"name,omitempty"`
+	Value string `json:"value,omitempty"`
+	// Hint is what an empty field shows.
+	Hint    string   `json:"hint,omitempty"`
+	Options []option `json:"options,omitempty"`
+	// On marks a toggle that is on, or the button of the page being shown.
+	On bool `json:"on,omitempty"`
+
+	// A button has one of these. Open names the page to show, Do the work for
+	// sift, and Action the viewer action to run on the selected items. A field
+	// can have a Do for the Enter key.
+	Open   string `json:"open,omitempty"`
+	Do     string `json:"do,omitempty"`
+	Action string `json:"action,omitempty"`
+	// Confirm makes a button ask with this text for a second click.
+	Confirm string `json:"confirm,omitempty"`
+
+	// Items are the widgets in a row or in the card about the selection.
+	Items []widget `json:"items,omitempty"`
+}
+
+type option struct {
+	Value string `json:"value"`
+	Text  string `json:"text"`
+}
+
+func text(text string) widget { return widget{Kind: "text", Text: text} }
+func problem(text string) widget {
+	return widget{Kind: "text", Text: text, Tone: "error"}
+}
+func divider() widget               { return widget{Kind: "divider"} }
+func row(items ...widget) widget    { return widget{Kind: "row", Items: items} }
+func open(text, page string) widget { return widget{Kind: "button", Text: text, Open: page} }
+func button(text, do string) widget { return widget{Kind: "button", Text: text, Do: do} }
+func onSelection(text, action string) widget {
+	return widget{Kind: "button", Text: text, Action: action}
+}
+func stat(label string, n int, tone string) widget {
+	return widget{Kind: "stat", Text: label, Value: strconv.Itoa(n), Tone: tone}
+}
+func field(name, label, value, hint string) widget {
+	return widget{Kind: "field", Name: name, Text: label, Value: value, Hint: hint}
+}
+func toggle(name, label string, on bool) widget {
+	return widget{Kind: "toggle", Name: name, Text: label, On: on}
+}
+func choice(name, label, value string, options ...option) widget {
+	return widget{Kind: "select", Name: name, Text: label, Value: value, Options: options}
+}
+
+func (w widget) confirm(question string) widget {
+	w.Confirm = question
+	return w
+}
+
+// outcome is what pressing a button led to.
+type outcome struct {
+	page   string // the page to show next; empty for the same one
+	notice string
+	saved  bool // what the form said was used
+}
+
+// answer does what the panel asks for and describes the page to show.
+func (p *panel) answer(ctx context.Context, in panelRequest) (panelView, error) {
+	view := panelView{Page: in.Page}
+	if in.Do != "" {
+		// The host stops waiting after a while, but work that has begun must
+		// not stop halfway.
+		out, err := p.press(context.WithoutCancel(ctx), in)
+		if err != nil {
+			view.Notice, view.Failed = err.Error(), true
+		} else {
+			view.Notice, view.Saved = out.notice, out.saved
+			if out.page != "" {
+				view.Page = out.page
+			}
+		}
+	}
+	var err error
+	view.Widgets, err = p.page(ctx, view.Page)
+	if errors.Is(err, store.ErrNotFound) {
+		// It was deleted, or the panel is from another version.
+		view.Page = pageCreators
+		view.Widgets, err = p.page(ctx, view.Page)
+	}
+	if err != nil {
+		return panelView{}, err
+	}
+	view.Widgets = append([]widget{tabs(view.Page)}, view.Widgets...)
+	counts, err := p.lib.Store.Counts(ctx)
+	if err != nil {
+		return panelView{}, err
+	}
+	jobs, err := p.lib.Store.ListActiveJobs(ctx)
+	view.Busy = counts.Downloading > 0 || len(jobs) > 0
+	return view, err
+}
+
+const (
+	pageReview     = "review"
+	pageCreators   = "creators"    // creators/PART
+	pageCreator    = "creator"     // creator/ID/PART
+	pageEdit       = "edit"        // edit/ID of a creator
+	pageAddSource  = "add-source"  // add-source/ID of a creator
+	pageSource     = "source"      // source/ID
+	pageSourceSite = "source-site" // source-site/ID
+)
+
+// split takes apart a page's or button's name, such as "creator/3" or
+// "creator/3/1". Numbers it does not have are 0.
+func split(name string) (kind string, id int64, part int) {
+	parts := append(strings.Split(name, "/"), "", "")
+	id, _ = strconv.ParseInt(parts[1], 10, 64)
+	part, _ = strconv.Atoi(parts[2])
+	return parts[0], id, part
+}
+
+func join(kind string, id int64) string {
+	return kind + "/" + strconv.FormatInt(id, 10)
+}
+
+// heading names the page and leads back to the one above it.
+func heading(above, text string) widget {
+	return row(open("<", above), widget{Kind: "title", Text: text})
+}
+
+func tabs(page string) widget {
+	kind, _, _ := split(page)
+	review, creators := open("Review", pageReview), open("Creators", pageCreators)
+	review.On = kind == pageReview
+	creators.On = !review.On
+	return row(review, creators)
+}
+
+func (p *panel) page(ctx context.Context, name string) ([]widget, error) {
+	kind, id, part := split(name)
+	switch kind {
+	case pageReview:
+		return p.reviewPage(ctx)
+	case pageCreators:
+		return p.creatorsPage(ctx, int(id))
+	case pageCreator:
+		return p.creatorPage(ctx, id, part)
+	case pageEdit:
+		return p.editPage(ctx, id)
+	case pageAddSource:
+		return p.addSourcePage(ctx, id)
+	case pageSource:
+		return p.sourcePage(ctx, id)
+	case pageSourceSite:
+		return p.sourceSitePage(ctx, id)
+	default:
+		return nil, store.ErrNotFound
+	}
+}
+
+func (p *panel) press(ctx context.Context, in panelRequest) (outcome, error) {
+	do, id, _ := split(in.Do)
+	switch do {
+	case "pull-all":
+		return p.pullAll(ctx)
+	case "pull-link":
+		return p.pullLink(ctx, in.Form)
+	case "add-creator":
+		return p.addCreator(ctx, in.Form)
+	case "edit-creator":
+		return p.editCreator(ctx, id, in.Form)
+	case "pull-creator":
+		return p.pullCreator(ctx, id)
+	case "delete-creator":
+		return p.deleteCreator(ctx, id)
+	case "add-source":
+		return p.addSource(ctx, id, in.Form)
+	case "save-source":
+		return p.saveSource(ctx, id, in.Form)
+	case "save-source-site":
+		return p.saveSourceSite(ctx, id, in.Form)
+	case "pull-source":
+		return p.pullSource(ctx, id, p.lib.Manager.EnqueuePullSource)
+	case "rescan-source":
+		return p.pullSource(ctx, id, p.lib.Manager.EnqueuePullSourceFull)
+	case "remove-source":
+		return p.removeSource(ctx, id)
+	default:
+		return outcome{}, fmt.Errorf("this sift cannot %q; restart the viewer", do)
+	}
+}
+
+// part returns the part of a long list to show, and its number brought in
+// range.
+func part[T any](all []T, at, size int) ([]T, int) {
+	at = max(min(at, (len(all)-1)/size), 0)
+	return all[at*size : min((at+1)*size, len(all))], at
+}
+
+// pager leads to the other parts of a long list. It returns nothing when the
+// page shows all of it.
+func pager(page string, at, size, total int) []widget {
+	last := (total - 1) / size
+	if last <= 0 {
+		return nil
+	}
+	return []widget{row(
+		open("<", join(page, int64(max(at-1, 0)))),
+		text(fmt.Sprintf("%d of %d", at+1, last+1)),
+		open(">", join(page, int64(min(at+1, last)))),
+	)}
+}
+
+// plural puts a count before a noun that takes an s.
+func plural(n int, noun string) string {
+	if n == 1 {
+		return "1 " + noun
+	}
+	return strconv.Itoa(n) + " " + noun + "s"
+}
