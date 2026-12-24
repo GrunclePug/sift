@@ -220,7 +220,7 @@ func TestThumbnailFromRemoteVideo(t *testing.T) {
 		t.Skip("ffmpeg not installed on PATH")
 	}
 	dir := t.TempDir()
-	for name, picture := range map[string]string{"clip": "testsrc2=duration=2", "short": "testsrc2=duration=0.5", "split": "testsrc=duration=2", "black": "color=black:duration=2"} {
+	for name, picture := range map[string]string{"clip": "testsrc2=duration=2", "short": "testsrc2=duration=0.5", "split": "testsrc=duration=2", "get": "smptebars=duration=2", "black": "color=black:duration=2"} {
 		cmd := exec.CommandContext(t.Context(), ffmpeg, "-v", "error", "-f", "lavfi", "-i", picture+":size=64x48:rate=10", "-pix_fmt", "yuv420p", filepath.Join(dir, name+".mp4"))
 		if out, err := cmd.CombinedOutput(); err != nil {
 			t.Fatalf("%v: %s", err, out)
@@ -239,6 +239,9 @@ func TestThumbnailFromRemoteVideo(t *testing.T) {
 		if r.Referer() != want || r.UserAgent() != userAgent {
 			t.Errorf("asked with referer %q and user agent %q", r.Referer(), r.UserAgent())
 		}
+		if r.URL.Path == "/get" {
+			r.URL.Path = "/get.mp4"
+		}
 		files.ServeHTTP(w, r)
 	}))
 	defer site.Close()
@@ -254,6 +257,7 @@ func TestThumbnailFromRemoteVideo(t *testing.T) {
 	split := onX("split")
 	split.SourceURL += "\r\nX-Added: 1"
 	onPage, _ := parseYTDLPLine(fmt.Appendf(nil, `{"id": "page", "extractor_key": "HTML5MediaEmbed", "webpage_url": %q, "url": "%s/clip.mp4"}`, post, site.URL), store.PlatformGeneric, PullTarget{})
+	byID, _ := parseYTDLPLine(fmt.Appendf(nil, `{"id": "get", "ext": "mp4", "extractor_key": "HTML5MediaEmbed", "webpage_url": %q, "playlist_webpage_url": %q, "playlist_index": 2, "url": "%s/get?id=5"}`, post, post, site.URL), store.PlatformGeneric, PullTarget{})
 	for _, c := range []struct {
 		name                       string
 		entry                      DiscoveredEntry
@@ -265,6 +269,7 @@ func TestThumbnailFromRemoteVideo(t *testing.T) {
 		{"missing", onX("missing"), false, false},
 		{"page", onPage, true, true},
 		{"split", split, true, true},
+		{"without extension", byID, true, true},
 	} {
 		name, entry := c.name, c.entry
 		if res, err := mgr.ingestDiscovered(t.Context(), store.Source{CreatorID: 1, CreatorSlug: "demo"}, entry); err != nil || !res.added {

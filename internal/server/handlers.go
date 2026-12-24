@@ -428,7 +428,7 @@ func safeReturnPath(raw, fallback string) string {
 	raw = strings.TrimSpace(raw)
 	// "//" starts another site's address, and browsers read a backslash as a slash.
 	u, err := url.Parse(raw)
-	if err == nil && strings.HasPrefix(raw, "/") && !strings.HasPrefix(raw, "//") && !strings.Contains(u.Path, `\`) {
+	if err == nil && strings.HasPrefix(raw, "/") && !strings.HasPrefix(raw, "//") && !strings.Contains(u.Path+u.Fragment, `\`) {
 		return raw
 	}
 	return fallback

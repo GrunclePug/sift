@@ -46,6 +46,7 @@ func (r CookieResolution) missingProfile() error {
 	if !named || dir == "" {
 		return nil
 	}
+	dir, _, _ = strings.Cut(dir, "::") // a container of the profile
 	// Both tools also take the folder that the profiles are in.
 	if !hasCookiesDB(dir) && findMostRecentCookieProfile([]string{dir}) == "" {
 		return fmt.Errorf("there is no Zen profile with cookies in %s", dir)

@@ -1323,7 +1323,7 @@ func (m *Manager) cacheThumb(ctx context.Context, creatorSlug string, entry Disc
 	switch {
 	case entry.ThumbURL != "":
 		_, err = DownloadDirect(ctx, entry.ThumbURL, abs, entry.SourceURL, maxThumbBytes)
-	case isDirectVideoURL(video, ""):
+	case isDirectVideoURL(video, ""), entry.VideoURL != "" && media.IsSupportedVideoExt(entry.Ext):
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, posterTimeout)
 		defer cancel()
