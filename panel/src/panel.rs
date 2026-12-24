@@ -46,6 +46,7 @@ const ROOT: NodeId = 1;
 #[serde(crate = "spatial_viewer_sdk::json::serde", default)]
 struct View {
     page: String,
+    form: String,
     widgets: Vec<Widget>,
     busy: bool,
     notice: String,
@@ -54,10 +55,19 @@ struct View {
 }
 
 impl View {
+    /// What the fields are about.
+    fn form(&self) -> &str {
+        if self.form.is_empty() {
+            &self.page
+        } else {
+            &self.form
+        }
+    }
+
     /// The hidden values, which tell sift what the user saw.
-    fn facts(&self) -> Vec<&str> {
+    fn facts(&self) -> Vec<String> {
         let hidden = self.widgets.iter().filter(|w| w.kind == "hidden");
-        hidden.map(|w| w.value.as_str()).collect()
+        hidden.map(|w| w.value.clone()).collect()
     }
 }
 
@@ -146,6 +156,8 @@ pub struct Panel {
     /// The items have moved since then.
     arranged: bool,
     action: Option<u64>,
+    /// The page to show once the action is done.
+    next: String,
     stale: bool,
     scene: Scene,
 }
@@ -228,11 +240,15 @@ impl Panel {
         self.error = Some(error);
     }
 
-    pub fn action_finished(&mut self, id: u64) {
-        if self.action == Some(id) {
-            self.action = None;
-            self.stale = true;
+    /// Returns the request for the page that follows the action, if any.
+    pub fn action_finished(&mut self, id: u64, worked: bool) -> Option<Command> {
+        if self.action != Some(id) {
+            return None;
         }
+        self.action = None;
+        self.stale = true;
+        let next = std::mem::take(&mut self.next);
+        (worked && !next.is_empty() && !self.working).then(|| self.ask(&next, ""))
     }
 
     /// Takes in the answer to a request and returns what to tell the user, if
@@ -245,15 +261,17 @@ impl Panel {
         let clicked = std::mem::take(&mut self.working);
         match result.and_then(|body| json::parse::<View>(&body)) {
             Ok(mut view) => {
-                let moved = self.page() != view.page;
-                // What a second click confirms is what the page said at the first.
-                let old = self.view.as_ref();
-                if moved || old.is_none_or(|old| old.facts() != view.facts()) {
-                    self.armed = None;
-                }
-                if moved {
+                let asked = self.asks_about();
+                if self.page() != view.page {
                     self.since_moved = -TICK;
                     self.arranged = false;
+                    self.next.clear();
+                }
+                if self
+                    .view
+                    .as_ref()
+                    .is_none_or(|old| old.form() != view.form())
+                {
                     self.edits.clear();
                 } else if view.saved {
                     let sent = &self.sent;
@@ -264,6 +282,10 @@ impl Panel {
                 let is_error = std::mem::take(&mut view.failed);
                 view.saved = false;
                 self.view = Some(view);
+                // What a second click confirms is what the page said at the first.
+                if self.asks_about() != asked {
+                    self.armed = None;
+                }
                 self.error = None;
                 (!notice.is_empty()).then_some(Notice {
                     text: notice,
@@ -278,6 +300,14 @@ impl Panel {
                 })
             }
         }
+    }
+
+    /// What the button that waits for a second click is about.
+    fn asks_about(&self) -> Option<Vec<String>> {
+        let button = self.find(self.armed?.0)?;
+        let mut facts = self.view.as_ref()?.facts();
+        facts.push(button.value);
+        Some(facts)
     }
 
     pub fn scene(&mut self, scene: Scene) {
@@ -334,6 +364,7 @@ impl Panel {
             return Some(Command::Look([x, top - down, z], radius));
         }
         if !widget.action.is_empty() {
+            self.next = widget.open;
             Some(Command::Act(widget.action))
         } else if !widget.open.is_empty() {
             Some(self.ask(&widget.open, ""))
@@ -738,6 +769,22 @@ mod tests {
     }
 
     #[test]
+    fn keeps_the_form_on_the_way_to_its_other_pages() {
+        let view = |page: &str, form: &str| {
+            let remember =
+                json!({"kind": "toggle", "name": "remember", "text": "Remember", "on": true});
+            json!({"page": page, "form": form, "widgets": [remember]})
+        };
+        let mut panel = Panel::default();
+        answer(&mut panel, true, &view("items", "items 1"));
+        panel.toggled(node(&panel, "remember"), false);
+        answer(&mut panel, true, &view("items/1", "items 1"));
+        assert_eq!(texts(&panel), ["Remember false"]);
+        answer(&mut panel, true, &view("items/1", "items 2"));
+        assert_eq!(texts(&panel), ["Remember true"]);
+    }
+
+    #[test]
     fn asks_for_a_second_click() {
         let button = json!([
             {"kind": "button", "text": "Delete", "do": "delete/3", "confirm": "Delete all?"},
@@ -791,6 +838,33 @@ mod tests {
     }
 
     #[test]
+    fn asks_again_only_about_what_the_button_is_for() {
+        let page = |shorts: &str, images: &str| {
+            json!({"page": "kinds", "widgets": [
+                {"kind": "button", "text": "Shorts", "do": "approve/short", "name": "short", "value": shorts, "confirm": "Sure?"},
+                {"kind": "button", "text": "Images", "do": "approve/image", "name": "image", "value": images, "confirm": "Sure?"},
+            ]})
+        };
+        let mut panel = Panel::default();
+        answer(&mut panel, false, &page("1 2", "3"));
+        panel.since_moved = CONFIRM_FROM;
+        for (shorts, images, first) in [("1 2", "3 4", "*Sure?*"), ("1 2 5", "3 4", "Shorts")] {
+            panel.armed = None;
+            assert_eq!(click(&mut panel, "Shorts"), None);
+            answer(&mut panel, false, &page(shorts, images));
+            assert_eq!(texts(&panel), [first, "Images"]);
+        }
+        click(&mut panel, "Shorts");
+        panel.tick(0.);
+        panel.tick(CONFIRM_FROM);
+        let form = json!({"short": "1 2 5", "image": "3 4"});
+        assert_eq!(
+            click(&mut panel, "Shorts"),
+            Some(json!({"page": "kinds", "do": "approve/short", "form": form}))
+        );
+    }
+
+    #[test]
     fn waits_for_the_answer_to_a_click() {
         let button = json!([{"kind": "button", "text": "Pull", "do": "pull"}]);
         let mut panel = showing("review", button);
@@ -825,12 +899,46 @@ mod tests {
         );
         panel.acted(7);
         assert_eq!(click(&mut panel, "Approve"), None, "it runs twice");
-        panel.action_finished(8);
+        panel.action_finished(8, true);
         assert_eq!(click(&mut panel, "Approve"), None, "another one finished");
-        panel.action_finished(7);
+        assert_eq!(panel.action_finished(7, true), None);
         assert!(click(&mut panel, "Approve").is_some());
         panel.scene(selection(65));
         assert_eq!(click(&mut panel, "Approve"), None);
+    }
+
+    #[test]
+    fn opens_a_page_after_an_action_that_worked() {
+        let mut panel = showing(
+            "library",
+            json!([{"kind": "selection", "text": "Select items.", "items": [
+                {"kind": "button", "text": "Edit", "action": "edit_selected", "open": "items"},
+            ]}]),
+        );
+        panel.scene(selection(2));
+        for (worked, click_waits, opens) in [
+            (true, false, true),
+            (false, false, false),
+            (true, true, false),
+        ] {
+            let edit = click(&mut panel, "Edit");
+            assert_eq!(edit, Some("edit_selected".into()));
+            panel.acted(7);
+            panel.working = click_waits;
+            match panel.action_finished(7, worked) {
+                Some(Command::Ask(body)) if opens => {
+                    let request: Value = json::parse(&body).unwrap();
+                    assert_eq!(request, json!({"page": "items", "do": "", "form": {}}));
+                }
+                next => assert!(next.is_none() && !opens, "{next:?}"),
+            }
+        }
+        panel.working = false;
+        click(&mut panel, "Edit");
+        panel.acted(7);
+        answer(&mut panel, true, &json!({"page": "jobs", "widgets": []}));
+        let next = panel.action_finished(7, true);
+        assert_eq!(next, None, "it takes the user off the page they went to");
     }
 
     #[test]

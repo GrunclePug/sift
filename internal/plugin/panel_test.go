@@ -54,6 +54,18 @@ func (h *fakeHost) refuse(page, do string, values form, want string) {
 	}
 }
 
+// seen is the form with what a page says it shows.
+func (h *fakeHost) seen(view panelView) form {
+	h.t.Helper()
+	for _, w := range view.Widgets {
+		if w.Name == "seen" {
+			return form{"seen": w.Value}
+		}
+	}
+	h.t.Fatalf("%s does not say what it shows:\n%s", view.Page, says(view))
+	return nil
+}
+
 // flat lists widgets with those in rows and cards.
 func flat(widgets []widget) []widget {
 	var out []widget
@@ -106,6 +118,7 @@ func TestManageCreators(t *testing.T) {
 	h := startPlugin(t, l.cfg)
 
 	press, refuse := h.expect, h.refuse
+
 	press(pageReview, "", nil, pageReview, "Save one link")
 	refuse(pageCreators, "add-creator", form{"name": " "}, "name is required")
 	if view := press(pageCreators, "add-creator", form{"name": "Bob"}, "add-source/2", "Bob"); !view.Saved {
@@ -146,9 +159,9 @@ func TestManageCreators(t *testing.T) {
 	}
 	press("link/2", "", nil, "link/2", "Save one link")
 	refuse("link/2", "pull-link/2", nil, "URL is required")
-	refuse(pageReview, "pull-link/99", form{"link": "https://example.test/1"}, "not found")
+	refuse(pageReview, "pull-link/99", form{"link": "https://example.test/1"}, "gone by now")
 	press("edit/2", "delete-creator/2", nil, pageCreators, "Alice")
-	refuse(pageCreators, "delete-creator/2", nil, "not found")
+	refuse(pageCreators, "delete-creator/2", nil, "gone by now")
 }
 
 // maxOptions is how many the viewer accepts in a select.
@@ -159,7 +172,21 @@ const maxOptions = 64
 func TestPanelLeadsEverywhere(t *testing.T) {
 	t.Parallel()
 	l := newLibrary(t)
+	var toEdit []string
 	l.edit(func(ctx context.Context, st *store.Store) {
+		for i := range shownChips + 1 {
+			if _, err := st.CreateCategory(ctx, fmt.Sprintf("Category %d", i), ""); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for range listedJobs + 1 {
+			if _, err := st.CreateJob(ctx, store.JobKindIndex, 0, 0, 0, "Looking for duplicates"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		saved := l.add(ctx, st, store.UpsertItemInput{SourceItemID: "saved", SourceURL: "https://example.test/saved", MediaType: store.MediaImage})
+		approve(t, ctx, st, saved, "library/saved.png")
+		toEdit = append(toEdit, itemKey(id, saved.ID))
 		for i := range maxOptions + 1 {
 			if _, err := st.CreateCreator(ctx, fmt.Sprintf("Creator %d", i), "", nil); err != nil {
 				t.Fatal(err)
@@ -191,6 +218,7 @@ func TestPanelLeadsEverywhere(t *testing.T) {
 		}
 	})
 	h := startPlugin(t, l.cfg)
+	h.editItems(toEdit...)
 
 	seen := map[string]bool{pageReview: true}
 	buttons := map[string]string{} // the page each is on
@@ -217,7 +245,8 @@ func TestPanelLeadsEverywhere(t *testing.T) {
 			}
 		}
 	}
-	for _, page := range []string{"creators/1", "creator/1/1", "edit/1", "add-source/1", "source/7", "source-site/7", "duplicates/1", "all-duplicates/1", "rejected/copies", "rejected-kind/1/twitter/video", "rejected-kind/1/twitter/video/copies"} {
+	for _, page := range []string{"creators/1", "creator/1/1", "edit/1", "add-source/1", "source/7", "source-site/7", "duplicates/1", "all-duplicates/1", "rejected/copies", "rejected-kind/1/twitter/video", "rejected-kind/1/twitter/video/copies",
+		"library/1", "category/1", "items/1", "defaults/1/1", "kinds", "jobs/1", "job/1"} {
 		if !seen[page] {
 			t.Errorf("nothing leads to %s", page)
 		}

@@ -690,6 +690,7 @@ func TestSubscribeAndPaging(t *testing.T) {
 		{"reject", func() error { _, err := st.RejectItem(ctx, ids[0]); return err }},
 		{"unreject", func() error { return st.Unreject(ctx, 1) }},
 		{"category", func() error { return st.UpdateCategory(ctx, category.ID, "New", "") }},
+		{"categorizing", func() error { return st.CategorizeItems(ctx, ids, category.ID, true) }},
 	} {
 		if err := step.change(); err != nil {
 			t.Fatalf("%s: %v", step.name, err)
@@ -709,6 +710,15 @@ func TestSubscribeAndPaging(t *testing.T) {
 	page, _, err := st.ListItems(ctx, ItemFilter{Sort: "id", AfterID: ids[0], Limit: 1})
 	if err != nil || len(page) != 1 || page[0].ID != ids[1] {
 		t.Errorf("page after %d = %+v, %v", ids[0], page, err)
+	}
+
+	// Of those that failed, the one that was tried again waits longest.
+	if err := errors.Join(st.MarkItemDownloading(ctx, ids[1], nil, false), st.MarkItemFailed(ctx, ids[1], "gone"), st.MarkItemFailed(ctx, ids[2], "gone")); err != nil {
+		t.Fatal(err)
+	}
+	tried, _, err := st.ListItems(ctx, ItemFilter{Statuses: []string{StatusFailed}, Sort: "tried"})
+	if err != nil || len(tried) != 2 || tried[0].ID != ids[2] {
+		t.Errorf("failed items by their last try = %+v, %v", tried, err)
 	}
 }
 

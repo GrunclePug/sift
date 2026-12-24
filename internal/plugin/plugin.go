@@ -52,6 +52,7 @@ type Plugin struct {
 	mu      sync.Mutex
 	openErr error
 	webErr  error
+	editing []int64 // the items the user chose to edit in the panel
 }
 
 // Run serves the library in cfg to the host that started this process, until

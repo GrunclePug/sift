@@ -19,10 +19,13 @@ type panel struct {
 	lib   *app.App
 	cfg   config.Config
 	scene *scene
+	// editing are the items that the page about items is for.
+	editing []int64
 
 	// A page can set these.
 	front []ref  // the items it wants in front in the viewer
 	at    string // its name, if not the one it was asked by
+	form  string // what its fields are about, if other pages have them too
 	busy  bool   // it changes soon
 }
 
@@ -41,6 +44,9 @@ type form map[string]string
 type panelView struct {
 	Page    string   `json:"page"`
 	Widgets []widget `json:"widgets"`
+	// Form names what the fields are about, so that the panel keeps what was
+	// typed on the way to a page with the same. Without it, that is the page.
+	Form string `json:"form,omitempty"`
 	// Busy asks the panel to refresh soon, because something is running.
 	Busy bool `json:"busy"`
 	// Notice tells how a button's work went.
@@ -56,7 +62,9 @@ type widget struct {
 	// Text is what the widget says. A field, toggle or select has it as label.
 	Text string `json:"text,omitempty"`
 	Tone string `json:"tone,omitempty"`
-	// Name is where the form has the value of a field, toggle or select.
+	// Name is where the form has the value of a field, toggle or select, of a
+	// "hidden" one, or of a button that is about more than its text says. When
+	// one of the last two changes, the button has to be confirmed again.
 	Name  string `json:"name,omitempty"`
 	Value string `json:"value,omitempty"`
 	// Hint is what an empty field shows.
@@ -66,8 +74,9 @@ type widget struct {
 	On bool `json:"on,omitempty"`
 
 	// A button has one of these. Open names the page to show, Do the work for
-	// sift, and Action the viewer action to run on the selected items. A field
-	// can have a Do for the Enter key.
+	// sift, and Action the viewer action to run on the selected items. With
+	// both Action and Open, the page follows the action. A field can have a Do
+	// for the Enter key.
 	Open   string `json:"open,omitempty"`
 	Do     string `json:"do,omitempty"`
 	Action string `json:"action,omitempty"`
@@ -132,6 +141,9 @@ func (p *panel) answer(ctx context.Context, in panelRequest) (panelView, error) 
 		out, err := p.press(context.WithoutCancel(ctx), in)
 		if err != nil {
 			view.Notice, view.Failed = err.Error(), true
+			if errors.Is(err, store.ErrNotFound) {
+				view.Notice = "that is gone by now"
+			}
 		} else {
 			view.Notice, view.Saved = out.notice, out.saved
 			if out.page != "" {
@@ -143,7 +155,7 @@ func (p *panel) answer(ctx context.Context, in panelRequest) (panelView, error) 
 	view.Widgets, err = p.page(ctx, view.Page)
 	if errors.Is(err, store.ErrNotFound) {
 		// It was deleted, or the panel is from another version.
-		view.Page, p.front, p.at = tabOf(view.Page), nil, ""
+		view.Page, p.front, p.at, p.form = tabOf(view.Page), nil, "", ""
 		view.Widgets, err = p.page(ctx, view.Page)
 	}
 	if err != nil {
@@ -152,6 +164,7 @@ func (p *panel) answer(ctx context.Context, in panelRequest) (panelView, error) 
 	if p.at != "" {
 		view.Page = p.at
 	}
+	view.Form = p.form
 	p.scene.show(p.lib, p.front)
 	pairs, err := p.lib.Store.DuplicatePairCounts(ctx)
 	if err != nil {
@@ -169,13 +182,20 @@ func (p *panel) answer(ctx context.Context, in panelRequest) (panelView, error) 
 
 const (
 	pageReview        = "review"
+	pageKinds         = "kinds"          // kinds/failed has failed downloads
 	pageDuplicates    = "duplicates"     // duplicates/ID of a pair
 	pageAllDuplicates = "all-duplicates" // all-duplicates/ID of a pair
 	pageRejected      = "rejected"       // rejected/copies has copies of others too
 	pageRejectedKind  = "rejected-kind"  // rejected-kind/PART/PLATFORM/TYPE/copies
+	pageLibrary       = "library"        // library/PART
+	pageCategory      = "category"       // category/ID
+	pageItems         = "items"          // items/PART
+	pageJobs          = "jobs"           // jobs/PART
+	pageJob           = "job"            // job/ID
 	pageCreators      = "creators"       // creators/PART
 	pageCreator       = "creator"        // creator/ID/PART
 	pageEdit          = "edit"           // edit/ID of a creator
+	pageDefaults      = "defaults"       // defaults/ID of a creator/PART
 	pageAddSource     = "add-source"     // add-source/ID of a creator
 	pageLink          = "link"           // link/ID of a creator
 	pageSource        = "source"         // source/ID
@@ -224,7 +244,8 @@ func tabs(page string, pairs int) widget {
 	if pairs > 0 {
 		duplicates += " " + strconv.Itoa(pairs)
 	}
-	tabs := row(open("Review", pageReview), open(duplicates, pageDuplicates), open("Rejected", pageRejected), open("Creators", pageCreators))
+	tabs := row(open("Review", pageReview), open(duplicates, pageDuplicates), open("Rejected", pageRejected),
+		open("Library", pageLibrary), open("Creators", pageCreators), open("Jobs", pageJobs))
 	for i, tab := range tabs.Items {
 		tabs.Items[i].On = tab.Open == tabOf(page)
 	}
@@ -234,12 +255,18 @@ func tabs(page string, pairs int) widget {
 // tabOf returns the main page that a page belongs to.
 func tabOf(page string) string {
 	switch kind := word(page, 0); kind {
-	case pageReview, pageDuplicates, pageRejected:
+	case pageReview, pageDuplicates, pageRejected, pageLibrary, pageJobs:
 		return kind
+	case pageKinds:
+		return pageReview
 	case pageAllDuplicates:
 		return pageDuplicates
 	case pageRejectedKind:
 		return pageRejected
+	case pageCategory, pageItems:
+		return pageLibrary
+	case pageJob:
+		return pageJobs
 	default:
 		return pageCreators
 	}
@@ -250,6 +277,8 @@ func (p *panel) page(ctx context.Context, name string) ([]widget, error) {
 	switch kind {
 	case pageReview:
 		return p.reviewPage(ctx)
+	case pageKinds:
+		return p.kindsPage(ctx, word(name, 1))
 	case pageDuplicates:
 		return p.duplicatesPage(ctx, id)
 	case pageAllDuplicates:
@@ -258,12 +287,24 @@ func (p *panel) page(ctx context.Context, name string) ([]widget, error) {
 		return p.rejectedPage(ctx, word(name, 1))
 	case pageRejectedKind:
 		return p.rejectedKindPage(ctx, int(id), word(name, 2), word(name, 3), word(name, 4))
+	case pageLibrary:
+		return p.libraryPage(ctx, int(id))
+	case pageCategory:
+		return p.categoryPage(ctx, id)
+	case pageItems:
+		return p.itemsPage(ctx, int(id))
+	case pageJobs:
+		return p.jobsPage(ctx, int(id))
+	case pageJob:
+		return p.jobPage(ctx, id)
 	case pageCreators:
 		return p.creatorsPage(ctx, int(id))
 	case pageCreator:
 		return p.creatorPage(ctx, id, part)
 	case pageEdit:
 		return p.editPage(ctx, id)
+	case pageDefaults:
+		return p.defaultsPage(ctx, id, part)
 	case pageAddSource:
 		return p.addSourcePage(ctx, id)
 	case pageLink:
@@ -278,10 +319,12 @@ func (p *panel) page(ctx context.Context, name string) ([]widget, error) {
 }
 
 func (p *panel) press(ctx context.Context, in panelRequest) (outcome, error) {
-	do, id, _ := split(in.Do)
+	do, id, part := split(in.Do)
 	switch do {
 	case "pull-all":
 		return p.pullAll(ctx)
+	case "approve-kind":
+		return p.approveKind(ctx, word(in.Do, 1), word(in.Do, 2), word(in.Do, 3), in.Form)
 	case "pull-link":
 		return p.pullLink(ctx, id, in.Form)
 	case "keep_left", "keep_right", "keep_both", "reject_both":
@@ -292,10 +335,22 @@ func (p *panel) press(ctx context.Context, in panelRequest) (outcome, error) {
 		return p.rejectCopies(ctx, in.Form)
 	case "clear-similar":
 		return p.clearSimilar(ctx)
+	case "add-category":
+		return p.addCategory(ctx, in.Form)
+	case "rename-category":
+		return p.renameCategory(ctx, id, in.Form)
+	case "delete-category":
+		return p.deleteCategory(ctx, id)
+	case "categorize":
+		return p.categorize(ctx, id, part == 1)
+	case "delete-items":
+		return p.deleteItems(ctx, in.Form)
 	case "add-creator":
 		return p.addCreator(ctx, in.Form)
 	case "edit-creator":
 		return p.editCreator(ctx, id, in.Form)
+	case "default-category":
+		return p.setDefault(ctx, id, int64(part), word(in.Do, 3) == "1")
 	case "pull-creator":
 		return p.pullCreator(ctx, id)
 	case "delete-creator":

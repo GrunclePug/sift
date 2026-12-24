@@ -3,6 +3,7 @@ package plugin
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strconv"
 	"strings"
@@ -93,13 +94,18 @@ func (p *panel) allDuplicatesPage(ctx context.Context, id int64) ([]widget, erro
 
 // queuedCopies counts the queued items that are copies, and names them, so that
 // only what the user saw is rejected.
-func (p *panel) queuedCopies(ctx context.Context) (n int, names string, err error) {
+func (p *panel) queuedCopies(ctx context.Context) (n int, seen string, err error) {
 	incoming, err := p.lib.Manager.IncomingDuplicates(ctx, 0)
-	var ids []string
+	var ids []int64
 	for _, in := range incoming {
-		ids = append(ids, strconv.FormatInt(in.ItemID, 10))
+		ids = append(ids, in.ItemID)
 	}
-	return len(ids), strings.Join(ids, " "), err
+	return len(ids), names(ids), err
+}
+
+// names makes one text of ids, to compare what a page showed with what is there.
+func names(ids []int64) string {
+	return strings.Trim(fmt.Sprint(ids), "[]")
 }
 
 func scan() []widget {
@@ -127,17 +133,13 @@ func (p *panel) copies(pair store.DuplicatePair) []ref {
 
 // copyInfo tells what speaks for one copy over the other.
 func (p *panel) copyInfo(side string, item, other *store.Item) []widget {
-	where := strings.ToLower(statusLabel(item.Status))
-	if item.Status == store.StatusApproved {
-		where = "in the library"
-	}
-	size := views.FormatResolution(item.Width, item.Height)
+	note := ""
 	if other != nil && views.PixelCount(item.Width, item.Height) > views.PixelCount(other.Width, other.Height) {
-		size += " (larger)"
+		note = " (larger)"
 	}
 	lines := []widget{
-		{Kind: "title", Text: side + ": " + where},
-		text(about(siteAndType(item.Platform, item.MediaType), size, views.FormatDuration(item.DurationSeconds), views.FormatBytes(item.FileSize))),
+		{Kind: "title", Text: side + ": " + where(*item)},
+		text(facts(*item, note)),
 	}
 	if item.Title != "" {
 		lines = append(lines, text(short(item.Title, maxTitleText)))

@@ -7,6 +7,9 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+
+	"modernc.org/sqlite"
+	sqlite3 "modernc.org/sqlite/lib"
 )
 
 // Counts returns high-level entity and queue counters.
@@ -134,7 +137,7 @@ func (s *Store) UpdateCreator(ctx context.Context, id int64, name, notes string,
 	}
 	for _, catID := range categoryIDs {
 		if _, err := tx.ExecContext(ctx,
-			`INSERT OR IGNORE INTO creator_categories (creator_id, category_id) VALUES (?, ?)`,
+			`INSERT OR IGNORE INTO creator_categories (creator_id, category_id) SELECT ?, id FROM categories WHERE id = ?`,
 			id, catID,
 		); err != nil {
 			_ = tx.Rollback()
@@ -476,7 +479,7 @@ func (s *Store) CreateCategory(ctx context.Context, name, color string) (Categor
 		name, slug, color, now,
 	)
 	if err != nil {
-		return Category{}, fmt.Errorf("insert category: %w", err)
+		return Category{}, categoryError("insert category", err)
 	}
 	id, err := res.LastInsertId()
 	if err != nil {
@@ -501,12 +504,21 @@ func (s *Store) UpdateCategory(ctx context.Context, id int64, name, color string
 		name, slug, sanitizeColor(color), id,
 	)
 	if err != nil {
-		return fmt.Errorf("update category: %w", err)
+		return categoryError("update category", err)
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
 		return ErrNotFound
 	}
 	return nil
+}
+
+// categoryError says in plain words that a name is taken.
+func categoryError(doing string, err error) error {
+	var dbErr *sqlite.Error
+	if errors.As(err, &dbErr) && dbErr.Code() == sqlite3.SQLITE_CONSTRAINT_UNIQUE {
+		return errors.New("there is already a category with this name")
+	}
+	return fmt.Errorf("%s: %w", doing, err)
 }
 
 // DeleteCategory removes a category and its item/creator associations.
@@ -733,6 +745,8 @@ func (s *Store) ListItems(ctx context.Context, f ItemFilter) ([]Item, int, error
 		orderBy = ` ORDER BY i.fetched_at DESC, i.id DESC`
 	case "id":
 		orderBy = ` ORDER BY i.id ASC`
+	case "tried": // the longest ago first
+		orderBy = ` ORDER BY i.decided_at ASC, i.id ASC`
 	}
 
 	querySQL := `
@@ -798,6 +812,29 @@ func (s *Store) SetItemCategories(ctx context.Context, itemID int64, categoryIDs
 	if err := replaceItemCategories(ctx, tx, itemID, categoryIDs); err != nil {
 		_ = tx.Rollback()
 		return err
+	}
+	return tx.Commit()
+}
+
+// CategorizeItems puts items in a category or takes them out of it. It skips
+// items and categories that were deleted in the meantime.
+func (s *Store) CategorizeItems(ctx context.Context, itemIDs []int64, categoryID int64, in bool) error {
+	defer s.itemsChanged()
+	change := `DELETE FROM item_categories WHERE item_id = ? AND category_id = ?`
+	if in {
+		change = `
+			INSERT OR IGNORE INTO item_categories (item_id, category_id)
+			SELECT i.id, c.id FROM items i, categories c WHERE i.id = ? AND c.id = ?`
+	}
+	tx, err := s.write.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	for _, id := range itemIDs {
+		if _, err := tx.ExecContext(ctx, change, id, categoryID); err != nil {
+			_ = tx.Rollback()
+			return fmt.Errorf("categorize item %d: %w", id, err)
+		}
 	}
 	return tx.Commit()
 }
@@ -1174,6 +1211,18 @@ func (s *Store) ListJobs(ctx context.Context, limit int) ([]Job, error) {
 		limit = 50
 	}
 	return s.listJobs(ctx, `ORDER BY j.id DESC LIMIT ?`, limit)
+}
+
+// GetJob loads a job by ID.
+func (s *Store) GetJob(ctx context.Context, id int64) (Job, error) {
+	jobs, err := s.listJobs(ctx, `WHERE j.id = ?`, id)
+	if err != nil {
+		return Job{}, err
+	}
+	if len(jobs) == 0 {
+		return Job{}, ErrNotFound
+	}
+	return jobs[0], nil
 }
 
 // ListActiveJobs returns running jobs, then queued ones, oldest first.

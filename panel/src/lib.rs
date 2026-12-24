@@ -123,9 +123,12 @@ impl ViewerPlugin for SiftPlugin {
             // The viewer shows what a finished action reports, but not why one
             // failed.
             ViewerEvent::BackendActionResult((id, result)) => {
-                self.panel.action_finished(id);
+                let next = self.panel.action_finished(id, result.is_ok());
                 if let Err(error) = result {
                     host::toast(&error, true);
+                }
+                if let Some(command) = next {
+                    self.run(command, true);
                 }
             }
             _ => {}

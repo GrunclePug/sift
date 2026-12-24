@@ -2,15 +2,25 @@ package plugin
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"strconv"
+	"strings"
 
+	"github.com/grunclepug/sift/internal/ingest"
 	"github.com/grunclepug/sift/internal/store"
+	"github.com/grunclepug/sift/internal/views"
 )
 
-// shownJobs is how many lines about pulls and downloads the page has room for.
-const shownJobs = 3
+const (
+	// bulkApprove is how many items one click approves at most.
+	bulkApprove = 100
+	// maxDownloads is how many may wait. sift's queue has room for 256, and
+	// what does not fit fails.
+	maxDownloads = 200
+)
 
-// maxJobText keeps each of those within two lines.
+// maxJobText keeps a line about a pull or download within two lines.
 const maxJobText = 90
 
 // reviewPage has the counts, the decision on the selected items, and ways to
@@ -38,13 +48,17 @@ func (p *panel) reviewPage(ctx context.Context) ([]widget, error) {
 	}
 	page := []widget{numbers, {
 		Kind: "selection", Text: "Select items to approve or reject them.",
-		Items: []widget{onSelection("Approve", "approve_selected"), onSelection("Reject", "reject_selected")},
+		Items: []widget{onSelection("Approve", "approve_selected"), onSelection("Reject", "reject_selected"), editSelected()},
 	}}
 	if len(creators) == 0 {
 		return append(page, text("Add a creator, then the pages sift should watch for them."), open("Add a creator", pageCreators)), nil
 	}
 
-	page = append(page, button("Pull all", "pull-all"), divider())
+	do := row(button("Pull all", "pull-all"))
+	if counts.Pending+counts.Failed > 0 {
+		do.Items = append(do.Items, open("Approve by kind", pageKinds))
+	}
+	page = append(page, do, divider())
 	if len(creators) == 1 {
 		page = append(page, linkForm(creators[0].ID)...)
 	} else {
@@ -52,13 +66,126 @@ func (p *panel) reviewPage(ctx context.Context) ([]widget, error) {
 	}
 
 	page = append(page, pullErrors(creators, jobs)...)
-	for _, job := range jobs[:min(shownJobs, len(jobs))] {
-		page = append(page, text(short(job.Message, maxJobText)))
+	if len(jobs) > 0 {
+		page = append(page, text(short(jobs[0].Message, maxJobText)))
 	}
-	if more := len(jobs) - shownJobs; more > 0 {
-		page = append(page, text(fmt.Sprintf("and %d more", more)))
+	if len(jobs) > 1 {
+		page = append(page, open(fmt.Sprintf("Show all %d jobs", len(jobs)), pageJobs))
 	}
 	return page, nil
+}
+
+// kindsPage approves what waits for review without another look, one kind of
+// media at a time. Pairs of duplicates have a page of their own, and so do
+// failed downloads.
+func (p *panel) kindsPage(ctx context.Context, status string) ([]widget, error) {
+	page := []widget{heading(pageReview, "Approve by kind"), text("Approves items without a closer look. It leaves out those that wait under Duplicates.")}
+	if status == store.StatusFailed {
+		page = []widget{heading(pageKinds, "Failed downloads"), text("Tries to download them once more.")}
+	} else {
+		status = store.StatusPending
+	}
+	chunks, _, err := p.lib.Store.QueueChunks(ctx, []string{status}, 0, 0)
+	if err != nil {
+		return nil, err
+	}
+	if len(chunks) == 0 {
+		page = append(page, text("Nothing waits here."))
+	}
+	for _, chunk := range chunks {
+		items, total, err := p.lib.Store.ListItems(ctx, ofKind(status, chunk.Platform, chunk.MediaType))
+		if err != nil {
+			return nil, err
+		}
+		ids := make([]int64, len(items))
+		for i, item := range items {
+			ids[i] = item.ID
+		}
+		count := strconv.Itoa(len(ids))
+		if len(ids) < total {
+			count += " of " + strconv.Itoa(total)
+		}
+		kind := chunk.Platform + "/" + chunk.MediaType
+		question := "Approve " + plural(len(ids), "item") + "?"
+		if status == store.StatusFailed {
+			question = "Try " + plural(len(ids), "item") + " again?"
+		}
+		approve := button(views.ChunkLabel(chunk.Platform, chunk.MediaType)+" ("+count+")", "approve-kind/"+status+"/"+kind).confirm(question)
+		approve.Name, approve.Value = kind, names(ids)
+		page = append(page, approve)
+	}
+	if status == store.StatusPending {
+		failed, _, err := p.lib.Store.QueueChunks(ctx, []string{store.StatusFailed}, 0, 0)
+		if err != nil {
+			return nil, err
+		}
+		if len(failed) > 0 {
+			page = append(page, divider(), open("Failed downloads", pageKinds+"/"+store.StatusFailed))
+		}
+	}
+	return page, nil
+}
+
+// ofKind selects what one click approves: the oldest items, or those that were
+// tried the longest ago.
+func ofKind(status, platform, mediaType string) store.ItemFilter {
+	order := "id"
+	if status == store.StatusFailed {
+		order = "tried"
+	}
+	return store.ItemFilter{
+		Statuses: []string{status}, Platform: platform, MediaType: mediaType, ExcludeDuplicates: true, Sort: order, Limit: bulkApprove,
+	}
+}
+
+// approveKind approves the items of a kind that the page counted, except for
+// those that were decided or turned out to be duplicates since.
+func (p *panel) approveKind(ctx context.Context, status, platform, mediaType string, form form) (outcome, error) {
+	ids := strings.Fields(form[platform+"/"+mediaType])
+	counts, err := p.lib.Store.Counts(ctx)
+	if err != nil {
+		return outcome{}, err
+	}
+	room := min(bulkApprove, maxDownloads-counts.Downloading)
+	if room <= 0 {
+		return outcome{}, fmt.Errorf("sift still downloads %s; try again later", plural(counts.Downloading, "item"))
+	}
+	approved := 0
+	var failed error // the last one; the others still get their turn
+	for _, id := range ids[:min(room, len(ids))] {
+		id, err := strconv.ParseInt(id, 10, 64)
+		if err != nil {
+			return outcome{}, err
+		}
+		// Approving takes a while, and a pull can find a duplicate meanwhile.
+		filter := ofKind(status, platform, mediaType)
+		filter.IDs = []int64{id}
+		items, _, err := p.lib.Store.ListItems(ctx, filter)
+		if err == nil && len(items) > 0 {
+			_, err = p.lib.Manager.ApproveItem(ctx, id, nil, false)
+		}
+		if errors.Is(err, ingest.ErrDecided) || errors.Is(err, store.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			failed = err
+			continue
+		}
+		approved += len(items)
+	}
+	done := plural(len(ids), "item")
+	if approved < len(ids) {
+		done = strconv.Itoa(approved) + " of " + done
+	}
+	if status == store.StatusFailed {
+		done = "Trying again: " + done
+	} else {
+		done = "Approved " + done
+	}
+	if failed != nil {
+		return outcome{}, fmt.Errorf("%s: %w", done, failed)
+	}
+	return outcome{notice: done}, nil
 }
 
 // linkForm saves a single video or post of a creator.

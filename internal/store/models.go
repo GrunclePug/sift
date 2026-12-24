@@ -315,7 +315,7 @@ type ItemFilter struct {
 	Query             string
 	IDs               []int64
 	AfterID           int64  // only items with a higher ID; pages through Sort "id"
-	Sort              string // newest, approved, oldest, title, creator, fetched, id
+	Sort              string // newest, approved, oldest, title, creator, fetched, id, tried
 	OnlyDuplicates    bool
 	ExcludeDuplicates bool
 	Limit             int
