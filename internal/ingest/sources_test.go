@@ -321,6 +321,7 @@ func TestSetSourceInput(t *testing.T) {
 		{"", "demo", "", "", "choose which site"},
 		{store.PlatformGeneric, "@demo", "", "", "choose which site"},
 		{store.PlatformGeneric, "http://localhost/feed", store.PlatformGeneric, "http://localhost/feed", ""},
+		{store.PlatformGeneric, "myserver/feed", store.PlatformGeneric, "https://myserver/feed", ""},
 		{store.PlatformTwitter, "  ", "", "", "enter a handle"},
 	} {
 		src := store.Source{Platform: c.platform, IncludeVideos: true}

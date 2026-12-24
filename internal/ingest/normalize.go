@@ -72,7 +72,7 @@ func SetSourceInput(src *store.Source, typed string) error {
 }
 
 func isHandle(typed string) bool {
-	return strings.HasPrefix(typed, "@") || !strings.ContainsAny(typed, ".:")
+	return strings.HasPrefix(typed, "@") || !strings.ContainsAny(typed, ".:/")
 }
 
 // NormalizeSourceInput turns a handle (e.g. "@creator") or bare host URL into a
