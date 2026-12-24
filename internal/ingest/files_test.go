@@ -218,7 +218,12 @@ func TestGalleryFilter(t *testing.T) {
 		{"kemono/patreon 100", page, "'id': 100", "True"},
 		{"my pic_2", page + "#2", "'id': 'my pic', 'num': 2", "True"}, // of 0.11.2, without a site
 		{"art my pic_2", page + "#2", "'id': 'my pic', 'num': 2", "True"},
-		{"https://cdn.test/a.jpg_1", page, "'num': 1", "True"}, // a post without an ID
+		{"https://cdn.test/a.jpg_1", page, "'num': 1", "True"},             // a post without an ID
+		{"https://cdn.test/a.jpg", page, "'index': 987, 'num': 0", "True"}, // a site that counts from 0
+		{"https://cdn.test/a.jpg", page, "'index': 987, 'num': 1", "False"},
+		{"https://cdn.test/b.jpg_1", page + "#1", "'index': 987, 'num': 1", "True"},
+		{"https://cdn.test/b.jpg_1", page + "#1", "'index': 987, 'num': 0", "False"},
+		{"https://cdn.test/a.jpg_987", page + "#987", "'index': 987", "True"}, // DeviantArt
 		{"1001", story + "1001/", "'post_shortcode': 'USER', 'media_id': '1001', 'num': 1", "True"},
 		{"1001", story + "1001/", "'post_shortcode': 'USER', 'media_id': '1001p', 'num': 1", "False"}, // its preview
 		{"1001p", story + "1001p/", "'post_shortcode': 'USER', 'media_id': '1001', 'num': 1", "False"},
@@ -283,6 +288,7 @@ func TestRejectedPreviewOfGoneFile(t *testing.T) {
 		{"post with one file", post, "", 1, true},
 		{"post with other files", post, "", 2, false},
 		{"file 2 of a post that has one now", post, "#2", 1, false},
+		{"file 2 of one that counts from 0", post, "#1", 1, false},
 		{"stories", "https://www.instagram.com/stories/demo/", "", 1, false},
 	} {
 		mgr, _ := reviewSetup(t, "", "")

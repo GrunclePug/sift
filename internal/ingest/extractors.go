@@ -940,7 +940,9 @@ func decodeGalleryDLEvent(raw json.RawMessage, platform, fallbackURL, mediaTypeH
 		postURL = storyURL(postURL, story)
 	}
 	canonical := CanonicalizeURL(platform, postURL)
-	if number > 1 && canonical != "" {
+	// Newgrounds counts from 0, so its first two files would have the same address.
+	second := number == 1 && stringField(meta, "category") == "newgrounds"
+	if (number > 1 || second) && canonical != "" {
 		canonical = fmt.Sprintf("%s#%d", canonical, number)
 	}
 
@@ -1162,7 +1164,8 @@ func galleryFilter(item store.Item) string {
 		return ""
 	}
 	number := strconv.Itoa(fileNumber(item))
-	filter := "(locals().get('num') or locals().get('index') or locals().get('playlist_index') or 1) == " + number
+	const counted = "locals().get('num', locals().get('index'))"
+	filter := "(" + counted + " or locals().get('playlist_index') or 1) == " + number
 	// A post can bring the files of another one along, such as a quoted one, and
 	// a story's video the picture that stands for it.
 	post, ok := strings.CutSuffix(item.SourceItemID, "_"+number)
@@ -1177,7 +1180,14 @@ func galleryFilter(item store.Item) string {
 		}
 		// Where files have no number, the post's own ID can end like one. The ID
 		// on the site is the end of the item's, see DiscoveredEntry.withSite.
-		filter += " and (' " + post + "' if locals().get('num') or locals().get('index') else ' " + item.SourceItemID + "').endswith(' ' + str(" + strings.Join(id, " or ") + "))"
+		filter += " and (' " + post + "' if " + counted + " else ' " + item.SourceItemID + "').endswith(' ' + str(" + strings.Join(id, " or ") + "))"
+	} else if strings.Contains(item.SourceItemID, "://") {
+		// It ends with the number of the file, if that had one other than 0.
+		is := "=="
+		if ok {
+			is = ">"
+		}
+		filter += " and (" + counted + " or 0) " + is + " 0"
 	}
 	return filter
 }

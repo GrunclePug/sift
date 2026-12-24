@@ -69,6 +69,10 @@ func TestFilesWithOneID(t *testing.T) {
 		"ArtStation challenge": {
 			`{"category": "artstation", "subcategory": "challenge", "id": 300, "asset_id": 11, "extension": "jpg"}`,
 			`{"category": "artstation", "subcategory": "challenge", "id": 300, "asset_id": 12, "extension": "jpg"}`},
+		"Newgrounds": {
+			`{"category": "newgrounds", "index": 987, "post_url": "https://www.newgrounds.com/art/view/ann/a", "num": 0, "extension": "jpg"}`,
+			`{"category": "newgrounds", "index": 987, "post_url": "https://www.newgrounds.com/art/view/ann/a", "num": 1, "extension": "jpg"}`,
+			`{"category": "newgrounds", "index": 987, "post_url": "https://www.newgrounds.com/art/view/ann/a", "num": 2, "extension": "jpg"}`},
 		"Bilibili picture with its video": {
 			`{"category": "bilibili", "subcategory": "article", "id": "900", "num": 2, "suffix": "", "extension": "jpg"}`,
 			`{"category": "bilibili", "subcategory": "article", "id": "900", "num": 2, "suffix": "l", "extension": "mp4"}`},
