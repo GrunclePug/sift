@@ -1,10 +1,12 @@
 module github.com/grunclepug/sift
 
-go 1.27.4
+go 1.27.5
 
 require (
 	github.com/a-h/templ v0.3.1118
+	github.com/grunclepug/rig v0.1.0
 	github.com/joho/godotenv v1.5.1
+	github.com/poipoi300/Mixed-Media-Spatial-Renderer/viewer/sdk/go v0.0.0
 	modernc.org/sqlite v1.64.0
 )
 
@@ -42,3 +44,6 @@ tool (
 	golang.org/x/vuln/cmd/govulncheck
 	honnef.co/go/tools/cmd/staticcheck
 )
+
+// The viewer's SDK, plus a fix that keeps the order of menu entries.
+replace github.com/poipoi300/Mixed-Media-Spatial-Renderer/viewer/sdk/go => github.com/GrunclePug/mmsr/sdk/go v0.0.0-20261224015439-060492deb8ab

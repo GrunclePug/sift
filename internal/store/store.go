@@ -27,8 +27,9 @@ var ErrNotFound = errors.New("not found")
 
 // Store holds the serialized writer and the read-only SQLite pool.
 type Store struct {
-	write *sql.DB
-	read  *sql.DB
+	write   *sql.DB
+	read    *sql.DB
+	changes changeFeed
 }
 
 // Open opens (or creates) the SQLite database at path and applies pending migrations.

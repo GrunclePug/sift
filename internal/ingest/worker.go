@@ -62,7 +62,6 @@ type Manager struct {
 	cfg                  config.Config
 	logger               *slog.Logger
 	httpClient           *http.Client
-	onCatalogChange      func()
 	incrementalStopPosts int
 
 	tasks chan workerTask
@@ -79,14 +78,16 @@ type Manager struct {
 	previewInflight map[string]chan struct{}
 }
 
+// ErrDecided reports an item that no longer waits for review.
+var ErrDecided = errors.New("item was already decided")
+
 // NewManager creates a Manager ready to be started with Start(ctx).
-func NewManager(st *store.Store, cfg config.Config, logger *slog.Logger, onCatalogChange func()) *Manager {
+func NewManager(st *store.Store, cfg config.Config, logger *slog.Logger) *Manager {
 	return &Manager{
 		store:           st,
 		cfg:             cfg,
 		logger:          logger,
 		httpClient:      &http.Client{Timeout: 60 * time.Second},
-		onCatalogChange: onCatalogChange,
 		tasks:           make(chan workerTask, 256),
 		activeSources:   make(map[int64]bool),
 		activeItems:     make(map[int64]bool),
@@ -239,16 +240,31 @@ func (m *Manager) EnqueueSingleURL(ctx context.Context, creatorID int64, rawURL 
 // Otherwise (hybrid deferred video), it marks the item downloading and dispatches
 // a background download job.
 func (m *Manager) ApproveItem(ctx context.Context, itemID int64, categoryIDs []int64, replaceCats bool) (store.Item, error) {
+	claimed, err := m.claimItem(itemID)
+	if err != nil {
+		return store.Item{}, err
+	}
+	if !claimed {
+		return m.store.GetItem(ctx, itemID)
+	}
+	downloading := false
+	defer func() {
+		if !downloading {
+			m.clearActiveItem(itemID)
+		}
+	}()
 	item, err := m.store.GetItem(ctx, itemID)
 	if err != nil {
 		return store.Item{}, err
+	}
+	if item.Status == store.StatusRejected {
+		return store.Item{}, ErrDecided
 	}
 	if item.Status == store.StatusApproved {
 		if replaceCats {
 			if err := m.store.SetItemCategories(ctx, itemID, categoryIDs); err != nil {
 				return store.Item{}, err
 			}
-			m.notifyCatalogChange()
 		}
 		return m.store.GetItem(ctx, itemID)
 	}
@@ -264,35 +280,41 @@ func (m *Manager) ApproveItem(ctx context.Context, itemID int64, categoryIDs []i
 	}
 
 	// Deferred download path (hybrid videos or retry after failure).
-	m.mu.Lock()
-	if m.closed {
-		m.mu.Unlock()
-		return store.Item{}, errors.New("worker pool is stopping")
-	}
-	if m.activeItems[itemID] {
-		m.mu.Unlock()
-		return m.store.GetItem(ctx, itemID)
-	}
-	m.activeItems[itemID] = true
-	m.mu.Unlock()
-
 	if err := m.store.MarkItemDownloading(ctx, itemID, categoryIDs, replaceCats); err != nil {
-		m.clearActiveItem(itemID)
 		return store.Item{}, err
 	}
 	jobID, err := m.store.CreateJob(ctx, store.JobKindDownload, item.CreatorID, item.SourceID, item.ID, fmt.Sprintf("Download %s", item.Title))
 	if err != nil {
-		m.clearActiveItem(itemID)
 		_ = m.store.MarkItemFailed(ctx, itemID, err.Error())
 		return store.Item{}, err
 	}
 	if err := m.enqueue(workerTask{kind: taskDownloadItem, jobID: jobID, itemID: itemID}); err != nil {
-		m.clearActiveItem(itemID)
 		_ = m.store.MarkItemFailed(ctx, itemID, err.Error())
 		_ = m.store.FinishJob(ctx, jobID, store.JobFailed, 0, 0, 0, "Failed to enqueue download", err.Error())
 		return store.Item{}, err
 	}
+	downloading = true
 	return m.store.GetItem(ctx, itemID)
+}
+
+// ResumeDownloads queues the downloads a previous run did not finish. One that
+// would have replaced a duplicate now keeps both copies.
+func (m *Manager) ResumeDownloads(ctx context.Context) error {
+	items, _, err := m.store.ListItems(ctx, store.ItemFilter{
+		Statuses: []string{store.StatusDownloading}, Sort: "id",
+	})
+	if err != nil {
+		return err
+	}
+	for _, item := range items {
+		if _, err := m.ApproveItem(ctx, item.ID, nil, false); err != nil {
+			m.logger.Warn("resume download", "item", item.ID, "err", err)
+			if err := m.store.MarkItemFailed(ctx, item.ID, err.Error()); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // ReplaceDuplicateItem approves itemID and replaces the matched existing
@@ -311,6 +333,26 @@ func (m *Manager) ReplaceDuplicateItem(ctx context.Context, itemID int64, catego
 	oldItem, err := m.store.GetItem(ctx, item.DupOfItemID)
 	if err != nil {
 		return m.ApproveItem(ctx, itemID, categoryIDs, replaceCats)
+	}
+
+	claimed, err := m.claimItem(itemID)
+	if err != nil {
+		return store.Item{}, err
+	}
+	if !claimed {
+		return m.store.GetItem(ctx, itemID)
+	}
+	downloading := false
+	defer func() {
+		if !downloading {
+			m.clearActiveItem(itemID)
+		}
+	}()
+	if item, err = m.store.GetItem(ctx, itemID); err != nil {
+		return store.Item{}, err
+	}
+	if item.Status == store.StatusApproved || item.Status == store.StatusRejected {
+		return store.Item{}, ErrDecided
 	}
 
 	mergedCats := categoryIDs
@@ -346,34 +388,20 @@ func (m *Manager) ReplaceDuplicateItem(ctx context.Context, itemID int64, catego
 	}
 
 	// Deferred download path: retire oldItem only once download succeeds.
-	m.mu.Lock()
-	if m.closed {
-		m.mu.Unlock()
-		return store.Item{}, errors.New("worker pool is stopping")
-	}
-	if m.activeItems[itemID] {
-		m.mu.Unlock()
-		return m.store.GetItem(ctx, itemID)
-	}
-	m.activeItems[itemID] = true
-	m.mu.Unlock()
-
 	if err := m.store.MarkItemDownloading(ctx, itemID, mergedCats, replaceCats); err != nil {
-		m.clearActiveItem(itemID)
 		return store.Item{}, err
 	}
 	jobID, err := m.store.CreateJob(ctx, store.JobKindDownload, item.CreatorID, item.SourceID, item.ID, fmt.Sprintf("Download replacement %s", item.Title))
 	if err != nil {
-		m.clearActiveItem(itemID)
 		_ = m.store.MarkItemFailed(ctx, itemID, err.Error())
 		return store.Item{}, err
 	}
 	if err := m.enqueue(workerTask{kind: taskDownloadItem, jobID: jobID, itemID: itemID, replaceItemID: oldItem.ID}); err != nil {
-		m.clearActiveItem(itemID)
 		_ = m.store.MarkItemFailed(ctx, itemID, err.Error())
 		_ = m.store.FinishJob(ctx, jobID, store.JobFailed, 0, 0, 0, "Failed to enqueue replacement download", err.Error())
 		return store.Item{}, err
 	}
+	downloading = true
 	return m.store.GetItem(ctx, itemID)
 }
 
@@ -393,24 +421,38 @@ func (m *Manager) retireReplacedItem(ctx context.Context, oldItem store.Item, re
 	}
 	if cleanup, err := m.store.DeleteItem(ctx, oldItem.ID); err == nil {
 		m.cleanupFiles(cleanup)
-		m.notifyCatalogChange()
 	}
+}
+
+// RejectQueued rejects an item that waits for review. Unlike RejectItem, it
+// leaves alone an item that was approved, or is being approved, in the
+// meantime, and returns ErrDecided.
+func (m *Manager) RejectQueued(ctx context.Context, itemID int64) error {
+	claimed, err := m.claimItem(itemID)
+	if err != nil {
+		return err
+	}
+	if !claimed {
+		return ErrDecided
+	}
+	defer m.clearActiveItem(itemID)
+	item, err := m.store.GetItem(ctx, itemID)
+	if err != nil {
+		return err
+	}
+	if item.Status != store.StatusPending && item.Status != store.StatusFailed {
+		return ErrDecided
+	}
+	return m.RejectItem(ctx, itemID)
 }
 
 // RejectItem tombstones the item in rejected_sources and deletes any local files.
 func (m *Manager) RejectItem(ctx context.Context, itemID int64) error {
-	before, err := m.store.GetItem(ctx, itemID)
-	if err != nil {
-		return err
-	}
 	cleanup, err := m.store.RejectItem(ctx, itemID)
 	if err != nil {
 		return err
 	}
 	m.cleanupFiles(cleanup)
-	if before.Status == store.StatusApproved {
-		m.notifyCatalogChange()
-	}
 	return nil
 }
 
@@ -420,18 +462,11 @@ func (m *Manager) DeleteItem(ctx context.Context, itemID int64, rememberReject b
 	if rememberReject {
 		return m.RejectItem(ctx, itemID)
 	}
-	before, err := m.store.GetItem(ctx, itemID)
-	if err != nil {
-		return err
-	}
 	cleanup, err := m.store.DeleteItem(ctx, itemID)
 	if err != nil {
 		return err
 	}
 	m.cleanupFiles(cleanup)
-	if before.Status == store.StatusApproved {
-		m.notifyCatalogChange()
-	}
 	return nil
 }
 
@@ -444,7 +479,6 @@ func (m *Manager) DeleteCreator(ctx context.Context, creatorID int64) error {
 	for _, rc := range cleanups {
 		m.cleanupFiles(rc)
 	}
-	m.notifyCatalogChange()
 	return nil
 }
 
@@ -466,6 +500,21 @@ func (m *Manager) clearActiveSource(id int64) {
 	m.mu.Lock()
 	delete(m.activeSources, id)
 	m.mu.Unlock()
+}
+
+// claimItem reserves an item for one decision at a time. It reports false when
+// another decision or a download has it. clearActiveItem releases it.
+func (m *Manager) claimItem(id int64) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.closed {
+		return false, errors.New("worker pool is stopping")
+	}
+	if m.activeItems[id] {
+		return false, nil
+	}
+	m.activeItems[id] = true
+	return true, nil
 }
 
 func (m *Manager) clearActiveItem(id int64) {
@@ -860,17 +909,7 @@ func (m *Manager) runDownloadItem(ctx context.Context, jobID, itemID, replaceIte
 	}
 	_ = m.store.StartJob(ctx, jobID, fmt.Sprintf("Downloading %s", item.Title))
 
-	var src store.Source
-	if item.SourceID > 0 {
-		if loaded, err := m.store.GetSource(ctx, item.SourceID); err == nil {
-			src = loaded
-		}
-	}
-	if src.Platform == "" {
-		src.Platform = item.Platform
-		src.CreatorID = item.CreatorID
-		src.CreatorSlug = item.CreatorSlug
-	}
+	src := m.itemSource(ctx, item)
 
 	tmpDir, err := os.MkdirTemp(filepath.Join(m.cfg.MediaDir, "tmp"), "sift-approve-*")
 	if err != nil {
@@ -900,6 +939,52 @@ func (m *Manager) runDownloadItem(ctx context.Context, jobID, itemID, replaceIte
 	_ = m.store.FinishJob(ctx, jobID, store.JobCompleted, 0, 0, 1, fmt.Sprintf("Approved and downloaded %s", item.Title), "")
 }
 
+// itemSource returns the source an item came from, or what is known of it when
+// the source was deleted.
+func (m *Manager) itemSource(ctx context.Context, item store.Item) store.Source {
+	if item.SourceID > 0 {
+		if src, err := m.store.GetSource(ctx, item.SourceID); err == nil {
+			return src
+		}
+	}
+	return store.Source{Platform: item.Platform, CreatorID: item.CreatorID, CreatorSlug: item.CreatorSlug}
+}
+
+// videoPageURL returns the address yt-dlp takes for a video.
+func videoPageURL(item store.Item) string {
+	if after, ok := strings.CutPrefix(item.RemoteMediaURL, "ytdl:"); ok {
+		return firstNonEmpty(after, item.SourceURL)
+	}
+	return firstNonEmpty(item.SourceURL, item.RemoteMediaURL)
+}
+
+var errLinkExpired = errors.New("the link to this file expired and its post gave no new one")
+
+// freshMediaURL looks an item's post up again for a new link to the item's own
+// file, since such links expire while an item waits. It returns "" if there is
+// none.
+func (m *Manager) freshMediaURL(ctx context.Context, src store.Source, item store.Item) string {
+	if ResolveExtractor(src) != store.ExtractorGalleryDL || item.SourceURL == "" {
+		return ""
+	}
+	entries, err := DiscoverGalleryDL(ctx, m.cfg, src, PullTarget{URL: item.SourceURL})
+	if err != nil {
+		return ""
+	}
+	for _, e := range entries {
+		if e.SourceItemID == item.SourceItemID && !strings.HasPrefix(e.RemoteMediaURL, "ytdl:") {
+			return e.RemoteMediaURL
+		}
+	}
+	return ""
+}
+
+// laterInPost reports whether an item is the second or a later file of its
+// post. The post's address then leads to a different file.
+func laterInPost(item store.Item) bool {
+	return strings.Contains(item.CanonicalURL, "#")
+}
+
 func (m *Manager) downloadApprovedMedia(ctx context.Context, src store.Source, item store.Item, tmpDir string) (string, string, error) {
 	if item.MediaType == store.MediaImage {
 		if item.RemoteMediaURL != "" && !strings.HasPrefix(item.RemoteMediaURL, "ytdl:") {
@@ -909,19 +994,11 @@ func (m *Manager) downloadApprovedMedia(ctx context.Context, src store.Source, i
 				return dst, "", nil
 			}
 		}
-		// Refresh single-post metadata to download the exact matching carousel slide if the CDN URL expired.
-		if ResolveExtractor(src) == store.ExtractorGalleryDL && item.SourceURL != "" {
-			if entries, err := DiscoverGalleryDL(ctx, m.cfg, src, PullTarget{URL: item.SourceURL}); err == nil {
-				for _, e := range entries {
-					if e.SourceItemID == item.SourceItemID && e.RemoteMediaURL != "" && !strings.HasPrefix(e.RemoteMediaURL, "ytdl:") {
-						ext := extFromURLOrDefault(e.RemoteMediaURL, "jpg")
-						dst := filepath.Join(tmpDir, media.SafeFilename(item.SourceItemID)+"."+ext)
-						if _, dErr := DownloadDirect(ctx, m.httpClient, e.RemoteMediaURL, dst, item.SourceURL, maxImageBytes); dErr == nil {
-							return dst, "", nil
-						}
-						break
-					}
-				}
+		if fresh := m.freshMediaURL(ctx, src, item); fresh != "" {
+			ext := extFromURLOrDefault(fresh, "jpg")
+			dst := filepath.Join(tmpDir, media.SafeFilename(item.SourceItemID)+"."+ext)
+			if _, err := DownloadDirect(ctx, m.httpClient, fresh, dst, item.SourceURL, maxImageBytes); err == nil {
+				return dst, "", nil
 			}
 		}
 		return DownloadMediaGalleryDL(ctx, m.cfg, src, item.SourceURL, tmpDir)
@@ -935,14 +1012,18 @@ func (m *Manager) downloadApprovedMedia(ctx context.Context, src store.Source, i
 		if _, dErr := DownloadDirect(ctx, m.httpClient, item.RemoteMediaURL, dst, item.SourceURL, maxVideoBytes); dErr == nil {
 			return dst, "", nil
 		}
+		if fresh := m.freshMediaURL(ctx, src, item); fresh != "" {
+			if _, dErr := DownloadDirect(ctx, m.httpClient, fresh, dst, item.SourceURL, maxVideoBytes); dErr == nil {
+				return dst, "", nil
+			}
+		}
+		if laterInPost(item) {
+			return "", "", errLinkExpired
+		}
 	}
 
 	// Video or Short: use yt-dlp (supports format caps, audio/video muxing, cookies).
-	dlURL := firstNonEmpty(strings.TrimPrefix(item.RemoteMediaURL, "ytdl:"), item.SourceURL)
-	if !strings.HasPrefix(item.RemoteMediaURL, "ytdl:") && item.SourceURL != "" {
-		dlURL = item.SourceURL
-	}
-	if p, t, err := DownloadVideoYTDLP(ctx, m.cfg, src, dlURL, tmpDir); err == nil {
+	if p, t, err := DownloadVideoYTDLP(ctx, m.cfg, src, videoPageURL(item), tmpDir); err == nil {
 		return p, t, nil
 	} else {
 		if ResolveExtractor(src) == store.ExtractorGalleryDL {
@@ -1029,7 +1110,6 @@ func (m *Manager) finalizeLocalFile(ctx context.Context, item store.Item, srcAbs
 		return store.Item{}, err
 	}
 
-	m.notifyCatalogChange()
 	return m.store.GetItem(ctx, item.ID)
 }
 
@@ -1164,17 +1244,6 @@ func (m *Manager) cleanupFiles(rc store.RejectCleanup) {
 		if err := media.RemoveRel(m.cfg.MediaDir, rel); err != nil {
 			m.logger.Warn("remove media file", "path", rel, "err", err)
 		}
-	}
-}
-
-// NotifyCatalogChanged notifies any listeners (such as connected Spatial Viewer sessions).
-func (m *Manager) NotifyCatalogChanged() {
-	m.notifyCatalogChange()
-}
-
-func (m *Manager) notifyCatalogChange() {
-	if m.onCatalogChange != nil {
-		m.onCatalogChange()
 	}
 }
 

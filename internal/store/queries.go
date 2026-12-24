@@ -103,6 +103,7 @@ func (s *Store) CreateCreator(ctx context.Context, name, notes string, categoryI
 
 // UpdateCreator updates a creator's name, notes, and default categories.
 func (s *Store) UpdateCreator(ctx context.Context, id int64, name, notes string, categoryIDs []int64) error {
+	defer s.itemsChanged()
 	name = strings.TrimSpace(name)
 	if name == "" {
 		return errors.New("creator name is required")
@@ -148,6 +149,7 @@ func (s *Store) UpdateCreator(ctx context.Context, id int64, name, notes string,
 // DeleteCreator removes a creator and returns relative file paths of its items
 // so the caller can remove files from disk. Rejected source tombstones persist.
 func (s *Store) DeleteCreator(ctx context.Context, id int64) ([]RejectCleanup, error) {
+	defer s.itemsChanged()
 	rows, err := s.read.QueryContext(ctx, `SELECT staged_path, library_path, thumb_path FROM items WHERE creator_id = ?`, id)
 	if err != nil {
 		return nil, fmt.Errorf("list creator files: %w", err)
@@ -460,6 +462,7 @@ func (s *Store) CreateCategory(ctx context.Context, name, color string) (Categor
 
 // UpdateCategory renames or recolors a category.
 func (s *Store) UpdateCategory(ctx context.Context, id int64, name, color string) error {
+	defer s.itemsChanged()
 	name = strings.TrimSpace(name)
 	if name == "" {
 		return errors.New("category name is required")
@@ -483,6 +486,7 @@ func (s *Store) UpdateCategory(ctx context.Context, id int64, name, color string
 
 // DeleteCategory removes a category and its item/creator associations.
 func (s *Store) DeleteCategory(ctx context.Context, id int64) error {
+	defer s.itemsChanged()
 	res, err := s.write.ExecContext(ctx, `DELETE FROM categories WHERE id = ?`, id)
 	if err != nil {
 		return fmt.Errorf("delete category: %w", err)
@@ -559,6 +563,7 @@ func isRejectedOrTracked(ctx context.Context, db interface {
 // attaches the creator's default categories. Returns (item, created, err); if the
 // item already exists or was rejected, created is false.
 func (s *Store) InsertPendingItem(ctx context.Context, in UpsertItemInput) (Item, bool, error) {
+	defer s.itemsChanged()
 	now := nowUTC()
 	tx, err := s.write.BeginTx(ctx, nil)
 	if err != nil {
@@ -701,6 +706,8 @@ func (s *Store) ListItems(ctx context.Context, f ItemFilter) ([]Item, int, error
 		orderBy = ` ORDER BY LOWER(c.name) ASC, COALESCE(NULLIF(i.published_at, ''), i.fetched_at) DESC, i.id DESC`
 	case "fetched":
 		orderBy = ` ORDER BY i.fetched_at DESC, i.id DESC`
+	case "id":
+		orderBy = ` ORDER BY i.id ASC`
 	}
 
 	querySQL := `
@@ -758,6 +765,7 @@ func (s *Store) ListItems(ctx context.Context, f ItemFilter) ([]Item, int, error
 
 // SetItemCategories replaces the category assignments for an item.
 func (s *Store) SetItemCategories(ctx context.Context, itemID int64, categoryIDs []int64) error {
+	defer s.itemsChanged()
 	tx, err := s.write.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -790,6 +798,7 @@ func (s *Store) ListItemCategories(ctx context.Context, itemID int64) ([]Categor
 // MarkItemDownloading marks a queued/failed item as downloading and optionally
 // replaces its category selection.
 func (s *Store) MarkItemDownloading(ctx context.Context, itemID int64, categoryIDs []int64, replaceCats bool) error {
+	defer s.itemsChanged()
 	tx, err := s.write.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -826,6 +835,7 @@ func (s *Store) MarkItemDownloading(ctx context.Context, itemID int64, categoryI
 
 // MarkItemApproved finalizes an item as approved with its library path, probed metadata, and fingerprints.
 func (s *Store) MarkItemApproved(ctx context.Context, itemID int64, libraryPath, thumbPath string, width, height int, duration float64, fileSize int64, mimeType, sha256Hex, phash string, categoryIDs []int64, replaceCats bool) error {
+	defer s.itemsChanged()
 	tx, err := s.write.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -889,6 +899,7 @@ func (s *Store) MarkItemApproved(ctx context.Context, itemID int64, libraryPath,
 
 // MarkItemFailed records a download failure on an item so the user can retry or reject it.
 func (s *Store) MarkItemFailed(ctx context.Context, itemID int64, errMsg string) error {
+	defer s.itemsChanged()
 	_, err := s.write.ExecContext(ctx,
 		`UPDATE items SET status = ?, error_message = ? WHERE id = ?`,
 		StatusFailed, strings.TrimSpace(errMsg), itemID,
@@ -899,6 +910,7 @@ func (s *Store) MarkItemFailed(ctx context.Context, itemID int64, errMsg string)
 // RejectItem marks an item rejected, inserts a persistent tombstone into
 // rejected_sources, clears its stored paths, and returns the paths to remove from disk.
 func (s *Store) RejectItem(ctx context.Context, itemID int64) (RejectCleanup, error) {
+	defer s.itemsChanged()
 	tx, err := s.write.BeginTx(ctx, nil)
 	if err != nil {
 		return RejectCleanup{}, err
@@ -986,6 +998,7 @@ func (s *Store) RejectItem(ctx context.Context, itemID int64) (RejectCleanup, er
 // DeleteItem removes an item row without tombstoning (allowing future pulls)
 // and returns its file paths for cleanup.
 func (s *Store) DeleteItem(ctx context.Context, itemID int64) (RejectCleanup, error) {
+	defer s.itemsChanged()
 	var cleanup RejectCleanup
 	err := s.read.QueryRowContext(ctx, `SELECT staged_path, library_path, thumb_path FROM items WHERE id = ?`, itemID).
 		Scan(&cleanup.StagedPath, &cleanup.LibraryPath, &cleanup.ThumbPath)
@@ -1121,6 +1134,15 @@ func (s *Store) ListJobs(ctx context.Context, limit int) ([]Job, error) {
 	if limit <= 0 {
 		limit = 50
 	}
+	return s.listJobs(ctx, `ORDER BY j.id DESC LIMIT ?`, limit)
+}
+
+// ListActiveJobs returns running jobs, then queued ones, oldest first.
+func (s *Store) ListActiveJobs(ctx context.Context) ([]Job, error) {
+	return s.listJobs(ctx, `WHERE j.status IN (?, ?) ORDER BY j.status = ? DESC, j.id ASC`, JobRunning, JobQueued, JobRunning)
+}
+
+func (s *Store) listJobs(ctx context.Context, clauses string, args ...any) ([]Job, error) {
 	rows, err := s.read.QueryContext(ctx, `
 		SELECT j.id, j.kind,
 		       COALESCE(j.creator_id, 0), COALESCE(c.name, ''),
@@ -1132,8 +1154,7 @@ func (s *Store) ListJobs(ctx context.Context, limit int) ([]Job, error) {
 		LEFT JOIN creators c ON c.id = j.creator_id
 		LEFT JOIN sources s ON s.id = j.source_id
 		LEFT JOIN items i ON i.id = j.item_id
-		ORDER BY j.id DESC
-		LIMIT ?`, limit)
+		`+clauses, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -1156,20 +1177,21 @@ func (s *Store) ListJobs(ctx context.Context, limit int) ([]Job, error) {
 	return out, rows.Err()
 }
 
-// RecoverInterruptedJobs marks any jobs left running/queued from a prior crash as failed.
+// RecoverInterruptedJobs closes the jobs a previous run left unfinished. A
+// source whose pull was cut short gets an error, so that its next pull is a
+// full one: an incremental pull would take the newest posts, already saved, as
+// a sign that it had caught up, and miss the ones after them.
 func (s *Store) RecoverInterruptedJobs(ctx context.Context) error {
-	now := nowUTC()
 	if _, err := s.write.ExecContext(ctx, `
-		UPDATE jobs SET status = ?, error_message = 'interrupted by server restart', finished_at = ?
-		WHERE status IN (?, ?)`, JobFailed, now, JobQueued, JobRunning); err != nil {
+		UPDATE sources SET last_error = 'the last pull was interrupted, so the next one checks every post'
+		WHERE last_error = '' AND id IN (SELECT source_id FROM jobs WHERE kind = ? AND status = ?)`,
+		JobKindPull, JobRunning); err != nil {
 		return err
 	}
-	if _, err := s.write.ExecContext(ctx, `
-		UPDATE items SET status = ?, error_message = 'download interrupted by restart; retry to resume'
-		WHERE status = ?`, StatusFailed, StatusDownloading); err != nil {
-		return err
-	}
-	return nil
+	_, err := s.write.ExecContext(ctx, `
+		UPDATE jobs SET status = ?, error_message = 'interrupted when sift stopped', finished_at = ?
+		WHERE status IN (?, ?)`, JobFailed, nowUTC(), JobQueued, JobRunning)
+	return err
 }
 
 // --- Helpers ---
@@ -1279,6 +1301,10 @@ func buildItemWhere(f ItemFilter) (string, []any) {
 			args = append(args, st)
 		}
 		clauses = append(clauses, "i.status IN ("+strings.Join(placeholders, ",")+")")
+	}
+	if f.AfterID > 0 {
+		clauses = append(clauses, "i.id > ?")
+		args = append(args, f.AfterID)
 	}
 	if f.CreatorID > 0 {
 		clauses = append(clauses, "i.creator_id = ?")

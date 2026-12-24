@@ -5,7 +5,6 @@ import (
 	"crypto/subtle"
 	"log/slog"
 	"net/http"
-	"strings"
 
 	"github.com/grunclepug/sift/assets"
 	"github.com/grunclepug/sift/internal/config"
@@ -133,18 +132,4 @@ func securityHeadersMiddleware(next http.Handler) http.Handler {
 		w.Header().Set("X-Frame-Options", "SAMEORIGIN")
 		next.ServeHTTP(w, r)
 	})
-}
-
-func (s *Server) spatialDisplayURL() string {
-	addr := strings.TrimSpace(s.cfg.SpatialAddr)
-	if addr == "" {
-		return ""
-	}
-	if strings.HasPrefix(addr, ":") {
-		return "http://127.0.0.1" + addr
-	}
-	if after, ok := strings.CutPrefix(addr, "0.0.0.0:"); ok {
-		return "http://127.0.0.1:" + after
-	}
-	return "http://" + addr
 }

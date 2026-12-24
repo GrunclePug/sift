@@ -7,3 +7,5 @@ data/
 *.db-shm
 assets/app.css
 internal/views/*_templ.go
+*.db.lock
+panel/target/

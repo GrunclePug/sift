@@ -142,6 +142,7 @@ func (s *Store) RejectedChunks(ctx context.Context, creatorName string, hideAuto
 // and restores (or inserts) the corresponding items row ready for ApproveItem,
 // without deleting existing item metadata or failing on sibling carousel URLs.
 func (s *Store) PrepareRejectedForApproval(ctx context.Context, rej RejectedSource, creatorID int64, title, remoteMediaURL string) (int64, error) {
+	defer s.itemsChanged()
 	tx, err := s.write.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, err

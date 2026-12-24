@@ -92,6 +92,7 @@ func (s *Store) ListItemsMissingFingerprints(ctx context.Context) ([]Item, error
 
 // UpdateItemFingerprints saves computed hashes and optional probed dimensions/duration.
 func (s *Store) UpdateItemFingerprints(ctx context.Context, itemID int64, sha256Hex, phash string, width, height int, duration float64, fileSize int64) error {
+	defer s.itemsChanged()
 	_, err := s.write.ExecContext(ctx, `
 		UPDATE items SET
 			content_sha256 = CASE WHEN ? <> '' THEN ? ELSE content_sha256 END,
@@ -115,6 +116,7 @@ func (s *Store) UpdateItemFingerprints(ctx context.Context, itemID int64, sha256
 // SetItemDuplicate flags an item as a possible duplicate of an item or rejected source
 // and records an open pair in duplicate_pairs.
 func (s *Store) SetItemDuplicate(ctx context.Context, itemID, dupItemID, dupRejectedID int64, score int, reason string) error {
+	defer s.itemsChanged()
 	var dItem, dRej any
 	if dupItemID > 0 {
 		dItem = dupItemID
@@ -141,6 +143,7 @@ func (s *Store) SetItemDuplicate(ctx context.Context, itemID, dupItemID, dupReje
 
 // ClearItemDuplicateFlags removes legacy dup_of_* columns on an item (e.g. after Keep Both).
 func (s *Store) ClearItemDuplicateFlags(ctx context.Context, itemID int64) error {
+	defer s.itemsChanged()
 	_, err := s.write.ExecContext(ctx, `
 		UPDATE items SET dup_of_item_id = NULL, dup_of_rejected_id = NULL, dup_score = 0, dup_reason = ''
 		WHERE id = ?`, itemID)
@@ -150,6 +153,7 @@ func (s *Store) ClearItemDuplicateFlags(ctx context.Context, itemID int64) error
 // RepointDuplicates moves duplicate links pointing at oldItemID onto newItemID
 // before oldItemID is removed during a replacement.
 func (s *Store) RepointDuplicates(ctx context.Context, oldItemID, newItemID int64) error {
+	defer s.itemsChanged()
 	if _, err := s.write.ExecContext(ctx,
 		`UPDATE items SET dup_of_item_id = ? WHERE dup_of_item_id = ? AND id <> ?`,
 		newItemID, oldItemID, newItemID,

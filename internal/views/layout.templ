@@ -30,17 +30,6 @@ templ Layout(d LayoutData) {
 						</nav>
 					</div>
 					<div class="flex items-center gap-2 shrink-0">
-						if d.SpatialURL != "" {
-							<button
-								type="button"
-								class="hidden md:inline-flex items-center gap-1.5 px-2 py-1 text-xs font-mono border border-line bg-well text-mute hover:border-accent hover:text-ink cursor-pointer"
-								data-copy-text={ SpatialCommand(d.SpatialURL, d.SpatialSession) }
-								title="Copy Mixed-Media-Spatial-Renderer launch command"
-							>
-								<span class="w-1.5 h-1.5 bg-good inline-block"></span>
-								<span>3D: { d.SpatialURL }</span>
-							</button>
-						}
 						<form method="post" action="/pull-all">
 							<button type="submit" class="btn btn-primary">Pull All</button>
 						</form>
@@ -63,9 +52,6 @@ templ Layout(d LayoutData) {
 			<footer class="border-t border-line bg-panel text-xs text-faint py-2 px-4">
 				<div class="max-w-7xl mx-auto flex items-center justify-between">
 					<span class="font-mono">sift { d.Version }</span>
-					if d.SpatialURL != "" {
-						<span class="font-mono">Spatial API: { d.SpatialURL }</span>
-					}
 				</div>
 			</footer>
 			<div id="sift-lightbox" class="hidden fixed inset-0 z-50 bg-black/85 items-center justify-center p-6">

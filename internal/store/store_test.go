@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -627,5 +628,139 @@ func TestRejectedChunksAndFilteredListing(t *testing.T) {
 	restored, err := st.GetItem(ctx, igImg.ID)
 	if err != nil || restored.Status != StatusPending || restored.RemoteMediaURL != "https://cdn.example.com/fresh.jpg" {
 		t.Fatalf("restored item = %+v err=%v", restored, err)
+	}
+}
+
+func TestSubscribeAndPaging(t *testing.T) {
+	ctx := t.Context()
+	st, err := Open(ctx, filepath.Join(t.TempDir(), "sift.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = st.Close() }()
+	creator, err := st.CreateCreator(ctx, "Alice", "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	category, err := st.CreateCategory(ctx, "Old", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	changes, unsubscribe := st.Subscribe()
+	changed := func() bool {
+		select {
+		case <-changes:
+			return true
+		default:
+			return false
+		}
+	}
+	var ids []int64
+	for _, name := range []string{"a", "b", "c"} {
+		item, _, err := st.InsertPendingItem(ctx, UpsertItemInput{
+			CreatorID: creator.ID, Platform: PlatformGeneric, SourceItemID: name,
+			SourceURL: "https://example.test/" + name, CanonicalURL: "https://example.test/" + name, MediaType: MediaImage,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, item.ID)
+	}
+	if !changed() || changed() {
+		t.Error("three inserts should arrive as one change")
+	}
+	for _, step := range []struct {
+		name   string
+		change func() error
+	}{
+		{"download", func() error { return st.MarkItemDownloading(ctx, ids[0], nil, false) }},
+		{"failure", func() error { return st.MarkItemFailed(ctx, ids[0], "gone") }},
+		{"reject", func() error { _, err := st.RejectItem(ctx, ids[0]); return err }},
+		{"category", func() error { return st.UpdateCategory(ctx, category.ID, "New", "") }},
+	} {
+		if err := step.change(); err != nil {
+			t.Fatalf("%s: %v", step.name, err)
+		}
+		if !changed() {
+			t.Errorf("%s was not announced", step.name)
+		}
+	}
+	unsubscribe()
+	if err := st.MarkItemFailed(ctx, ids[1], "gone"); err != nil {
+		t.Fatal(err)
+	}
+	if changed() {
+		t.Error("change arrived after unsubscribing")
+	}
+
+	page, _, err := st.ListItems(ctx, ItemFilter{Sort: "id", AfterID: ids[0], Limit: 1})
+	if err != nil || len(page) != 1 || page[0].ID != ids[1] {
+		t.Errorf("page after %d = %+v, %v", ids[0], page, err)
+	}
+}
+
+func TestLock(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "sift.db")
+	lock, err := Lock(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Lock("file:" + path); !errors.Is(err, ErrInUse) {
+		t.Errorf("second lock = %v, want ErrInUse", err)
+	}
+	link := filepath.Join(t.TempDir(), "link.db")
+	if err := os.WriteFile(path, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(path, link); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Lock(link); !errors.Is(err, ErrInUse) {
+		t.Errorf("lock through a link = %v, want ErrInUse", err)
+	}
+	if err := lock.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if lock, err = Lock(path); err != nil {
+		t.Fatalf("lock after release: %v", err)
+	}
+	_ = lock.Close()
+}
+
+// The first start through a link creates the database it leads to, so both
+// names have to share a lock before that.
+func TestLockNewDatabaseThroughLinks(t *testing.T) {
+	dir := t.TempDir()
+	for name, target := range map[string]string{"far/data": "../real", "link.db": "far/data/../sift.db"} {
+		if err := os.MkdirAll(filepath.Join(dir, "real"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Join(dir, "far"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(target, filepath.Join(dir, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	lock, err := Lock(filepath.Join(dir, "link.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = lock.Close() }()
+	if _, err := Lock(filepath.Join(dir, "sift.db")); !errors.Is(err, ErrInUse) {
+		t.Errorf("lock of the file the link leads to = %v, want ErrInUse", err)
+	}
+	st, err := Open(t.Context(), filepath.Join(dir, "link.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = st.Close() }()
+	if _, err := os.Stat(filepath.Join(dir, "sift.db")); err != nil {
+		t.Errorf("the database is not where its lock is: %v", err)
+	}
+	if _, err := Lock(filepath.Join(dir, "link.db")); !errors.Is(err, ErrInUse) {
+		t.Errorf("second lock through the link = %v, want ErrInUse", err)
 	}
 }

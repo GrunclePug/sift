@@ -14,14 +14,12 @@ import (
 
 // LayoutData carries shared chrome state across pages.
 type LayoutData struct {
-	Title          string
-	ActiveNav      string // queue, library, creators, categories, rejected, jobs
-	Version        string
-	Counts         store.Counts
-	SpatialURL     string
-	SpatialSession bool
-	Notice         string
-	Error          string
+	Title     string
+	ActiveNav string // queue, library, creators, categories, rejected, jobs
+	Version   string
+	Counts    store.Counts
+	Notice    string
+	Error     string
 }
 
 // QueuePageData backs /queue.
@@ -94,7 +92,7 @@ type ItemDetailData struct {
 	Layout      LayoutData
 	Item        store.Item
 	Categories  []store.Category
-	SpatialPath string
+	LibraryPath string
 }
 
 // CreatorsPageData backs /creators.
@@ -300,17 +298,6 @@ func LibraryPageURL(f LibraryFilterState, page int) string {
 		return "/library?" + enc
 	}
 	return "/library"
-}
-
-// SpatialCommand returns the spatial_viewer CLI invocation for the active Spatial API.
-func SpatialCommand(spatialURL string, session bool) string {
-	if spatialURL == "" {
-		return ""
-	}
-	if session {
-		return fmt.Sprintf("spatial_viewer --api %s --session-vram-budget-mib 6144", spatialURL)
-	}
-	return fmt.Sprintf("spatial_viewer --api %s", spatialURL)
 }
 
 // PreviewKind returns "video" if the item has a local playable video file, otherwise "image".

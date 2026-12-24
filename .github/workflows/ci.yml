@@ -21,9 +21,18 @@ jobs:
           go-version-file: go.mod
       - run: make ci
 
+  # The viewer panel is committed as built. This proves it matches its source.
+  panel:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: make panel-check
+      - run: make panel
+      - run: git diff --exit-code
+
   release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [test]
+    needs: [test, panel]
     runs-on: ubuntu-latest
     permissions:
       contents: write
