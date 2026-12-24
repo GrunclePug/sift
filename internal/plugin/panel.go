@@ -204,6 +204,9 @@ func join(kind string, id int64) string {
 
 // look is a button that shows the user the n items in front.
 func look(n int) widget {
+	if n == 0 {
+		return text("The viewer has nothing to show here.")
+	}
 	return widget{
 		Kind: "look", Text: "Go to them", Value: axisWall, Look: new(wallLook(n)),
 		Hint: `To see them in front, open Catalog and choose the layout "sift".`,
@@ -286,7 +289,7 @@ func (p *panel) press(ctx context.Context, in panelRequest) (outcome, error) {
 	case "scan-duplicates":
 		return p.scanDuplicates(ctx, in.Form)
 	case "reject-copies":
-		return p.rejectCopies(ctx)
+		return p.rejectCopies(ctx, in.Form)
 	case "clear-similar":
 		return p.clearSimilar(ctx)
 	case "add-creator":

@@ -27,6 +27,12 @@ const CHANGED_REFRESH: f32 = 0.5;
 /// double-click does not, until the second. A new page takes no decisions
 /// before the first either.
 const CONFIRM_FROM: f32 = 0.5;
+
+/// Seconds after which the items have moved for a new page.
+const ARRANGED: f32 = 1.5;
+
+/// The first tick after something includes at most this much time from before.
+const TICK: f32 = 0.2;
 const CONFIRM_UNTIL: f32 = 6.;
 
 /// Seconds after which buttons show that sift is still busy with the last one.
@@ -137,6 +143,8 @@ pub struct Panel {
     since_request: f32,
     /// Seconds since another page came up.
     since_moved: f32,
+    /// The items have moved since then.
+    arranged: bool,
     action: Option<u64>,
     stale: bool,
     scene: Scene,
@@ -244,7 +252,8 @@ impl Panel {
                     self.armed = None;
                 }
                 if moved {
-                    self.since_moved = 0.;
+                    self.since_moved = -TICK;
+                    self.arranged = false;
                     self.edits.clear();
                 } else if view.saved {
                     let sent = &self.sent;
@@ -272,12 +281,20 @@ impl Panel {
     }
 
     pub fn scene(&mut self, scene: Scene) {
-        self.stale |= self.scene.total != scene.total || self.scene.bounds != scene.bounds;
+        let arranged = self.scene.bounds != scene.bounds;
+        self.arranged |= arranged;
+        self.stale |= arranged || self.scene.total != scene.total;
         self.scene = scene;
     }
 
     fn can_act(&self) -> bool {
         self.action.is_none() && (1..=MAX_SELECTED).contains(&self.scene.selected_count)
+    }
+
+    /// Whether the items stand where the page wants them. If they did not have
+    /// to move, only time tells.
+    fn can_look(&self) -> bool {
+        self.scene.bounds.is_some() && (self.arranged || self.since_moved >= ARRANGED)
     }
 
     /// What clicking a button does. The first click on one that asks for a
@@ -309,6 +326,9 @@ impl Panel {
             }
         }
         if widget.kind == "look" {
+            if !self.can_look() {
+                return None;
+            }
             let [x, down, z, radius] = widget.look;
             let (_, [_, top, _]) = self.scene.bounds?;
             return Some(Command::Look([x, top - down, z], radius));
@@ -380,6 +400,7 @@ impl Panel {
             && self.slow() == other.slow()
             && self.scene.selected_count == other.scene.selected_count
             && self.scene.axes == other.scene.axes
+            && self.can_look() == other.can_look()
             && self.action.is_some() == other.action.is_some()
     }
 
@@ -539,7 +560,9 @@ impl<'a> Page<'a> {
         self.shown.insert(id, widget);
         let armed = self.panel.armed.is_some_and(|(armed, _)| armed == id);
         let label = if armed { &widget.confirm } else { &widget.text };
-        let enabled = !self.panel.slow() && (widget.action.is_empty() || self.panel.can_act());
+        let enabled = !self.panel.slow()
+            && (widget.action.is_empty() || self.panel.can_act())
+            && (widget.kind != "look" || self.panel.can_look());
         self.ui.button(
             id,
             within,
@@ -567,7 +590,7 @@ mod tests {
         let mut panel = Panel::default();
         let view = json!({"page": page, "widgets": widgets});
         assert_eq!(answer(&mut panel, false, &view), None);
-        panel.since_moved = 1.;
+        panel.since_moved = CONFIRM_FROM;
         panel
     }
 
@@ -757,6 +780,9 @@ mod tests {
         assert_eq!(click(&mut panel, "Keep left"), None);
         assert_eq!(texts(&panel), ["Keep left"], "a double-click decides");
         panel.tick(CONFIRM_FROM);
+        assert_eq!(click(&mut panel, "Keep left"), None);
+        assert_eq!(texts(&panel), ["Keep left"], "time from before counts");
+        panel.tick(TICK);
         for (seen, armed) in [("pending", true), ("approved", false)] {
             assert_eq!(click(&mut panel, "Keep left"), None);
             answer(&mut panel, false, &page(seen));
@@ -821,6 +847,10 @@ mod tests {
             ..Scene::default()
         });
         assert_eq!(texts(&panel), ["Go to them"]);
+        panel.arranged = false;
+        assert_eq!(texts(&panel), ["-Go to them"], "it leads to the old place");
+        assert_eq!(click(&mut panel, "Go to them"), None);
+        panel.tick(ARRANGED);
         assert_eq!(
             click(&mut panel, "Go to them"),
             Some(json!([[1.5, 3.5, 0.], 2.]))

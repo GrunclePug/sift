@@ -72,11 +72,16 @@ func (p *panel) allDuplicatesPage(ctx context.Context, id int64) ([]widget, erro
 	if err != nil {
 		return nil, err
 	}
+	queued, seen, err := p.queuedCopies(ctx)
+	if err != nil {
+		return nil, err
+	}
 	page := []widget{heading(join(pageDuplicates, id), "All duplicates"), text(plural(counts.Total, "pair") + " to decide on")}
-	if counts.Incoming > 0 {
+	if queued > 0 {
 		page = append(page,
+			widget{Kind: "hidden", Name: "seen", Value: seen},
 			text("Some queued items are copies of what is in the library or was rejected before."),
-			button("Reject the queued copies ("+strconv.Itoa(counts.Incoming)+")", "reject-copies").confirm("Delete the queued copies?"))
+			button("Reject the queued copies ("+strconv.Itoa(queued)+")", "reject-copies").confirm("Delete the queued copies?"))
 	}
 	if counts.Clearable > 0 {
 		page = append(page,
@@ -84,6 +89,17 @@ func (p *panel) allDuplicatesPage(ctx context.Context, id int64) ([]widget, erro
 			button("Dismiss similar ones ("+strconv.Itoa(counts.Clearable)+")", "clear-similar").confirm("Dismiss them all?"))
 	}
 	return append(append(page, divider()), scan()...), nil
+}
+
+// queuedCopies counts the queued items that are copies, and names them, so that
+// only what the user saw is rejected.
+func (p *panel) queuedCopies(ctx context.Context) (n int, names string, err error) {
+	incoming, err := p.lib.Manager.IncomingDuplicates(ctx, 0)
+	var ids []string
+	for _, in := range incoming {
+		ids = append(ids, strconv.FormatInt(in.ItemID, 10))
+	}
+	return len(ids), strings.Join(ids, " "), err
 }
 
 func scan() []widget {
@@ -169,7 +185,12 @@ func (p *panel) scanDuplicates(ctx context.Context, form form) (outcome, error) 
 	return outcome{notice: "Looking for duplicates"}, nil
 }
 
-func (p *panel) rejectCopies(ctx context.Context) (outcome, error) {
+func (p *panel) rejectCopies(ctx context.Context, form form) (outcome, error) {
+	if _, names, err := p.queuedCopies(ctx); err != nil {
+		return outcome{}, err
+	} else if names != form["seen"] {
+		return outcome{}, errors.New("there are other copies now; have another look")
+	}
 	n, err := p.lib.Manager.RejectIncomingDuplicates(ctx, 0)
 	return outcome{notice: "Rejected " + plural(n, "queued item")}, err
 }

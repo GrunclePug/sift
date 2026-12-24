@@ -230,7 +230,7 @@ func TestCopiesInPanel(t *testing.T) {
 		left, right, queued := add("lost", ""), add("kept", ""), add("new", "staging/new.png")
 		approve(t, ctx, st, left, "library/lost.png")
 		approve(t, ctx, st, right, "library/kept.png")
-		for _, pair := range [][2]int64{{left.ID, right.ID}, {queued.ID, right.ID}} {
+		for _, pair := range [][2]int64{{left.ID, right.ID}, {queued.ID, left.ID}, {queued.ID, right.ID}} {
 			if _, err := st.UpsertDuplicatePair(ctx, pair[0], pair[1], 0, 100, "Same picture", store.DupMatchExact); err != nil {
 				t.Fatal(err)
 			}
@@ -264,7 +264,8 @@ func TestCopiesInPanel(t *testing.T) {
 	page := h.expect("duplicates/1", "", nil, "duplicates/1", "Its file is missing.")
 	h.refuse("duplicates/1", "keep_left/1", seen(page), "file of the copy to keep is missing")
 	h.expect("all-duplicates/1", "", nil, "all-duplicates/1", "Reject the queued copies (1)")
-	if view := h.press("all-duplicates/1", "reject-copies", nil); view.Notice != "Rejected 1 queued item" || strings.Contains(says(view), "queued copies") {
+	h.refuse("all-duplicates/1", "reject-copies", form{"seen": "1 2"}, "other copies now")
+	if view := h.press("all-duplicates/1", "reject-copies", seen(h.press("all-duplicates/1", "", nil))); view.Notice != "Rejected 1 queued item" || strings.Contains(says(view), "queued copies") {
 		t.Errorf("after rejecting queued copies: %q\n%s", view.Notice, says(view))
 	}
 	for path, there := range map[string]bool{kept: true, staged: false} {

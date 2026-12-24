@@ -11,12 +11,17 @@ import (
 	"slices"
 	"strconv"
 	"sync"
+	"time"
 
 	"github.com/grunclepug/sift/internal/app"
 )
 
-// previewWorkers is how many pictures of rejected items are fetched at a time.
-const previewWorkers = 4
+const (
+	// previewWorkers is how many pictures of rejected items are fetched at a
+	// time, and previewPatience how long one may take.
+	previewWorkers  = 4
+	previewPatience = time.Minute
+)
 
 // ref names an item, or a rejected one that is no longer an item.
 type ref struct{ item, rejected int64 }
@@ -67,7 +72,9 @@ func (s *scene) show(lib *app.App, front []ref) {
 // finishes those that are no longer in front, since they may be soon again.
 func (s *scene) fetch(lib *app.App) {
 	for id := s.wanted(); id > 0; id = s.wanted() {
-		path, err := s.preview(s.ctx, lib, id)
+		ctx, done := context.WithTimeout(s.ctx, previewPatience)
+		path, err := s.preview(ctx, lib, id)
+		done()
 		if s.ctx.Err() != nil {
 			return
 		}
