@@ -919,14 +919,19 @@ func galleryFilter(item store.Item) string {
 	}
 	number := strconv.Itoa(fileNumber(item))
 	filter := "(locals().get('num') or locals().get('index') or 1) == " + number
-	// A post can bring the files of another one along, such as a quoted one.
+	// A post can bring the files of another one along, such as a quoted one, and
+	// a story's video the picture that stands for it.
 	post, ok := strings.CutSuffix(item.SourceItemID, "_"+number)
+	fields := postIDFields
+	if isStory(item) {
+		post, ok, fields = item.SourceItemID, true, []string{"media_id"}
+	}
 	if ok && plainID.MatchString(post) {
 		var id []string
-		for _, field := range postIDFields {
+		for _, field := range fields {
 			id = append(id, "locals().get('"+field+"')")
 		}
-		filter += " and str(" + strings.Join(id, " or ") + ") == '" + post + "'"
+		filter += " and str(" + strings.Join(id, " or ") + ") in ('" + post + "', '" + item.SourceItemID + "')" // the ID itself can end like that
 	}
 	return filter
 }

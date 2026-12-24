@@ -196,7 +196,7 @@ func (m *Manager) resolvePostPreviews(ctx context.Context, rej store.RejectedSou
 	// The extractor or sift may have changed how it forms IDs. Of several files,
 	// or stories, there is no telling which one it was.
 	rejected := store.Item{Platform: rej.Platform, SourceURL: rej.SourceURL, CanonicalURL: rej.CanonicalURL}
-	if !matchedExact && len(entries) == 1 && fileNumber(entries[0].item()) == fileNumber(rejected) && !strings.Contains(rej.SourceURL, "/stories/") {
+	if !matchedExact && len(entries) == 1 && fileNumber(entries[0].item()) == fileNumber(rejected) && !isStory(rejected) {
 		first := entries[0]
 		thumb := first.ThumbURL
 		if thumb == "" && first.MediaType == store.MediaImage {

@@ -64,7 +64,7 @@ exit 0
 		{"Instagram video 2", store.PlatformInstagram, store.MediaVideo, insta, "#2", "ytdl:" + insta + "2.mp4", "yt-dlp 2", "https://cdn.test/yt-2.mp4"},
 		{"Instagram picture 2", store.PlatformInstagram, store.MediaImage, insta, "#2", site.URL + "/2.jpg", "gallery-dl 2", ""},
 		{"Instagram story", store.PlatformInstagram, store.MediaVideo, "https://www.instagram.com/stories/demo/CAR_9/", "", site.URL + "/3.mp4", "yt-dlp 1", "https://cdn.test/yt-1.mp4"},
-		{"Instagram highlight", store.PlatformInstagram, store.MediaVideo, "https://www.instagram.com/s/aGlnaA==?story_media_id=9", "", site.URL + "/3.mp4", "gallery-dl 1", ""},
+		{"Instagram highlight", store.PlatformInstagram, store.MediaVideo, "https://www.instagram.com/s/aGlnaA==?story_media_id=CAR_9", "", site.URL + "/3.mp4", "gallery-dl 1", ""},
 		{"X video 1 by yt-dlp", store.PlatformTwitter, store.MediaVideo, tweet, "", "ytdl:https://x.com/i/web/status/1", "yt-dlp 1", "https://cdn.test/yt-1.mp4"},
 		{"X video 2 by yt-dlp", store.PlatformTwitter, store.MediaVideo, tweet, "#2", "ytdl:https://x.com/i/web/status/1", "gallery-dl 2", ""},
 		{"video 2 of a page with a fragment", store.PlatformGeneric, store.MediaVideo, "https://site.test/clips#top", "#2", "https://site.test/clips/2", "gallery-dl 2", ""},
@@ -188,7 +188,7 @@ done
 // gallery-dl evaluates the filter as Python. Files of a quoted post, and IDs
 // that are no plain word, must not get through.
 func TestGalleryFilter(t *testing.T) {
-	const page = "https://x.com/demo/status/100"
+	const page, story = "https://x.com/demo/status/100", "https://www.instagram.com/stories/demo/"
 	python, err := exec.LookPath("python3")
 	if err != nil {
 		t.Skip("python3 not installed on PATH")
@@ -202,11 +202,16 @@ func TestGalleryFilter(t *testing.T) {
 		{"100_2", page + "#2", "'tweet_id': 100, 'num': 1", "False"},
 		{"100_1", page, "'tweet_id': 100, 'num': 1", "True"},
 		{"100", page, "'id': 100", "True"}, // a site that doesn't number files
+		{"clip_1", page, "'id': 'clip_1'", "True"},
 		{"C-a_r_1", page, "'post_shortcode': 'C-a_r', 'post_id': 7, 'num': 1", "True"},
 		{"'+exit()+'_1", page, "'num': 1", "True"},
+		{"1001", story + "1001/", "'post_shortcode': 'USER', 'media_id': '1001', 'num': 1", "True"},
+		{"1001", story + "1001/", "'post_shortcode': 'USER', 'media_id': '1001p', 'num': 1", "False"}, // its preview
+		{"1001p", story + "1001p/", "'post_shortcode': 'USER', 'media_id': '1001', 'num': 1", "False"},
 	} {
 		// yt-dlp's items have the address of their page as the link.
-		filter := galleryFilter(store.Item{SourceItemID: c.id, SourceURL: page, CanonicalURL: c.canonical, RemoteMediaURL: page})
+		address, _, _ := strings.Cut(c.canonical, "#")
+		filter := galleryFilter(store.Item{SourceItemID: c.id, SourceURL: address, CanonicalURL: c.canonical, RemoteMediaURL: address})
 		out, err := exec.CommandContext(t.Context(), python, "-c", "import sys; print(eval(sys.argv[1], {}, {"+c.file+"}))", filter).CombinedOutput()
 		if got := strings.TrimSpace(string(out)); err != nil || got != c.want {
 			t.Errorf("%s for %s = %s (%v), want %s", filter, c.file, got, err, c.want)
@@ -231,12 +236,20 @@ func TestFileGoneFromPost(t *testing.T) {
 		}
 	}
 
-	// yt-dlp finds nothing, but gallery-dl knows why.
-	mgr.cfg.GalleryDLBin = filepath.Join(t.TempDir(), "gallery-dl")
-	writeTool(t, mgr.cfg.GalleryDLBin, "echo login required; exit 4\n")
-	_, _, err := mgr.downloadApprovedMedia(t.Context(), store.Source{Extractor: store.ExtractorGalleryDL}, item, t.TempDir())
-	if err == nil || !strings.Contains(err.Error(), "login required") {
-		t.Errorf("downloading without a login = %v", err)
+	const nothing, fails = "", "echo $0 needs a login; exit 4\n"
+	for _, c := range []struct{ ytdlp, gallery, want string }{
+		{fails, nothing, errLinkExpired.Error()}, // the post is there, without the file
+		{nothing, fails, "gallery-dl needs a login"},
+		{fails, fails, "yt-dlp needs a login"},
+	} {
+		dir := t.TempDir()
+		mgr.cfg.YTDLPBin, mgr.cfg.GalleryDLBin = filepath.Join(dir, "yt-dlp"), filepath.Join(dir, "gallery-dl")
+		writeTool(t, mgr.cfg.YTDLPBin, c.ytdlp)
+		writeTool(t, mgr.cfg.GalleryDLBin, c.gallery)
+		_, _, err := mgr.downloadApprovedMedia(t.Context(), store.Source{Extractor: store.ExtractorGalleryDL}, item, t.TempDir())
+		if err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("yt-dlp %q, gallery-dl %q: %v, want %q", c.ytdlp, c.gallery, err, c.want)
+		}
 	}
 }
 
@@ -428,7 +441,7 @@ func testSamePostInTwoPulls(t *testing.T, fails bool) {
 		Platform: src.Platform, SourceItemID: "P_1", SourceURL: "https://www.instagram.com/p/P/", CanonicalURL: "https://www.instagram.com/p/P/",
 		MediaType: store.MediaImage, RemoteMediaURL: site.URL + "/1.png",
 	}
-	first := make(chan error)
+	first := make(chan error, 1)
 	go func() {
 		_, err := mgr.ingestDiscovered(t.Context(), src, entry)
 		first <- err
@@ -441,7 +454,8 @@ func testSamePostInTwoPulls(t *testing.T, fails bool) {
 	}()
 	select {
 	case res := <-second:
-		t.Errorf("the second pull did not wait: %+v", res)
+		close(release)
+		t.Fatalf("the second pull did not wait: %+v", res)
 	case <-arrived:
 		t.Error("the second pull downloads the post at the same time")
 	case <-time.After(100 * time.Millisecond):

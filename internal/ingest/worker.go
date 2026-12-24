@@ -1022,11 +1022,15 @@ func videoPage(item store.Item) (page string, number int, ok bool) {
 	}
 }
 
+func isStory(item store.Item) bool {
+	return strings.Contains(item.SourceURL, "instagram.com/stories/") || strings.Contains(item.SourceURL, "instagram.com/s/")
+}
+
 // namelessStory reports whether an item is an Instagram story that sift 0.7.0 or
 // older saved. All it knows is the story's position among those online then,
 // which now is another one's.
 func namelessStory(item store.Item) bool {
-	return strings.Contains(item.SourceURL, "instagram.com/stories/") && !strings.Contains(item.SourceURL, item.SourceItemID)
+	return isStory(item) && !strings.Contains(item.SourceURL, item.SourceItemID)
 }
 
 var errLinkExpired = errors.New("the link to this file expired and its post gave no new one")
@@ -1095,16 +1099,14 @@ func (m *Manager) downloadFromPost(ctx context.Context, src store.Source, item s
 			if err == nil || ResolveExtractor(src) != store.ExtractorGalleryDL {
 				return p, t, linkExpired(err)
 			}
-			if !errors.Is(err, errNoMedia) {
-				ytdlpErr = err
-			}
+			ytdlpErr = err
 		}
 	}
 	p, t, err := DownloadMediaGalleryDL(ctx, m.cfg, src, item, filepath.Join(tmpDir, "gallery-dl"))
-	if err != nil {
-		return "", "", linkExpired(cmp.Or(ytdlpErr, err))
+	if err != nil && !errors.Is(err, errNoMedia) && !errors.Is(ytdlpErr, errNoMedia) {
+		err = cmp.Or(ytdlpErr, err)
 	}
-	return p, t, nil
+	return p, t, linkExpired(err)
 }
 
 // finalizeLocalFile moves an item's file into the library and marks the item
