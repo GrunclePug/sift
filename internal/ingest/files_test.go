@@ -210,6 +210,8 @@ func TestGalleryFilter(t *testing.T) {
 		{"clip_2", page + "#2", "'id': 'clip_2', 'num': 2", "False"}, // another post
 		{"C-a_r_1", page, "'post_shortcode': 'C-a_r', 'post_id': 7, 'num': 1", "True"},
 		{"'+exit()+'_1", page, "'num': 1", "True"},
+		{"https://cdn.test/2.mp4", page + "#2", "'id': 'b', 'playlist_index': 2", "True"}, // through yt-dlp
+		{"https://cdn.test/1.mp4", page, "'id': 'b', 'playlist_index': 2", "False"},
 		{"art 100_1", page, "'id': 100, 'num': 1", "True"},
 		{"art 100_1", page, "'id': 200, 'num': 1", "False"},
 		{"art 100_1", page, "'id': 0, 'post_id': '00', 'num': 1", "False"},

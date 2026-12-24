@@ -820,7 +820,10 @@ func (m *Manager) ingestDiscovered(ctx context.Context, src store.Source, entry 
 		return ingestResult{}, err
 	}
 	known := rejected || exists
-	if old := entry.oldID(); old != "" && !known {
+	for _, old := range entry.oldIDs() {
+		if known {
+			break
+		}
 		origins, err := m.store.Origins(ctx, entry.Platform, old)
 		if err != nil {
 			return ingestResult{}, err
@@ -1047,7 +1050,10 @@ func videoPage(item store.Item) (page string, number int, ok bool) {
 	case item.Platform == store.PlatformInstagram:
 		return item.SourceURL, number, true
 	case isLinked && linked != "" && (item.Platform == store.PlatformGeneric || DetectPlatform(linked) != item.Platform):
-		return linked, 1, true // a video on another site
+		if CanonicalizeURL(item.Platform, linked) != CanonicalizeURL(item.Platform, item.SourceURL) {
+			number = 1 // the file, or a video on another site
+		}
+		return linked, number, true
 	case number > 1:
 		return "", 0, false
 	default:

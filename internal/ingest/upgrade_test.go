@@ -152,8 +152,8 @@ func TestUpgradeFrom0111(t *testing.T) {
 				t.Errorf("%s: saved is %v", entry.Title, isSaved)
 			}
 			want := key{entry.SourceItemID, entry.CanonicalURL}
-			if old := entry.oldID(); old != "" { // see TestUpgradeSites
-				want.id = old
+			if old := entry.oldIDs(); len(old) > 0 { // see TestUpgradeSites
+				want.id = old[0]
 			}
 			if name == "old" { // 0.7.0 made other IDs, so those are only known by their address
 				want.id = got.id
@@ -483,6 +483,8 @@ func TestUpgradeSites(t *testing.T) {
 	other := store.Source{CreatorID: 1, Platform: store.PlatformGeneric, InputURL: "https://other.test/list", Extractor: store.ExtractorGalleryDL}
 	const noLinks = "UPDATE items SET source_url = '', canonical_url = ''; UPDATE rejected_sources SET source_url = '', canonical_url = '';"
 	const onlyRejected = "DELETE FROM items WHERE status = 'rejected';" // as with a deleted creator
+	const noExtension = `UPDATE items SET source_url = 'https://cdn1.files.test/' || id, canonical_url = 'https://cdn1.files.test/' || id, remote_media_url = 'https://cdn1.files.test/' || id WHERE media_type = 'image';
+		UPDATE rejected_sources SET source_url = 'https://cdn1.files.test/' || id, canonical_url = 'https://cdn1.files.test/' || id, remote_media_url = 'https://cdn1.files.test/' || id WHERE media_type = 'image';`
 	const noSources = "DELETE FROM sources; UPDATE items SET source_id = NULL; UPDATE rejected_sources SET source_id = NULL;"
 
 	for _, c := range []struct {
@@ -515,6 +517,8 @@ func TestUpgradeSites(t *testing.T) {
 		{"file on another host", "", gallery, `[3, "https://new-cdn.test/9.jpg", {"category": "art", "id": 55, "num": 1, "extension": "jpg"}]`, true},
 		{"rejected file on another host", "", gallery, `[3, "https://new-cdn.test/9.jpg", {"category": "art", "id": 55, "num": 2, "extension": "jpg"}]`, true},
 		{"rejected file on another host, without the item", onlyRejected, gallery, `[3, "https://new-cdn.test/9.jpg", {"category": "art", "id": 55, "num": 2, "extension": "jpg"}]`, true},
+		{"file without an extension", noExtension, gallery, `[3, "https://new-cdn.test/9", {"category": "art", "id": 55, "num": 1, "extension": "jpg"}]`, true},
+		{"rejected file without an extension", noExtension + onlyRejected, gallery, `[3, "https://new-cdn.test/9", {"category": "art", "id": 55, "num": 2, "extension": "jpg"}]`, true},
 		{"another file of the post", "", gallery, `[3, "https://cdn1.files.test/t1/58.mp4", {"category": "art", "id": 55, "num": 3, "extension": "mp4"}]`, false},
 		{"post with another address", "", gallery, `[3, "https://new-cdn.test/9.mp4", {"category": "art", "post_url": "https://www.gallery.test/p/57", "id": 57, "num": 1, "extension": "mp4"}]`, true},
 		{"file on another site", "", other, `[3, "https://cdn1.files.test/other/1.mp4", {"category": "other", "id": 55, "num": 1, "extension": "mp4"}]`, false},

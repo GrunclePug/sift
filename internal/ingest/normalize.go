@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"unicode"
 
 	"github.com/grunclepug/sift/internal/store"
 )
@@ -180,11 +181,18 @@ func CanonicalizeURL(platform, raw string) string {
 // siteName names the site of a video for its ID: what yt-dlp calls it, on
 // whichever of its host names the video was found.
 func siteName(extractorKey, address string) string {
-	name := strings.ToLower(extractorKey)
+	name, host := strings.ToLower(extractorKey), siteHost(address)
 	switch name {
-	case "antennagrwatch", "dplay", "gedidigital", "nbcstations", "twentythreevideo", "txxx", "vgtv", "vidflex":
+	case "antennagrwatch", "dplay", "gedidigital", "nbcstations", "twentythreevideo", "vgtv", "vidflex":
 		// These serve several sites, which number their videos themselves or may do so.
-		return cmp.Or(siteHost(address), name)
+		return cmp.Or(host, name)
+	case "txxx": // so does this one, but hdzog.com and hdzog.tube are the same
+		host, _, _ = strings.Cut(host, ".")
+		return cmp.Or(host, name)
+	case "telegramembed": // every channel numbers its own posts
+		_, path, _ := strings.Cut(address, "://t.me/")
+		channel, _, _ := strings.Cut(path, "/")
+		return strings.TrimSuffix(name+"/"+strings.ToLower(channel), "/")
 	}
 	return name
 }
@@ -210,60 +218,89 @@ func siteHost(address string) string {
 		return "dailymotion.com"
 	case host == "vkvideo.ru":
 		return "vk.com"
+	case host == "youtube-nocookie.com":
+		return "youtube.com"
 	}
 	return host
 }
 
-// sameSite reports whether an item that has the old ID of an entry (see
-// DiscoveredEntry.oldID) is from the same site. source is the address of the
+// sameSite reports whether an item that has an old ID of an entry (see
+// DiscoveredEntry.oldIDs) is from the same site. source is the address of the
 // source that found the entry. If there is no telling, it isn't: a post that
 // comes up twice can be rejected, but nobody would miss one that never came up.
 func sameSite(saved store.Origin, entry DiscoveredEntry, source string) bool {
+	hasPage := saved.Address != "" && !saved.IsFile && !isFileURL(saved.Address)
 	site, part, _ := strings.Cut(entry.Site, "/")
-	if saved.Source != source && !strings.Contains(strings.ToLower(saved.Address+" "+saved.Source), part) {
+	if part != "" && !mentions(saved.Address, part) && (hasPage || saved.Source != source && !mentions(saved.Source, part)) {
 		return false
 	}
-	address := entry.SourceURL
-	if saved.Address == "" {
-		address = "" // only the sources can be compared
+
+	// If gallery-dl gave no address of the post, there is only that of the file,
+	// which can be on any host. The site then is the one of the source.
+	host, entryHost := siteHost(saved.Address), siteHost(entry.SourceURL)
+	if saved.Source != "" && !hasPage {
+		host = siteHost(saved.Source)
 	}
-	host := pageHost(saved.Address, saved.Source)
+	entryIsFile := entry.isFile()
+	if source != "" && (saved.Address == "" || entryIsFile) {
+		entryHost = siteHost(source)
+	}
 	if host == "" {
 		return false
 	}
-	if host == pageHost(address, source) || isNamed(host, site) || isNamed(siteHost(saved.Address), site) {
+	extractor := entry.Extractor
+	if !strings.EqualFold(extractor, site) {
+		extractor = "" // it serves several sites
+	}
+	if host == entryHost || strings.HasSuffix(host, "."+entryHost) || isNamed(host, site, extractor) || isNamed(siteHost(saved.Address), site, extractor) {
 		return true
 	}
-	return saved.Source == "" && isFileURL(saved.Address) && isFileURL(entry.SourceURL) &&
-		fileServer(saved.Address) == fileServer(entry.SourceURL)
+	return saved.Source == "" && !hasPage && entryIsFile && fileServer(saved.Address) == fileServer(entry.SourceURL)
+}
+
+// mentions reports whether an address names a user, blog or the like. A number
+// can be part of a name there, as in vk.com/id123.
+func mentions(address, name string) bool {
+	separates := func(r rune) bool { return strings.ContainsRune("/?&=:#", r) }
+	if number := strings.TrimPrefix(name, "-"); strings.Trim(number, "0123456789") == "" {
+		name, separates = number, func(r rune) bool { return r < '0' || r > '9' }
+	}
+	return strings.HasPrefix(siteHost(address), name+".") || slices.Contains(strings.FieldsFunc(strings.ToLower(address), separates), name)
 }
 
 // isNamed reports whether a host belongs to the site that yt-dlp or gallery-dl
-// has this name for: clips.twitch.tv is TwitchClips, xhamster2.com XHamster.
-func isNamed(host, site string) bool {
+// has this name for. yt-dlp has several extractors for some sites: TwitchVod and
+// TwitchClips are both twitch.tv.
+func isNamed(host, site, extractor string) bool {
 	labels := strings.Split(host, ".")
-	labels = labels[:len(labels)-1]
+	if len(labels) > 1 {
+		labels = labels[:len(labels)-1]
+	}
 	for len(labels) > 1 && slices.Contains([]string{"co", "com", "net", "org"}, labels[len(labels)-1]) {
 		labels = labels[:len(labels)-1] // as in example.co.uk
 	}
-	if len(labels) == 0 {
-		return host == site
+	name := strings.ReplaceAll(labels[len(labels)-1], "-", "")
+	switch name {
+	case "bilibili", "discovery", "discoveryplus", "nova", "rule34", "sbs", "tlc":
+		return false // different sites, depending on the rest of the host name
+	case "pornhubpremium":
+		name = "pornhub"
+	case "redd":
+		name = "reddit"
+	case "sankakucomplex":
+		name = "sankaku"
+	case "tiktokcdn", "tiktokcdnus", "tiktokv":
+		name = "tiktok"
 	}
-	name, site := strings.ReplaceAll(labels[len(labels)-1], "-", ""), strings.ReplaceAll(site, "-", "")
-	if min(len(name), len(site)) < 4 || strings.Contains(site, ".") {
-		return name == site
+	site = strings.ReplaceAll(site, "-", "")
+	if name == site {
+		return true
 	}
-	return strings.HasPrefix(name, site) || strings.HasPrefix(site, name)
-}
-
-// pageHost returns the host of the site that has a post. If gallery-dl gave no
-// address of the post, address is the file, which can be on any host. The site
-// then is the one of the source.
-func pageHost(address, source string) string {
-	if source != "" && (address == "" || isFileURL(address)) {
-		return siteHost(source)
+	name = strings.TrimRight(name, "0123456789") // as in xhamster2.com
+	if name == site {
+		return true
 	}
-	return siteHost(address)
+	return len(name) > 4 && len(extractor) > len(name) && strings.EqualFold(extractor[:len(name)], name) && unicode.IsUpper(rune(extractor[len(name)]))
 }
 
 // fileServer returns the host of a file without the number of the server, as in

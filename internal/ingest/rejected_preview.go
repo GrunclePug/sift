@@ -182,7 +182,7 @@ func (m *Manager) resolvePostPreviews(ctx context.Context, rej store.RejectedSou
 		if thumb == "" {
 			continue
 		}
-		for _, id := range []string{e.SourceItemID, e.oldID()} {
+		for _, id := range append(e.oldIDs(), e.SourceItemID) {
 			m.putCachedPreview(rej.SourceURL, id, cachedPreview{
 				ThumbURL:       thumb,
 				RemoteMediaURL: e.RemoteMediaURL,
