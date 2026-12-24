@@ -165,6 +165,26 @@ func TestStoriesKeepTheirIdentity(t *testing.T) {
 	}
 }
 
+// Stories come oldest first. The known ones count as one post, so that a pull
+// doesn't stop before it gets to the new ones.
+func TestPullReachesNewStories(t *testing.T) {
+	r := newPullRig(t, store.Source{Platform: store.PlatformInstagram, InputURL: "https://www.instagram.com/stories/demo/"})
+	r.mgr.incrementalStopPosts = 2
+	tool := func(ids string) string {
+		return `for arg; do [ "$arg" = --version ] && exit; done
+for id in ` + ids + `; do
+  n=$((n+1))
+  echo '[3, "ytdl:https://cdn.test/'$id'.mp4", {"type": "story", "post_url": "https://www.instagram.com/stories/demo/", "post_shortcode": "USER", "media_id": "'$id'", "num": '$n', "extension": "mp4"}]'
+done
+`
+	}
+	r.pull(tool("1001 1002 1003"))
+	job, _ := r.pull(tool("1001 1002 1003 1004"))
+	if items, total, err := r.st.ListItems(t.Context(), store.ItemFilter{}); err != nil || total != 4 {
+		t.Errorf("the queue has %d stories, want 4 (%v, %s): %+v", total, err, job.Message, items)
+	}
+}
+
 // gallery-dl evaluates the filter as Python. Files of a quoted post, and IDs
 // that are no plain word, must not get through.
 func TestGalleryFilter(t *testing.T) {
@@ -185,7 +205,8 @@ func TestGalleryFilter(t *testing.T) {
 		{"C-a_r_1", page, "'post_shortcode': 'C-a_r', 'post_id': 7, 'num': 1", "True"},
 		{"'+exit()+'_1", page, "'num': 1", "True"},
 	} {
-		filter := galleryFilter(store.Item{SourceItemID: c.id, SourceURL: page, CanonicalURL: c.canonical})
+		// yt-dlp's items have the address of their page as the link.
+		filter := galleryFilter(store.Item{SourceItemID: c.id, SourceURL: page, CanonicalURL: c.canonical, RemoteMediaURL: page})
 		out, err := exec.CommandContext(t.Context(), python, "-c", "import sys; print(eval(sys.argv[1], {}, {"+c.file+"}))", filter).CombinedOutput()
 		if got := strings.TrimSpace(string(out)); err != nil || got != c.want {
 			t.Errorf("%s for %s = %s (%v), want %s", filter, c.file, got, err, c.want)
@@ -209,6 +230,14 @@ func TestFileGoneFromPost(t *testing.T) {
 			t.Errorf("downloading with %s = %v, want errLinkExpired", extractor, err)
 		}
 	}
+
+	// yt-dlp finds nothing, but gallery-dl knows why.
+	mgr.cfg.GalleryDLBin = filepath.Join(t.TempDir(), "gallery-dl")
+	writeTool(t, mgr.cfg.GalleryDLBin, "echo login required; exit 4\n")
+	_, _, err := mgr.downloadApprovedMedia(t.Context(), store.Source{Extractor: store.ExtractorGalleryDL}, item, t.TempDir())
+	if err == nil || !strings.Contains(err.Error(), "login required") {
+		t.Errorf("downloading without a login = %v", err)
+	}
 }
 
 // Approving a rejected item takes its link from the preview, so that must not be
@@ -216,13 +245,14 @@ func TestFileGoneFromPost(t *testing.T) {
 func TestRejectedPreviewOfGoneFile(t *testing.T) {
 	const post = "https://www.instagram.com/p/CAR/"
 	for _, c := range []struct {
-		name, address string
-		files         int
-		want          bool
+		name, address, number string
+		files                 int
+		want                  bool
 	}{
-		{"post with one file", post, 1, true},
-		{"post with other files", post, 2, false},
-		{"stories", "https://www.instagram.com/stories/demo/", 1, false},
+		{"post with one file", post, "", 1, true},
+		{"post with other files", post, "", 2, false},
+		{"file 2 of a post that has one now", post, "#2", 1, false},
+		{"stories", "https://www.instagram.com/stories/demo/", "", 1, false},
 	} {
 		mgr, _ := reviewSetup(t, "", "")
 		mgr.cfg.GalleryDLBin = filepath.Join(t.TempDir(), "gallery-dl")
@@ -231,7 +261,7 @@ func TestRejectedPreviewOfGoneFile(t *testing.T) {
 			script += fmt.Sprintf(`echo '[3, "https://cdn.test/%d.jpg", {"post_shortcode": "NEW", "num": %d, "extension": "jpg"}]'`+"\n", n, n+1)
 		}
 		writeTool(t, mgr.cfg.GalleryDLBin, script)
-		rej := store.RejectedSource{Platform: store.PlatformInstagram, SourceItemID: "OLD_1", SourceURL: c.address}
+		rej := store.RejectedSource{Platform: store.PlatformInstagram, SourceItemID: "OLD_1", SourceURL: c.address, CanonicalURL: c.address + c.number}
 		if err := mgr.resolvePostPreviews(t.Context(), rej); err != nil {
 			t.Fatal(err)
 		}

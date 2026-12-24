@@ -737,6 +737,7 @@ func decodeGalleryDLEvent(raw json.RawMessage, platform, fallbackURL, mediaTypeH
 	}
 
 	baseID := stringField(meta, postIDFields...)
+	postKey := baseID
 	num := intField(meta, "num", "index")
 	// A story is counted among those that are online now, so its number changes.
 	// It has an ID and an address of its own.
@@ -781,7 +782,7 @@ func decodeGalleryDLEvent(raw json.RawMessage, platform, fallbackURL, mediaTypeH
 	return DiscoveredEntry{
 		Platform:        platform,
 		SourceItemID:    itemID,
-		PostKey:         baseID,
+		PostKey:         postKey,
 		SourceURL:       postURL,
 		CanonicalURL:    canonical,
 		Title:           title,
@@ -912,7 +913,8 @@ func ytdlpNumberArgs(number int) []string {
 // all that gallery-dl finds at the address of its post. It returns "" if there
 // can only be one.
 func galleryFilter(item store.Item) string {
-	if item.SourceURL == item.RemoteMediaURL {
+	ext := extFromURLOrDefault(item.SourceURL, "")
+	if item.SourceURL == item.RemoteMediaURL && (media.IsSupportedImageExt(ext) || media.IsSupportedVideoExt(ext)) {
 		return ""
 	}
 	number := strconv.Itoa(fileNumber(item))

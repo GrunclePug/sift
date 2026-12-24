@@ -1095,7 +1095,9 @@ func (m *Manager) downloadFromPost(ctx context.Context, src store.Source, item s
 			if err == nil || ResolveExtractor(src) != store.ExtractorGalleryDL {
 				return p, t, linkExpired(err)
 			}
-			ytdlpErr = err
+			if !errors.Is(err, errNoMedia) {
+				ytdlpErr = err
+			}
 		}
 	}
 	p, t, err := DownloadMediaGalleryDL(ctx, m.cfg, src, item, filepath.Join(tmpDir, "gallery-dl"))
