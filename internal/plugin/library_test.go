@@ -100,7 +100,8 @@ func TestManageLibrary(t *testing.T) {
 	}
 
 	h.expect("category/1", "delete-category/1", nil, pageLibrary, "Art")
-	h.refuse(pageLibrary, "delete-category/1", nil, "not found")
+	h.refuse(pageLibrary, "delete-category/1", nil, "gone by now")
+	h.expect("defaults/1", "default-category/1/1/1", nil, "defaults/1", "Categories of Alicia")
 	err := h.call(sp.MethodActionExecute, sp.ActionExecuteParams{ActionID: "edit_selected", JobID: "j", ItemKeys: []string{rejectedKey(id, 1)}}, nil)
 	if err == nil || !strings.Contains(err.Error(), "select items") {
 		t.Errorf("editing a rejected item: %v", err)
@@ -153,7 +154,7 @@ func TestJobsInPanel(t *testing.T) {
 	}{
 		{store.Job{Kind: store.JobKindPull, CreatorName: "Alice", SourceID: 1, Status: store.JobRunning}, "Pull: Alice", "running info"},
 		{store.Job{Kind: store.JobKindPull, CreatorName: "Alice", Status: store.JobCompleted, ErrorMessage: "login required"}, "Link: Alice", "incomplete warning"},
-		{store.Job{Kind: store.JobKindDownload, ItemTitle: strings.Repeat("a", 99), Status: store.JobFailed}, "Download: " + strings.Repeat("a", 21) + "…", "failed error"},
+		{store.Job{Kind: store.JobKindDownload, ItemTitle: "a\n" + strings.Repeat("a", 99), Status: store.JobFailed}, "Download: a " + strings.Repeat("a", 19) + "…", "failed error"},
 		{store.Job{Kind: store.JobKindIndex, Status: store.JobCompleted}, "Look for duplicates", "done "},
 		{store.Job{Kind: store.JobKindDownload, ItemTitle: strings.Repeat("字", 12), Status: store.JobQueued}, "Download: " + strings.Repeat("字", 10) + "…", "queued "},
 	} {

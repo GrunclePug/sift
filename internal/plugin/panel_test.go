@@ -159,9 +159,9 @@ func TestManageCreators(t *testing.T) {
 	}
 	press("link/2", "", nil, "link/2", "Save one link")
 	refuse("link/2", "pull-link/2", nil, "URL is required")
-	refuse(pageReview, "pull-link/99", form{"link": "https://example.test/1"}, "not found")
+	refuse(pageReview, "pull-link/99", form{"link": "https://example.test/1"}, "gone by now")
 	press("edit/2", "delete-creator/2", nil, pageCreators, "Alice")
-	refuse(pageCreators, "delete-creator/2", nil, "not found")
+	refuse(pageCreators, "delete-creator/2", nil, "gone by now")
 }
 
 // maxOptions is how many the viewer accepts in a select.

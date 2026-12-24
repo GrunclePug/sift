@@ -14,7 +14,7 @@ import (
 
 const (
 	// How many categories a page has room for, as a list and as buttons.
-	shownCategories = 8
+	shownCategories = 6
 	shownChips      = 9
 
 	maxChipText = 20

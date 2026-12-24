@@ -15,11 +15,21 @@ const (
 	listedJobs = 8 // on one page
 )
 
-// jobsPage lists what sift did lately, newest first, and what it needs for it.
+// jobsPage lists what sift is doing, then what it did lately, newest first, and
+// what it needs for it.
 func (p *panel) jobsPage(ctx context.Context, at int) ([]widget, error) {
-	jobs, err := p.lib.Store.ListJobs(ctx, recentJobs)
+	jobs, err := p.lib.Store.ListActiveJobs(ctx)
 	if err != nil {
 		return nil, err
+	}
+	recent, err := p.lib.Store.ListJobs(ctx, recentJobs)
+	if err != nil {
+		return nil, err
+	}
+	for _, job := range recent {
+		if job.Status != store.JobRunning && job.Status != store.JobQueued {
+			jobs = append(jobs, job)
+		}
 	}
 	var page []widget
 	if len(jobs) == 0 {

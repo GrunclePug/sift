@@ -270,6 +270,7 @@ impl Panel {
                 if moved {
                     self.since_moved = -TICK;
                     self.arranged = false;
+                    self.next.clear();
                 }
                 if old.is_none_or(|old| old.form() != view.form()) {
                     self.edits.clear();
@@ -894,6 +895,12 @@ mod tests {
                 next => assert!(next.is_none() && !opens, "{next:?}"),
             }
         }
+        panel.working = false;
+        click(&mut panel, "Edit");
+        panel.acted(7);
+        answer(&mut panel, true, &json!({"page": "jobs", "widgets": []}));
+        let next = panel.action_finished(7, true);
+        assert_eq!(next, None, "it takes the user off the page they went to");
     }
 
     #[test]

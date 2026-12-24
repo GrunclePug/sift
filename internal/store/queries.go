@@ -137,7 +137,7 @@ func (s *Store) UpdateCreator(ctx context.Context, id int64, name, notes string,
 	}
 	for _, catID := range categoryIDs {
 		if _, err := tx.ExecContext(ctx,
-			`INSERT OR IGNORE INTO creator_categories (creator_id, category_id) VALUES (?, ?)`,
+			`INSERT OR IGNORE INTO creator_categories (creator_id, category_id) SELECT ?, id FROM categories WHERE id = ?`,
 			id, catID,
 		); err != nil {
 			_ = tx.Rollback()

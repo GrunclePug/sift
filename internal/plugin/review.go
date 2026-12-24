@@ -2,10 +2,12 @@ package plugin
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
 
+	"github.com/grunclepug/sift/internal/ingest"
 	"github.com/grunclepug/sift/internal/store"
 	"github.com/grunclepug/sift/internal/views"
 )
@@ -68,7 +70,7 @@ func (p *panel) reviewPage(ctx context.Context) ([]widget, error) {
 		page = append(page, text(short(jobs[0].Message, maxJobText)))
 	}
 	if len(jobs) > 1 {
-		page = append(page, open(fmt.Sprintf("Recent jobs (%d active)", len(jobs)), pageJobs))
+		page = append(page, open(fmt.Sprintf("Show all %d jobs", len(jobs)), pageJobs))
 	}
 	return page, nil
 }
@@ -104,10 +106,13 @@ func (p *panel) kindsPage(ctx context.Context, status string) ([]widget, error) 
 			count += " of " + strconv.Itoa(total)
 		}
 		kind := chunk.Platform + "/" + chunk.MediaType
+		question := "Approve " + plural(len(ids), "item") + "?"
+		if status == store.StatusFailed {
+			question = "Try " + plural(len(ids), "item") + " again?"
+		}
 		page = append(page,
 			widget{Kind: "hidden", Name: kind, Value: names(ids)},
-			button(views.ChunkLabel(chunk.Platform, chunk.MediaType)+" ("+count+")", "approve-kind/"+status+"/"+kind).
-				confirm("Approve "+plural(len(ids), "item")+"?"))
+			button(views.ChunkLabel(chunk.Platform, chunk.MediaType)+" ("+count+")", "approve-kind/"+status+"/"+kind).confirm(question))
 	}
 	if status == store.StatusPending {
 		counts, err := p.lib.Store.Counts(ctx)
@@ -159,6 +164,9 @@ func (p *panel) approveKind(ctx context.Context, status, platform, mediaType str
 		if err == nil && len(items) > 0 {
 			_, err = p.lib.Manager.ApproveItem(ctx, id, nil, false)
 		}
+		if errors.Is(err, ingest.ErrDecided) {
+			continue
+		}
 		if err != nil {
 			failed = err
 			continue
@@ -171,6 +179,9 @@ func (p *panel) approveKind(ctx context.Context, status, platform, mediaType str
 	}
 	if failed != nil {
 		return outcome{}, fmt.Errorf("approved %s: %w", done, failed)
+	}
+	if status == store.StatusFailed {
+		return outcome{notice: "Trying " + done + " again"}, nil
 	}
 	return outcome{notice: "Approved " + done}, nil
 }

@@ -120,7 +120,7 @@ func (p *panel) defaultsPage(ctx context.Context, id int64, at int) ([]widget, e
 		with[category.ID] = 1
 	}
 	return append([]widget{
-		heading(join(pageEdit, id), creator.Name),
+		heading(join(pageEdit, id), "Categories of "+creator.Name),
 		text("New items from this creator start with the categories that are on."),
 	}, chips(categories, at, 1, with,
 		func(at int) string { return join(join(pageDefaults, id), int64(at)) },
@@ -370,9 +370,11 @@ func sourceName(src store.Source) string {
 	return short(views.PlatformLabel(src.Platform)+" @"+strings.TrimPrefix(handle, "@"), maxNameText)
 }
 
-// short cuts text to at most the width of n characters. Those of Chinese,
-// Japanese and Korean, and emoji, are about twice as wide as others.
+// short puts text on one line and cuts it to at most the width of n characters.
+// Those of Chinese, Japanese and Korean, and emoji, are about twice as wide as
+// others.
 func short(text string, n int) string {
+	text = strings.Join(strings.Fields(text), " ")
 	end, width := 0, 0
 	for at, char := range text {
 		if width < n {

@@ -139,6 +139,9 @@ func (p *panel) answer(ctx context.Context, in panelRequest) (panelView, error) 
 		out, err := p.press(context.WithoutCancel(ctx), in)
 		if err != nil {
 			view.Notice, view.Failed = err.Error(), true
+			if errors.Is(err, store.ErrNotFound) {
+				view.Notice = "that is gone by now"
+			}
 		} else {
 			view.Notice, view.Saved = out.notice, out.saved
 			if out.page != "" {
