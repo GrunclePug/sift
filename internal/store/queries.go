@@ -736,8 +736,8 @@ func (s *Store) ListItems(ctx context.Context, f ItemFilter) ([]Item, int, error
 		orderBy = ` ORDER BY LOWER(i.title) ASC, i.id ASC`
 	case "creator":
 		orderBy = ` ORDER BY LOWER(c.name) ASC, COALESCE(NULLIF(i.published_at, ''), i.fetched_at) DESC, i.id DESC`
-	case "fetched":
-		orderBy = ` ORDER BY i.fetched_at DESC, i.id DESC`
+	case "fetched": // after what still needs a decision comes what is downloading
+		orderBy = ` ORDER BY i.status = 'downloading' ASC, i.fetched_at DESC, i.id DESC`
 	case "id":
 		orderBy = ` ORDER BY i.id ASC`
 	case "tried": // the longest ago first
@@ -1197,12 +1197,15 @@ func (s *Store) FinishJob(ctx context.Context, jobID int64, status string, disco
 	return err
 }
 
-// ListJobs returns recent jobs newest first.
+// ListJobs returns recent jobs newest first, after those that are running: with
+// many downloads waiting, the newest ones are all queued.
 func (s *Store) ListJobs(ctx context.Context, limit int) ([]Job, error) {
 	if limit <= 0 {
 		limit = 50
 	}
-	return s.listJobs(ctx, `ORDER BY j.id DESC LIMIT ?`, limit)
+	return s.listJobs(ctx, `
+		WHERE j.id IN (SELECT id FROM jobs ORDER BY status = ? DESC, id DESC LIMIT ?)
+		ORDER BY j.status = ? DESC, j.id DESC`, JobRunning, limit, JobRunning)
 }
 
 // GetJob loads a job by ID.

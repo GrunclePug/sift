@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 )
@@ -829,5 +830,65 @@ func TestUpdateSourceAsksForFullPull(t *testing.T) {
 		check("between pulls")
 		finishPull()
 		check("during a pull")
+	}
+}
+
+// A page shows only so many items and jobs. What it is there for comes first,
+// however many downloads wait.
+func TestWaitingDownloadsComeLast(t *testing.T) {
+	st := openTestStore(t)
+	creator, err := st.CreateCreator(t.Context(), "Demo", "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"pending", "failed", "running", "queued1", "queued2"} {
+		link := "https://x.com/demo/status/" + name
+		item, _, err := st.InsertPendingItem(t.Context(), UpsertItemInput{
+			CreatorID: creator.ID, Platform: PlatformTwitter, SourceItemID: name, SourceURL: link, CanonicalURL: link, Title: name, MediaType: MediaVideo,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if name == "failed" {
+			err = st.MarkItemFailed(t.Context(), item.ID, "gone")
+		} else if name != "pending" {
+			err = st.MarkItemDownloading(t.Context(), item.ID, nil, false)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		job, err := st.CreateJob(t.Context(), JobKindDownload, creator.ID, 0, item.ID, name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if name == "running" {
+			if err := st.StartJob(t.Context(), job, name); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+
+	items, _, err := st.ListItems(t.Context(), ItemFilter{Sort: "fetched", Limit: 3})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, item := range items {
+		got = append(got, item.Title)
+	}
+	if want := []string{"failed", "pending", "queued2"}; !slices.Equal(got, want) {
+		t.Errorf("the queue starts with %v, want %v", got, want)
+	}
+
+	jobs, err := st.ListJobs(t.Context(), 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got = nil
+	for _, job := range jobs {
+		got = append(got, job.Message)
+	}
+	if want := []string{"running", "queued2", "queued1"}; !slices.Equal(got, want) {
+		t.Errorf("the jobs start with %v, want %v", got, want)
 	}
 }
