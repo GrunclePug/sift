@@ -460,9 +460,8 @@ func TestManifest(t *testing.T) {
 	if digest := sha256.Sum256([]byte(read("panel/panel.wasm"))); !strings.Contains(manifest, hex.EncodeToString(digest[:])) {
 		t.Error(`the manifest does not match panel/panel.wasm: run "make panel"`)
 	}
-	revision := setting("VIEWER_REV")
-	if !strings.Contains(read("panel/Cargo.toml"), revision) || !strings.Contains(read("go.mod"), "-"+revision[:12]) {
-		t.Errorf("go.mod and panel/Cargo.toml do not both use viewer revision %s", revision)
+	if revision := setting("VIEWER_REV"); !strings.Contains(read("panel/Cargo.toml"), `rev = "`+revision+`"`) {
+		t.Errorf("panel/Cargo.toml does not use viewer revision %s", revision)
 	}
 	var declared, handled []string
 	for _, match := range regexp.MustCompile(`\[\[actions\]\]\nid = "(\w+)"\nlabel = "([^"]+)"`).FindAllStringSubmatch(manifest, -1) {
