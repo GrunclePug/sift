@@ -72,7 +72,7 @@ type Manager struct {
 	mu            sync.Mutex
 	activeSources map[int64]bool
 	activeItems   map[int64]bool
-	ingesting     map[string]bool // platform and item ID of posts being saved
+	ingesting     map[string]chan struct{} // by platform and item ID, closed once saved
 	activeIndex   bool
 	closed        bool
 
@@ -94,7 +94,7 @@ func NewManager(st *store.Store, cfg config.Config, logger *slog.Logger) *Manage
 		tasks:           make(chan workerTask, 256),
 		activeSources:   make(map[int64]bool),
 		activeItems:     make(map[int64]bool),
-		ingesting:       make(map[string]bool),
+		ingesting:       make(map[string]chan struct{}),
 		previewCache:    make(map[string]cachedPreview),
 		previewInflight: make(map[string]chan struct{}),
 	}
@@ -793,18 +793,28 @@ func (m *Manager) runPullSingleURL(ctx context.Context, task workerTask) {
 //   - Videos/Shorts cache only a lightweight thumbnail unless src.StageVideos is true.
 func (m *Manager) ingestDiscovered(ctx context.Context, src store.Source, entry DiscoveredEntry) (ingestResult, error) {
 	// Two pulls can meet the same post, and would use the same file for it.
-	key := entry.Platform + " " + entry.SourceItemID
-	m.mu.Lock()
-	taken := m.ingesting[key]
-	m.ingesting[key] = true
-	m.mu.Unlock()
-	if taken {
-		return ingestResult{skipped: true, alreadyTracked: true}, nil
+	key, saved := entry.Platform+" "+entry.SourceItemID, make(chan struct{})
+	for {
+		m.mu.Lock()
+		other := m.ingesting[key]
+		if other == nil {
+			m.ingesting[key] = saved
+		}
+		m.mu.Unlock()
+		if other == nil {
+			break
+		}
+		select {
+		case <-other:
+		case <-ctx.Done():
+			return ingestResult{}, ctx.Err()
+		}
 	}
 	defer func() {
 		m.mu.Lock()
 		delete(m.ingesting, key)
 		m.mu.Unlock()
+		close(saved)
 	}()
 
 	rejected, exists, err := m.store.IsRejectedOrTracked(ctx, entry.Platform, entry.SourceItemID, entry.SourceURL, entry.CanonicalURL)
@@ -966,6 +976,7 @@ func (m *Manager) runDownloadItem(ctx context.Context, jobID, itemID, replaceIte
 		_ = m.store.FinishJob(ctx, jobID, store.JobFailed, 0, 0, 0, "Finalize failed", err.Error())
 		return
 	}
+	ctx = context.WithoutCancel(ctx) // the item is approved, so its copy has to go
 	m.retireReplaced(ctx, replaceItemID, itemID)
 	_ = m.store.FinishJob(ctx, jobID, store.JobCompleted, 0, 0, 1, fmt.Sprintf("Approved and downloaded %s", item.Title), "")
 }
@@ -997,20 +1008,36 @@ func videoPage(item store.Item) (page string, number int, ok bool) {
 	number = fileNumber(item)
 	linked, isLinked := strings.CutPrefix(item.RemoteMediaURL, "ytdl:")
 	switch {
-	case item.Platform == store.PlatformInstagram && !strings.Contains(item.SourceURL, "/stories/"):
+	case namelessStory(item), strings.Contains(item.SourceURL, "instagram.com/s/"):
+		return "", 0, false // yt-dlp can't pick one story of a highlight
+	case item.Platform == store.PlatformInstagram:
 		return item.SourceURL, number, true
-	case isLinked && linked != "" && item.Platform != store.PlatformInstagram:
-		return linked, 0, true // a video on another site
+	case isLinked && linked != "" && (item.Platform == store.PlatformGeneric || DetectPlatform(linked) != item.Platform):
+		return linked, 1, true // a video on another site
 	case number > 1:
 		return "", 0, false
-	case item.Platform == store.PlatformTwitter:
-		return item.SourceURL, number, true
 	default:
-		return firstNonEmpty(item.SourceURL, item.RemoteMediaURL), 0, true
+		return firstNonEmpty(item.SourceURL, item.RemoteMediaURL), 1, true
 	}
 }
 
+// namelessStory reports whether an item is an Instagram story that sift 0.7.0 or
+// older saved. All it knows is the story's position among those online then,
+// which now is another one's.
+func namelessStory(item store.Item) bool {
+	return strings.Contains(item.SourceURL, "instagram.com/stories/") && !strings.Contains(item.SourceURL, item.SourceItemID)
+}
+
 var errLinkExpired = errors.New("the link to this file expired and its post gave no new one")
+
+// linkExpired explains an error of an extractor that found no file, because the
+// post doesn't have the item's file anymore.
+func linkExpired(err error) error {
+	if errors.Is(err, errNoMedia) {
+		return fmt.Errorf("%w (%w)", errLinkExpired, err)
+	}
+	return err
+}
 
 // freshMediaURL looks an item's post up again for a new link to the item's own
 // file, since such links expire while an item waits. It returns "" if there is
@@ -1057,19 +1084,22 @@ func downloadOwnFile(ctx context.Context, item store.Item, link, dir string) (st
 // downloadFromPost has yt-dlp or gallery-dl download an item from the address of
 // its post, which may hold other files too.
 func (m *Manager) downloadFromPost(ctx context.Context, src store.Source, item store.Item, tmpDir string) (string, string, error) {
+	if namelessStory(item) {
+		return "", "", errLinkExpired
+	}
 	var ytdlpErr error
 	if item.MediaType != store.MediaImage {
 		if page, number, ok := videoPage(item); ok {
 			p, t, err := DownloadVideoYTDLP(ctx, m.cfg, src, page, number, filepath.Join(tmpDir, "yt-dlp"))
 			if err == nil || ResolveExtractor(src) != store.ExtractorGalleryDL {
-				return p, t, err
+				return p, t, linkExpired(err)
 			}
 			ytdlpErr = err
 		}
 	}
-	p, t, err := DownloadMediaGalleryDL(ctx, m.cfg, src, item.SourceURL, fileNumber(item), filepath.Join(tmpDir, "gallery-dl"))
+	p, t, err := DownloadMediaGalleryDL(ctx, m.cfg, src, item, filepath.Join(tmpDir, "gallery-dl"))
 	if err != nil {
-		return "", "", cmp.Or(ytdlpErr, err)
+		return "", "", linkExpired(cmp.Or(ytdlpErr, err))
 	}
 	return p, t, nil
 }
@@ -1118,6 +1148,9 @@ func (m *Manager) finalizeLocalFile(ctx context.Context, item store.Item, srcAbs
 		shaHex, phash,
 		categoryIDs, replaceCats,
 	); err != nil {
+		if thumbRel != item.ThumbPath && thumbRel != libRel {
+			_ = media.RemoveRel(m.cfg.MediaDir, thumbRel)
+		}
 		return store.Item{}, errors.Join(err, media.MoveFile(libAbs, srcAbsPath))
 	}
 

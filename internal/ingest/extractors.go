@@ -6,6 +6,7 @@ import (
 	"cmp"
 	"context"
 	_ "embed"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -16,6 +17,7 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -734,17 +736,28 @@ func decodeGalleryDLEvent(raw json.RawMessage, platform, fallbackURL, mediaTypeH
 		}
 	}
 
-	baseID := stringField(meta, "tweet_id", "post_shortcode", "shortcode", "media_id", "post_id", "id")
+	baseID := stringField(meta, postIDFields...)
+	num := intField(meta, "num", "index")
+	// A story is counted among those that are online now, so its number changes.
+	// It has an ID and an address of its own.
+	story := ""
+	if platform == store.PlatformInstagram && (rawType == "story" || rawType == "highlight") {
+		if story = stringField(meta, "media_id"); story != "" {
+			baseID, num = story, 0
+		}
+	}
 	if baseID == "" {
 		baseID = CanonicalizeURL(platform, cleanAssetURL)
 	}
-	num := intField(meta, "num", "index")
 	itemID := baseID
 	if num > 0 {
 		itemID = fmt.Sprintf("%s_%d", baseID, num)
 	}
 
 	postURL := buildGalleryPostURL(platform, meta, baseID, cleanAssetURL, fallbackURL)
+	if story != "" {
+		postURL = storyURL(postURL, story)
+	}
 	canonical := CanonicalizeURL(platform, postURL)
 	if num > 1 && canonical != "" {
 		canonical = fmt.Sprintf("%s#%d", canonical, num)
@@ -805,6 +818,19 @@ func boolField(m map[string]any, keys ...string) bool {
 		}
 	}
 	return false
+}
+
+// postIDFields are the names gallery-dl's extractors use for the ID of a post.
+var postIDFields = []string{"tweet_id", "post_shortcode", "shortcode", "media_id", "post_id", "id"}
+
+// storyURL returns the address of one Instagram story, given the address of all
+// stories of its user or highlight.
+func storyURL(all, id string) string {
+	if _, highlight, ok := strings.Cut(all, "/stories/highlights/"); ok {
+		share := base64.URLEncoding.EncodeToString([]byte("highlight:" + strings.Trim(highlight, "/")))
+		return "https://www.instagram.com/s/" + share + "?story_media_id=" + id
+	}
+	return strings.TrimSuffix(all, "/") + "/" + id + "/"
 }
 
 func buildGalleryPostURL(platform string, meta map[string]any, baseID, assetURL, fallbackURL string) string {
@@ -870,41 +896,63 @@ func DownloadVideoYTDLP(ctx context.Context, cfg config.Config, src store.Source
 	return findDownloadedFiles(tempDir)
 }
 
-// ytdlpNumberArgs makes yt-dlp take one video of a post: the one at number, or
-// the only one if number is 0.
+// ytdlpNumberArgs makes yt-dlp take one video of a post, counting from 1.
 func ytdlpNumberArgs(number int) []string {
-	switch number {
-	case 0:
-		return []string{"--no-playlist"}
-	case 1:
-		return []string{"--playlist-items", "1"}
-	default:
+	n := strconv.Itoa(number)
+	args := []string{"--no-playlist", "--playlist-items", n}
+	if number > 1 {
 		// yt-dlp ignores --playlist-items if it finds a single video, which would
 		// not be this one.
-		n := strconv.Itoa(number)
-		return []string{"--playlist-items", n, "--match-filters", "playlist_index=" + n}
+		args = append(args, "--match-filters", "playlist_index="+n)
 	}
+	return args
 }
 
-// DownloadMediaGalleryDL downloads the file at number of the post at targetURL
-// into tempDir via gallery-dl.
-func DownloadMediaGalleryDL(ctx context.Context, cfg config.Config, src store.Source, targetURL string, number int, tempDir string) (mediaPath string, thumbPath string, err error) {
+// galleryFilter returns the condition, in Python, for the file of an item among
+// all that gallery-dl finds at the address of its post. It returns "" if there
+// can only be one.
+func galleryFilter(item store.Item) string {
+	if item.SourceURL == item.RemoteMediaURL {
+		return ""
+	}
+	number := strconv.Itoa(fileNumber(item))
+	filter := "(locals().get('num') or locals().get('index') or 1) == " + number
+	// A post can bring the files of another one along, such as a quoted one.
+	post, ok := strings.CutSuffix(item.SourceItemID, "_"+number)
+	if ok && plainID.MatchString(post) {
+		var id []string
+		for _, field := range postIDFields {
+			id = append(id, "locals().get('"+field+"')")
+		}
+		filter += " and str(" + strings.Join(id, " or ") + ") == '" + post + "'"
+	}
+	return filter
+}
+
+var plainID = regexp.MustCompile(`^[\w-]+$`)
+
+// DownloadMediaGalleryDL downloads the file of an item into tempDir via
+// gallery-dl.
+func DownloadMediaGalleryDL(ctx context.Context, cfg config.Config, src store.Source, item store.Item, tempDir string) (mediaPath string, thumbPath string, err error) {
 	if _, err := exec.LookPath(cfg.GalleryDLBin); err != nil {
 		return "", "", fmt.Errorf("gallery-dl binary %q not found on PATH: %w", cfg.GalleryDLBin, err)
 	}
 	if err := os.MkdirAll(tempDir, 0o755); err != nil {
 		return "", "", err
 	}
-	args := []string{"-D", tempDir, "--filter", fmt.Sprintf("(locals().get('num') or locals().get('index') or 1) == %d", number)}
+	args := []string{"-D", tempDir}
+	if filter := galleryFilter(item); filter != "" {
+		args = append(args, "--filter", filter)
+	}
 	args = appendCookieArgs(args, cfg, src, false)
-	args = append(args, "--", targetURL)
+	args = append(args, "--", item.SourceURL)
 
 	cmd := exec.CommandContext(ctx, cfg.GalleryDLBin, args...)
 	var out bytes.Buffer
 	cmd.Stdout = &out
 	cmd.Stderr = &out
 	if err := cmd.Run(); err != nil {
-		return "", "", fmt.Errorf("gallery-dl download %s: %w (%s)", targetURL, err, truncateText(out.String(), 400))
+		return "", "", fmt.Errorf("gallery-dl download %s: %w (%s)", item.SourceURL, err, truncateText(out.String(), 400))
 	}
 	return findDownloadedFiles(tempDir)
 }
@@ -993,6 +1041,8 @@ func DownloadDirect(ctx context.Context, rawURL, dstPath, referer string, maxByt
 	return resp.Header.Get("Content-Type"), nil
 }
 
+var errNoMedia = errors.New("no supported media file found in extractor output")
+
 func findDownloadedFiles(dir string) (mediaPath, thumbPath string, err error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
@@ -1033,7 +1083,7 @@ func findDownloadedFiles(dir string) (mediaPath, thumbPath string, err error) {
 	if bestImage != "" {
 		return bestImage, "", nil
 	}
-	return "", "", errors.New("no supported media file found in extractor output")
+	return "", "", errNoMedia
 }
 
 func appendCookieArgs(args []string, cfg config.Config, src store.Source, isYTDLP bool) []string {

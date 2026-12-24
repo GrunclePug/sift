@@ -3,12 +3,15 @@ package ingest
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -41,7 +44,7 @@ fi
 while [ $# -gt 0 ]; do
   case $1 in
   *--dump-json*) exit ;;
-  --filter) n=${2##* } ;;
+  --filter) n=${2#*== } n=${n%% *} ;;
   -D) dir=$2 ;;
   esac
   shift
@@ -60,11 +63,15 @@ exit 0
 		{"Instagram video 1", store.PlatformInstagram, store.MediaVideo, insta, "", "ytdl:" + insta + "1.mp4", "yt-dlp 1", "https://cdn.test/yt-1.mp4"},
 		{"Instagram video 2", store.PlatformInstagram, store.MediaVideo, insta, "#2", "ytdl:" + insta + "2.mp4", "yt-dlp 2", "https://cdn.test/yt-2.mp4"},
 		{"Instagram picture 2", store.PlatformInstagram, store.MediaImage, insta, "#2", site.URL + "/2.jpg", "gallery-dl 2", ""},
-		{"Instagram story 3", store.PlatformInstagram, store.MediaVideo, "https://www.instagram.com/stories/demo/", "#3", site.URL + "/3.mp4", "gallery-dl 3", ""},
+		{"Instagram story", store.PlatformInstagram, store.MediaVideo, "https://www.instagram.com/stories/demo/CAR_9/", "", site.URL + "/3.mp4", "yt-dlp 1", "https://cdn.test/yt-1.mp4"},
+		{"Instagram highlight", store.PlatformInstagram, store.MediaVideo, "https://www.instagram.com/s/aGlnaA==?story_media_id=9", "", site.URL + "/3.mp4", "gallery-dl 1", ""},
+		{"X video 1 by yt-dlp", store.PlatformTwitter, store.MediaVideo, tweet, "", "ytdl:https://x.com/i/web/status/1", "yt-dlp 1", "https://cdn.test/yt-1.mp4"},
+		{"X video 2 by yt-dlp", store.PlatformTwitter, store.MediaVideo, tweet, "#2", "ytdl:https://x.com/i/web/status/1", "gallery-dl 2", ""},
+		{"picture 2 without a post", store.PlatformGeneric, store.MediaImage, site.URL + "/2.jpg", "#2", site.URL + "/2.jpg", "gallery-dl all", ""},
 		{"X video 1", store.PlatformTwitter, store.MediaVideo, tweet, "", site.URL + "/1.mp4", "yt-dlp 1", "https://cdn.test/yt-1.mp4"},
 		{"X video 2", store.PlatformTwitter, store.MediaVideo, tweet, "#2", site.URL + "/2.mp4", "gallery-dl 2", ""},
-		{"X link to YouTube", store.PlatformTwitter, store.MediaVideo, tweet + "2", "#2", "ytdl:" + tube, "yt-dlp all", "https://cdn.test/yt-all.mp4"},
-		{"YouTube", store.PlatformYouTube, store.MediaVideo, tube, "", tube, "yt-dlp all", "https://cdn.test/yt-all.mp4"},
+		{"X link to YouTube", store.PlatformTwitter, store.MediaVideo, tweet + "2", "#2", "ytdl:" + tube, "yt-dlp 1", "https://cdn.test/yt-1.mp4"},
+		{"YouTube", store.PlatformYouTube, store.MediaVideo, tube, "", tube, "yt-dlp 1", "https://cdn.test/yt-1.mp4"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			if c.mediaType == store.MediaImage {
@@ -74,6 +81,9 @@ exit 0
 				Platform: c.platform, SourceItemID: "CAR_9", MediaType: c.mediaType, SourceURL: c.post, CanonicalURL: c.post + c.number, RemoteMediaURL: c.link,
 			}
 			src := store.Source{Platform: c.platform, CreatorSlug: "demo"}
+			if c.platform == store.PlatformGeneric {
+				src.Extractor = store.ExtractorGalleryDL
+			}
 			check := func(how, path string, err error) {
 				t.Helper()
 				if err != nil {
@@ -99,7 +109,7 @@ exit 0
 			continue
 		}
 		item := store.UpsertItemInput{
-			CreatorID: 1, Platform: c.platform, SourceItemID: c.name, SourceURL: c.post, CanonicalURL: c.post + c.number, MediaType: c.mediaType, RemoteMediaURL: c.link,
+			CreatorID: 1, Platform: c.platform, SourceItemID: "CAR_9", SourceURL: c.post, CanonicalURL: c.post + c.number, MediaType: c.mediaType, RemoteMediaURL: c.link,
 		}
 		added, _, err := mgr.store.InsertPendingItem(t.Context(), item)
 		if err != nil {
@@ -108,6 +118,93 @@ exit 0
 		stream, err := mgr.ResolveStream(t.Context(), added.ID)
 		if stream.Video.URL != c.plays || (c.plays == "") != errors.Is(err, errLinkExpired) {
 			t.Errorf("%s plays %q (%v), want %q", c.name, stream.Video.URL, err, c.plays)
+		}
+		if _, err := mgr.store.DeleteItem(t.Context(), added.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// Stories are numbered among those that are online, so the number of one
+// changes when another expires. Their own IDs don't.
+func TestStoriesKeepTheirIdentity(t *testing.T) {
+	read := func(kind, address, id string, num int) DiscoveredEntry {
+		t.Helper()
+		line := fmt.Sprintf(`[3, "https://cdn.test/%s.jpg", {"type": %q, "post_url": %q, "post_shortcode": "USER", "media_id": %q, "num": %d}]`, id, kind, address, id, num)
+		entries, errs, _, _ := parseGalleryDLLine([]byte(line), store.PlatformInstagram, "", "")
+		if len(entries) != 1 || len(errs) > 0 {
+			t.Fatalf("%s: %+v, %v", line, entries, errs)
+		}
+		return entries[0]
+	}
+	const story, highlight = "https://www.instagram.com/stories/demo/", "https://www.instagram.com/stories/highlights/17/"
+	for _, c := range []struct {
+		entry       DiscoveredEntry
+		id, address string
+	}{
+		{read("story", story, "1002", 2), "1002", story + "1002/"},
+		{read("story", story, "1002", 1), "1002", story + "1002/"}, // the first one expired
+		{read("highlight", highlight, "1003", 3), "1003", "https://www.instagram.com/s/aGlnaGxpZ2h0OjE3?story_media_id=1003"},
+		{read("post", "https://www.instagram.com/p/CAR/", "1004", 2), "USER_2", "https://www.instagram.com/p/CAR/"},
+	} {
+		if e := c.entry; e.SourceItemID != c.id || e.SourceURL != c.address {
+			t.Errorf("read %s at %s, want %s at %s", e.SourceItemID, e.SourceURL, c.id, c.address)
+		}
+	}
+
+	// Stories from before that only have the number.
+	mgr, add := reviewSetup(t, `echo '{"url":"https://cdn.test/other.mp4"}'`, "")
+	old := add(store.UpsertItemInput{SourceItemID: "USER_1", SourceURL: story, MediaType: store.MediaVideo, RemoteMediaURL: "ytdl:" + story + "1.mp4"})
+	if stream, err := mgr.ResolveStream(t.Context(), old.ID); !errors.Is(err, errLinkExpired) {
+		t.Errorf("an old story plays %q (%v)", stream.Video.URL, err)
+	}
+	if file, _, err := mgr.downloadApprovedMedia(t.Context(), store.Source{}, old, t.TempDir()); !errors.Is(err, errLinkExpired) {
+		t.Errorf("an old story downloads %q (%v)", file, err)
+	}
+}
+
+// gallery-dl evaluates the filter as Python. Files of a quoted post, and IDs
+// that are no plain word, must not get through.
+func TestGalleryFilter(t *testing.T) {
+	const page = "https://x.com/demo/status/100"
+	python, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip("python3 not installed on PATH")
+	}
+	for _, c := range []struct {
+		id, canonical, file string
+		want                string
+	}{
+		{"100_2", page + "#2", "'tweet_id': 100, 'num': 2", "True"},
+		{"100_2", page + "#2", "'tweet_id': 200, 'num': 2", "False"}, // quoted
+		{"100_2", page + "#2", "'tweet_id': 100, 'num': 1", "False"},
+		{"100_1", page, "'tweet_id': 100, 'num': 1", "True"},
+		{"100", page, "'id': 100", "True"}, // a site that doesn't number files
+		{"C-a_r_1", page, "'post_shortcode': 'C-a_r', 'post_id': 7, 'num': 1", "True"},
+		{"'+exit()+'_1", page, "'num': 1", "True"},
+	} {
+		filter := galleryFilter(store.Item{SourceItemID: c.id, SourceURL: page, CanonicalURL: c.canonical})
+		out, err := exec.CommandContext(t.Context(), python, "-c", "import sys; print(eval(sys.argv[1], {}, {"+c.file+"}))", filter).CombinedOutput()
+		if got := strings.TrimSpace(string(out)); err != nil || got != c.want {
+			t.Errorf("%s for %s = %s (%v), want %s", filter, c.file, got, err, c.want)
+		}
+	}
+}
+
+// The post can be there without the item's file.
+func TestFileGoneFromPost(t *testing.T) {
+	mgr, add := reviewSetup(t, "", "") // finds nothing
+	mgr.cfg.GalleryDLBin = mgr.cfg.YTDLPBin
+	item := add(store.UpsertItemInput{
+		SourceItemID: "CAR_2", SourceURL: "https://www.instagram.com/p/CAR/", CanonicalURL: "https://www.instagram.com/p/CAR/#2",
+		MediaType: store.MediaVideo, RemoteMediaURL: "ytdl:https://www.instagram.com/p/CAR/2.mp4",
+	})
+	if _, err := mgr.ResolveStream(t.Context(), item.ID); !errors.Is(err, errLinkExpired) {
+		t.Errorf("playing = %v, want errLinkExpired", err)
+	}
+	for _, extractor := range []string{store.ExtractorYTDLP, store.ExtractorGalleryDL} {
+		if _, _, err := mgr.downloadApprovedMedia(t.Context(), store.Source{Extractor: extractor}, item, t.TempDir()); !errors.Is(err, errLinkExpired) {
+			t.Errorf("downloading with %s = %v, want errLinkExpired", extractor, err)
 		}
 	}
 }
@@ -183,12 +280,19 @@ func TestApprovalOfRemovedItem(t *testing.T) {
 		if err := remove(item.ID); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := mgr.finalizeLocalFile(t.Context(), item, path, "", nil, false); !errors.Is(err, store.ErrNotFound) {
+		thumb := filepath.Join(t.TempDir(), "thumb.jpg")
+		if err := os.WriteFile(thumb, nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := mgr.finalizeLocalFile(t.Context(), item, path, thumb, nil, false); !errors.Is(err, store.ErrNotFound) {
 			t.Errorf("approving a %s item = %v, want ErrNotFound", name, err)
 		}
 		if _, err := os.Stat(path); err != nil {
 			t.Errorf("the file of a %s item did not go back: %v", name, err)
 		}
+	}
+	if thumbs, _ := filepath.Glob(filepath.Join(mgr.cfg.MediaDir, "thumbs", "*", "*", "*")); len(thumbs) > 0 {
+		t.Errorf("left thumbnails: %v", thumbs)
 	}
 	if left := libraryFiles(t, mgr); len(left) > 0 {
 		t.Errorf("left in the library: %v", left)
@@ -234,16 +338,29 @@ func TestApproveWithDeletedCategory(t *testing.T) {
 }
 
 // Both pulls would save the post to the same path. The second one then took it
-// for a copy of the first and deleted that path.
+// for a copy of the first and deleted that path. If the first one fails, the
+// second still has to save it.
 func TestSamePostInTwoPulls(t *testing.T) {
+	t.Run("both work", func(t *testing.T) { testSamePostInTwoPulls(t, false) })
+	t.Run("the first fails", func(t *testing.T) { testSamePostInTwoPulls(t, true) })
+}
+
+func testSamePostInTwoPulls(t *testing.T, fails bool) {
 	arrived, release := make(chan struct{}, 2), make(chan struct{})
+	var asked atomic.Int32
 	site := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		first := asked.Add(1) == 1
 		arrived <- struct{}{}
 		<-release
+		if fails && first {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
 		_, _ = w.Write(encodePNG(t, makePatternImage(32, 32, 1)))
 	}))
 	defer site.Close()
 	mgr, _ := reviewSetup(t, "", "")
+	mgr.cfg.GalleryDLBin = "missing"
 	src := store.Source{CreatorID: 1, CreatorSlug: "demo", Platform: store.PlatformInstagram, IncludeImages: true}
 	entry := DiscoveredEntry{
 		Platform: src.Platform, SourceItemID: "P_1", SourceURL: "https://www.instagram.com/p/P/", CanonicalURL: "https://www.instagram.com/p/P/",
@@ -262,17 +379,17 @@ func TestSamePostInTwoPulls(t *testing.T) {
 	}()
 	select {
 	case res := <-second:
-		if !res.skipped {
-			t.Errorf("the second pull = %+v, want it to skip the post", res)
-		}
-		close(release)
+		t.Errorf("the second pull did not wait: %+v", res)
 	case <-arrived:
-		t.Error("the second pull downloads the post too")
-		close(release)
-		<-second
+		t.Error("the second pull downloads the post at the same time")
+	case <-time.After(100 * time.Millisecond):
 	}
-	if err := <-first; err != nil {
-		t.Fatal(err)
+	close(release)
+	if err := <-first; (err != nil) != fails {
+		t.Errorf("the first pull = %v, want it to fail: %v", err, fails)
+	}
+	if res := <-second; res.added != fails || res.skipped == fails {
+		t.Errorf("the second pull = %+v, want it to save the post: %v", res, fails)
 	}
 	items, _, err := mgr.store.ListItems(t.Context(), store.ItemFilter{})
 	if err != nil || len(items) != 1 || mgr.LocalFile(items[0]) == "" {

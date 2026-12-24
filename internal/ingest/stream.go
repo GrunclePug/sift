@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"os/exec"
@@ -121,7 +122,9 @@ func resolveStreamYTDLP(ctx context.Context, cfg config.Config, src store.Source
 		StreamInput
 		Requested []StreamInput `json:"requested_formats"`
 	}
-	if err := json.NewDecoder(&stdout).Decode(&info); err != nil {
+	if err := json.NewDecoder(&stdout).Decode(&info); errors.Is(err, io.EOF) {
+		return Stream{}, errLinkExpired
+	} else if err != nil {
 		return Stream{}, fmt.Errorf("parse yt-dlp output for %s: %w", targetURL, err)
 	}
 	if len(info.Requested) == 2 && info.Requested[0].URL != "" && info.Requested[1].URL != "" {

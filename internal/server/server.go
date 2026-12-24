@@ -127,10 +127,14 @@ func (s *Server) basicAuthMiddleware(next http.Handler) http.Handler {
 }
 
 // finishActionsMiddleware lets an action finish after its page was closed or
-// loaded again.
+// loaded again, once its form has arrived.
 func finishActionsMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPost {
+			if err := r.ParseForm(); err != nil {
+				http.Error(w, "the form is incomplete", http.StatusBadRequest)
+				return
+			}
 			r = r.WithContext(context.WithoutCancel(r.Context()))
 		}
 		next.ServeHTTP(w, r)
