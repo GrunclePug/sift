@@ -591,32 +591,9 @@ func (s *Server) handleDeleteCreator(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleCreateSource(w http.ResponseWriter, r *http.Request) {
-	creatorID := parseInt64(r.PathValue("id"))
-	_ = r.ParseForm()
-	platform := strings.TrimSpace(r.FormValue("platform"))
-	rawURL := strings.TrimSpace(r.FormValue("input_url"))
-	if platform == "" {
-		platform = ingest.DetectPlatform(rawURL)
-	}
-	normURL := ingest.NormalizeSourceInput(platform, rawURL)
-
-	src := store.Source{
-		CreatorID:          creatorID,
-		Platform:           platform,
-		Label:              rawURL,
-		InputURL:           normURL,
-		IncludeVideos:      r.FormValue("include_videos") == "1",
-		IncludeShorts:      r.FormValue("include_shorts") == "1",
-		IncludeImages:      r.FormValue("include_images") == "1",
-		StageVideos:        r.FormValue("stage_videos") == "1",
-		MaxVideoHeight:     int(parseInt64(r.FormValue("max_video_height"))),
-		CookiesFromBrowser: strings.TrimSpace(r.FormValue("cookies_from_browser")),
-		CookiesFile:        strings.TrimSpace(r.FormValue("cookies_file")),
-		Extractor:          strings.TrimSpace(r.FormValue("extractor")),
-		Enabled:            true,
-	}
-	if !src.IncludeVideos && !src.IncludeShorts && !src.IncludeImages {
-		redirectWith(w, r, "/creators", "", "Select at least one content type (videos, shorts, or images)")
+	src := store.Source{CreatorID: parseInt64(r.PathValue("id")), Enabled: true}
+	if err := readSourceForm(r, &src); err != nil {
+		redirectWith(w, r, "/creators", "", err.Error())
 		return
 	}
 	if _, err := s.store.CreateSource(r.Context(), src); err != nil {
@@ -627,42 +604,37 @@ func (s *Server) handleCreateSource(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleUpdateSource(w http.ResponseWriter, r *http.Request) {
-	id := parseInt64(r.PathValue("id"))
-	existing, err := s.store.GetSource(r.Context(), id)
+	src, err := s.store.GetSource(r.Context(), parseInt64(r.PathValue("id")))
 	if err != nil {
 		redirectWith(w, r, "/creators", "", "source not found")
 		return
 	}
-	_ = r.ParseForm()
-	platform := strings.TrimSpace(r.FormValue("platform"))
-	rawURL := strings.TrimSpace(r.FormValue("input_url"))
-	if platform == "" {
-		platform = ingest.DetectPlatform(rawURL)
-	}
-	normURL := ingest.NormalizeSourceInput(platform, rawURL)
-
-	existing.Platform = platform
-	existing.Label = rawURL
-	existing.InputURL = normURL
-	existing.IncludeVideos = r.FormValue("include_videos") == "1"
-	existing.IncludeShorts = r.FormValue("include_shorts") == "1"
-	existing.IncludeImages = r.FormValue("include_images") == "1"
-	existing.StageVideos = r.FormValue("stage_videos") == "1"
-	existing.MaxVideoHeight = int(parseInt64(r.FormValue("max_video_height")))
-	existing.CookiesFromBrowser = strings.TrimSpace(r.FormValue("cookies_from_browser"))
-	existing.CookiesFile = strings.TrimSpace(r.FormValue("cookies_file"))
-	existing.Extractor = strings.TrimSpace(r.FormValue("extractor"))
-	existing.Enabled = r.FormValue("enabled") == "1"
-
-	if !existing.IncludeVideos && !existing.IncludeShorts && !existing.IncludeImages {
-		redirectWith(w, r, "/creators", "", "Select at least one content type (videos, shorts, or images)")
+	if err := readSourceForm(r, &src); err != nil {
+		redirectWith(w, r, "/creators", "", err.Error())
 		return
 	}
-	if err := s.store.UpdateSource(r.Context(), existing); err != nil {
+	src.Enabled = r.FormValue("enabled") == "1"
+	if err := s.store.UpdateSource(r.Context(), src); err != nil {
 		redirectWith(w, r, "/creators", "", err.Error())
 		return
 	}
 	redirectWith(w, r, "/creators", "Updated source", "")
+}
+
+// readSourceForm takes src's settings from the form for new and existing
+// sources.
+func readSourceForm(r *http.Request, src *store.Source) error {
+	_ = r.ParseForm()
+	src.Platform = strings.TrimSpace(r.FormValue("platform"))
+	src.IncludeVideos = r.FormValue("include_videos") == "1"
+	src.IncludeShorts = r.FormValue("include_shorts") == "1"
+	src.IncludeImages = r.FormValue("include_images") == "1"
+	src.StageVideos = r.FormValue("stage_videos") == "1"
+	src.MaxVideoHeight = int(parseInt64(r.FormValue("max_video_height")))
+	src.CookiesFromBrowser = strings.TrimSpace(r.FormValue("cookies_from_browser"))
+	src.CookiesFile = strings.TrimSpace(r.FormValue("cookies_file"))
+	src.Extractor = strings.TrimSpace(r.FormValue("extractor"))
+	return ingest.SetSourceInput(src, r.FormValue("input_url"))
 }
 
 func (s *Server) handleDeleteSource(w http.ResponseWriter, r *http.Request) {

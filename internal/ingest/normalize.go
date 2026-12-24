@@ -3,6 +3,8 @@
 package ingest
 
 import (
+	"errors"
+	"fmt"
 	"net/url"
 	"slices"
 	"strings"
@@ -47,6 +49,30 @@ func withScheme(link string) string {
 		return link
 	}
 	return "https://" + strings.TrimPrefix(link, "//")
+}
+
+// SetSourceInput points src at what someone typed: a handle or an address. A
+// src without a platform gets the one the address belongs to.
+func SetSourceInput(src *store.Source, typed string) error {
+	typed = strings.TrimSpace(typed)
+	switch {
+	case typed == "":
+		return errors.New("enter a handle or an address")
+	case (src.Platform == "" || src.Platform == store.PlatformGeneric) && isHandle(typed):
+		return fmt.Errorf("choose which site %s is on, or enter its full address", typed)
+	case src.Platform == "":
+		src.Platform = DetectPlatform(typed)
+	}
+	if !src.IncludeVideos && !src.IncludeShorts && !src.IncludeImages {
+		return errors.New("select at least one content type (videos, shorts, or images)")
+	}
+	src.Label = typed
+	src.InputURL = NormalizeSourceInput(src.Platform, typed)
+	return nil
+}
+
+func isHandle(typed string) bool {
+	return strings.HasPrefix(typed, "@") || !strings.ContainsAny(typed, ".:/")
 }
 
 // NormalizeSourceInput turns a handle (e.g. "@creator") or bare host URL into a

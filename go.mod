@@ -45,5 +45,5 @@ tool (
 	honnef.co/go/tools/cmd/staticcheck
 )
 
-// The viewer's SDK, plus a fix that keeps the order of menu entries.
-replace github.com/poipoi300/Mixed-Media-Spatial-Renderer/viewer/sdk/go => github.com/GrunclePug/mmsr/sdk/go v0.0.0-20261224015439-060492deb8ab
+// The viewer's SDK. Its module path is not where it lives.
+replace github.com/poipoi300/Mixed-Media-Spatial-Renderer/viewer/sdk/go => github.com/poipoi300/Mixed-Media-Spatial-Renderer/sdk/go v0.0.0-20261224052058-e9be5da3ed87

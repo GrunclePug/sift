@@ -1,7 +1,5 @@
 github.com/BurntSushi/toml v1.4.1-0.20240526193622-a339e1f7089c h1:pxW6RcqyfI9/kWtOwnv/G+AzdKuy2ZrqINhenH4HyNs=
 github.com/BurntSushi/toml v1.4.1-0.20240526193622-a339e1f7089c/go.mod h1:ukJfTF/6rtPPRCnwkur4qwRxa8vTRFBF0uk2lLoLwho=
-github.com/GrunclePug/mmsr/sdk/go v0.0.0-20261224015439-060492deb8ab h1:Uj+ECxg95coS4ZBYfy30228MDQRqcW6xRvwmS5IetAg=
-github.com/GrunclePug/mmsr/sdk/go v0.0.0-20261224015439-060492deb8ab/go.mod h1:i7Ck9z1BRJx8bIVAXFC9YU+SfQ+tY9bhsHluvpl9h7w=
 github.com/a-h/parse v0.0.42 h1:OUb8soeTG5+mRWieRyS/OyNU7Xl0+4wr4kPKKPa/WUQ=
 github.com/a-h/parse v0.0.42/go.mod h1:X9OHJ1IjgakwZoDSoHYhdtKKD0zXZ2agpoIztPAA95w=
 github.com/a-h/templ v0.3.1118 h1:rZv90g1xVb7ieNz4j5WK6yQePZfsg7j7fVvP8qVmeJI=
@@ -42,6 +40,8 @@ github.com/natefinch/atomic v1.0.1 h1:ZPYKxkqQOx3KZ+RsbnP/YsgvxWQPGxjC0oBt2AhwV0
 github.com/natefinch/atomic v1.0.1/go.mod h1:N/D/ELrljoqDyT3rZrsUmtsuzvHkeB/wWjHV22AZRbM=
 github.com/ncruces/go-strftime v1.1.0 h1:vtPmPWMkb539RGV9WpWT9EwJGvrOCKvMNI4obWL47Hk=
 github.com/ncruces/go-strftime v1.1.0/go.mod h1:yVaq7iwCN09vHRrKBrrflXT0M9tTMG2KmZ9Fj7xeG/g=
+github.com/poipoi300/Mixed-Media-Spatial-Renderer/sdk/go v0.0.0-20261224052058-e9be5da3ed87 h1:vequ4HZwAkRMmZcYc9cwQEJ27PLemnM5H+rP7g6u304=
+github.com/poipoi300/Mixed-Media-Spatial-Renderer/sdk/go v0.0.0-20261224052058-e9be5da3ed87/go.mod h1:i7Ck9z1BRJx8bIVAXFC9YU+SfQ+tY9bhsHluvpl9h7w=
 github.com/remyoudompheng/bigfft v0.0.0-20230129092748-24d4a6f8daec h1:W09IVJc94icq4NjY3clb7Lk8O1qJ8BdBEF8z0ibU0rE=
 github.com/remyoudompheng/bigfft v0.0.0-20230129092748-24d4a6f8daec/go.mod h1:qqbHyh8v60DhA7CoWK5oRCqLrMHRGoxYCSS9EjAz6Eo=
 github.com/stretchr/testify v1.12.1 h1:EuwCh5fleGS7H32xRwO3wRGT7DxrDhLAT6FF8MpWDWE=
