@@ -2,6 +2,8 @@ package plugin
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"image"
 	"image/png"
@@ -449,9 +451,18 @@ func TestManifest(t *testing.T) {
 		return string(raw)
 	}
 	manifest := read("spatial-plugin.toml")
-	version := regexp.MustCompile(`(?m)^VERSION\s*=\s*(\S+)$`).FindStringSubmatch(read("config.mk"))[1]
-	if !strings.Contains(manifest, "\nversion = \""+version+"\"\n") {
+	setting := func(name string) string {
+		return regexp.MustCompile(`(?m)^` + name + `\s*=\s*(\S+)$`).FindStringSubmatch(read("config.mk"))[1]
+	}
+	if version := setting("VERSION"); !strings.Contains(manifest, "\nversion = \""+version+"\"\n") {
 		t.Errorf("manifest version is not %s", version)
+	}
+	if digest := sha256.Sum256([]byte(read("panel/panel.wasm"))); !strings.Contains(manifest, hex.EncodeToString(digest[:])) {
+		t.Error(`the manifest does not match panel/panel.wasm: run "make panel"`)
+	}
+	revision := setting("VIEWER_REV")
+	if !strings.Contains(read("panel/Cargo.toml"), revision) || !strings.Contains(read("go.mod"), "-"+revision[:12]) {
+		t.Errorf("go.mod and panel/Cargo.toml do not both use viewer revision %s", revision)
 	}
 	var declared, handled []string
 	for _, match := range regexp.MustCompile(`\[\[actions\]\]\nid = "(\w+)"\nlabel = "([^"]+)"`).FindAllStringSubmatch(manifest, -1) {

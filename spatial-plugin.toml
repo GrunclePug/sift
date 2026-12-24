@@ -73,8 +73,39 @@ section = "sift"
 scope = "space"
 effects = ["open_url"]
 
+# panel/ is its source. "make panel" builds it and updates the digest.
+[[viewer_modules]]
+id = "panel"
+label = "sift"
+description = "Queue counts, running jobs and buttons to review the selection."
+path = "panel/panel.wasm"
+sha256 = "54e1d14fbfb5b8f0e904be6159de05b48a6e639c884465f2ebe0127fc2cd1fc7"
+wit_world = "spatial:viewer/plugin@1.0.0"
+surfaces = ["ui"]
+default_visible = true
+
+[viewer_modules.limits]
+max_memory_mib = 8
+max_fuel_per_frame = 2000000
+max_init_fuel = 20000000
+max_ui_nodes = 32
+max_scene_primitives = 0
+max_pixel_buffers = 0
+max_pixel_width = 0
+max_pixel_height = 0
+max_pixel_bytes_total = 0
+max_tick_hz = 1
+
 [permissions]
 network = ["*"]
 filesystem = ["read", "write"]
 browser_cookies = true
 subprocesses = ["yt-dlp", "gallery-dl", "ffmpeg", "ffprobe"]
+viewer_ui = true
+viewer_input = true
+viewer_scene_read = true
+viewer_dispatch_actions = ["approve_selected", "reject_selected", "open_web"]
+viewer_plugin_http = [
+    { prefix = "/sift/status", methods = ["GET"] },
+    { prefix = "/sift/pull", methods = ["POST"] },
+]

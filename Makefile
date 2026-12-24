@@ -1,6 +1,6 @@
 include config.mk
 
-.PHONY: all build run test fmt fmt-check lint vuln release ci clean install uninstall generate
+.PHONY: all build run test fmt fmt-check lint vuln release ci clean install uninstall generate panel panel-check
 
 all: build
 
@@ -50,6 +50,19 @@ lint: generate
 
 vuln: generate
 	$(GO) tool govulncheck ./...
+
+# The panel is committed, so only changing it needs Rust. These run from panel/
+# for the toolchain it pins.
+$(PACKER):
+	cd panel && cargo install --locked --git $(VIEWER_REPO) --rev $(VIEWER_REV) --root ../tools spatial_viewer_pack
+
+panel: $(PACKER)
+	cd panel && ../$(PACKER) pack --manifest-path Cargo.toml --out panel.wasm --update-manifest ../spatial-plugin.toml --module-id panel
+
+panel-check:
+	cd panel && cargo fmt --check
+	cd panel && cargo clippy --locked --all-targets -- -D warnings
+	cd panel && cargo test --locked
 
 release: build
 	cd bin && sha256sum $(APP) > sha256sums.txt

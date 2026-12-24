@@ -1,0 +1,23 @@
+[workspace]
+
+[package]
+name = "sift_panel"
+version = "0.0.0"
+edition = "2021"
+rust-version = "1.89"
+license = "MIT"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+# Keep this revision equal to VIEWER_REV in config.mk.
+spatial_viewer_sdk = { git = "https://github.com/poipoi300/Mixed-Media-Spatial-Renderer", rev = "cd0286639b08d69960fd69ba09084076ac4900ff", features = ["json"] }
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
