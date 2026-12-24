@@ -114,6 +114,9 @@ func ThumbPHash(ctx context.Context, ffmpegBin, absPath string) (string, error) 
 	if err != nil {
 		return "", err
 	}
+	if h == 0 {
+		return "", nil // a plain picture, such as the black one a video starts with, is like any other
+	}
 	return fmt.Sprintf("t:%016x", h), nil
 }
 

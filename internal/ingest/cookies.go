@@ -1,6 +1,7 @@
 package ingest
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -38,17 +39,17 @@ func (r CookieResolution) Active() bool {
 	return r.File != "" || r.GalleryArg != "" || r.YTDLPArg != ""
 }
 
-// MissingProfile returns the Zen profile that was asked for if it isn't there.
-// gallery-dl only warns about that and goes on without an account.
-func (r CookieResolution) MissingProfile() string {
+// missingProfile returns an error if the Zen profile that was asked for isn't
+// there. gallery-dl only warns about that and goes on without an account.
+func (r CookieResolution) missingProfile() error {
 	dir, named := strings.CutPrefix(r.GalleryArg, "zen:")
 	if !named || dir == "" {
-		return ""
+		return nil
 	}
-	if _, err := os.Stat(dir); err == nil {
-		return ""
+	if _, err := os.Stat(dir); err != nil {
+		return fmt.Errorf("there is no Zen profile %s to take cookies from", dir)
 	}
-	return dir
+	return nil
 }
 
 // ResolveCookies computes the effective cookies configuration for a source,
@@ -133,7 +134,7 @@ func resolveBrowserSpec(spec string) CookieResolution {
 // resolveZenProfile returns the folder of the profile called name, which is
 // what the browser shows or the name of its folder, or of the default one if
 // name is empty. An unknown name gives a folder that doesn't exist, so that
-// another account is never used (see MissingProfile).
+// another account is never used (see missingProfile).
 func resolveZenProfile(name string) string {
 	roots := zenProfileRoots()
 	if name == "" {

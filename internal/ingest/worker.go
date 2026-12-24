@@ -563,10 +563,9 @@ func (m *Manager) runPullSource(ctx context.Context, jobID, sourceID int64, full
 		return
 	}
 
-	if profile := ResolveCookies(m.cfg, src).MissingProfile(); profile != "" {
-		msg := fmt.Sprintf("There is no Zen profile %s to take cookies from", profile)
-		_ = m.store.MarkSourcePulled(ctx, src, msg)
-		_ = m.store.FinishJob(ctx, jobID, store.JobFailed, 0, 0, 0, msg, msg)
+	if err := ResolveCookies(m.cfg, src).missingProfile(); err != nil {
+		_ = m.store.MarkSourcePulled(ctx, src, err.Error())
+		_ = m.store.FinishJob(ctx, jobID, store.JobFailed, 0, 0, 0, "No cookies", err.Error())
 		return
 	}
 
@@ -734,6 +733,11 @@ func (m *Manager) runPullSingleURL(ctx context.Context, task workerTask) {
 		Enabled:       true,
 	}
 
+	if err := ResolveCookies(m.cfg, syntheticSrc).missingProfile(); err != nil {
+		_ = m.store.FinishJob(ctx, task.jobID, store.JobFailed, 0, 0, 0, "No cookies", err.Error())
+		return
+	}
+
 	_ = m.store.StartJob(ctx, task.jobID, fmt.Sprintf("Pulling %s", norm))
 	extractor := ResolveExtractor(syntheticSrc)
 	targets := BuildPullTargets(syntheticSrc)
@@ -888,7 +892,7 @@ func (m *Manager) ingestDiscovered(ctx context.Context, src store.Source, entry 
 		stagedRel := staged.Path
 		in.StagedPath = stagedRel
 		in.ThumbPath = staged.Thumb
-		in.PublishedAt = firstNonEmpty(staged.PublishedAt, in.PublishedAt)
+		in.PublishedAt = publishedAt(entry.Platform, entry.PublishedAt, staged.PublishedAt)
 		applyProbeToInput(&in, probeRes)
 		if abs, rErr := media.ResolveContained(m.cfg.MediaDir, stagedRel); rErr == nil {
 			in.ContentSHA256, in.PHash, _ = media.ComputeFingerprint(ctx, m.cfg.FFmpegBin, abs, entry.MediaType, in.DurationSeconds)
@@ -992,9 +996,9 @@ func (m *Manager) runDownloadItem(ctx context.Context, jobID, itemID, replaceIte
 		return
 	}
 
-	if file.PublishedAt != "" {
-		item.PublishedAt = file.PublishedAt
-		err = m.store.SetPublishedAt(ctx, item.ID, item.PublishedAt)
+	if date := publishedAt(item.Platform, item.PublishedAt, file.PublishedAt); date != item.PublishedAt {
+		item.PublishedAt = date
+		err = m.store.SetPublishedAt(ctx, item.ID, date)
 	}
 	if err == nil {
 		_, err = m.finalizeLocalFile(ctx, item, file.Path, file.Thumb, nil, false)
@@ -1007,6 +1011,16 @@ func (m *Manager) runDownloadItem(ctx context.Context, jobID, itemID, replaceIte
 	ctx = context.WithoutCancel(ctx) // the item is approved, so its copy has to go
 	m.retireReplaced(ctx, replaceItemID, itemID)
 	_ = m.store.FinishJob(ctx, jobID, store.JobCompleted, 0, 0, 1, fmt.Sprintf("Approved and downloaded %s", item.Title), "")
+}
+
+// publishedAt picks between the date in a listing and the one that came with the
+// download. Only YouTube's listings are estimates. Elsewhere the download can be
+// a video that the post links to, or a file with just the date of its upload.
+func publishedAt(platform, listed, downloaded string) string {
+	if platform == store.PlatformYouTube {
+		return firstNonEmpty(downloaded, listed)
+	}
+	return firstNonEmpty(listed, downloaded)
 }
 
 // itemSource returns the source an item came from, or what is known of it when
@@ -1125,9 +1139,6 @@ func (m *Manager) downloadFromPost(ctx context.Context, src store.Source, item s
 	if item.MediaType != store.MediaImage {
 		if page, number, ok := videoPage(item); ok {
 			file, err := DownloadVideoYTDLP(ctx, m.cfg, src, page, number, filepath.Join(tmpDir, "yt-dlp"))
-			if page != item.SourceURL {
-				file.PublishedAt = "" // that of a linked video, not of the post
-			}
 			if err == nil || ResolveExtractor(src) != store.ExtractorGalleryDL {
 				return file, linkExpired(err)
 			}
@@ -1307,14 +1318,15 @@ func (m *Manager) cacheThumb(ctx context.Context, creatorSlug string, entry Disc
 	if err != nil {
 		return "", err
 	}
+	video := firstNonEmpty(entry.VideoURL, entry.RemoteMediaURL)
 	switch {
 	case entry.ThumbURL != "":
 		_, err = DownloadDirect(ctx, entry.ThumbURL, abs, entry.SourceURL, maxThumbBytes)
-	case isDirectVideoURL(entry.RemoteMediaURL, entry.SourceURL):
+	case isDirectVideoURL(video, ""):
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, posterTimeout)
 		defer cancel()
-		err = media.MakeVideoThumb(ctx, m.cfg.FFmpegBin, entry.RemoteMediaURL, abs,
+		err = media.MakeVideoThumb(ctx, m.cfg.FFmpegBin, video, abs,
 			"-protocol_whitelist", "http,https,tls,tcp", "-user_agent", userAgent, "-referer", entry.SourceURL)
 	default:
 		err = errors.New("the site gave no thumbnail")

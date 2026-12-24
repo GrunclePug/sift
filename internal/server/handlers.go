@@ -426,9 +426,9 @@ func (s *Server) handleClearSimilar(w http.ResponseWriter, r *http.Request) {
 
 func safeReturnPath(raw, fallback string) string {
 	raw = strings.TrimSpace(raw)
-	// Browsers read a backslash as a slash, and "//" starts another site's address.
-	u, err := url.Parse(strings.ReplaceAll(raw, `\`, "/"))
-	if err == nil && strings.HasPrefix(raw, "/") && u.Host == "" && !strings.HasPrefix(u.Path, "//") {
+	// "//" starts another site's address, and browsers read a backslash as a slash.
+	u, err := url.Parse(raw)
+	if err == nil && strings.HasPrefix(raw, "/") && u.Host == "" && !strings.HasPrefix(u.Path, "//") && !strings.Contains(u.Path, `\`) {
 		return raw
 	}
 	return fallback

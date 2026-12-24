@@ -79,6 +79,7 @@ type DiscoveredEntry struct {
 	PublishedAt     string
 	ThumbURL        string
 	RemoteMediaURL  string
+	VideoURL        string // the video itself, if yt-dlp's listing has it
 	Ext             string
 	Width           int
 	Height          int
@@ -293,6 +294,7 @@ func parseYTDLPLine(raw []byte, platform string, target PullTarget) (DiscoveredE
 		PublishedAt:     parsePublishedDate(rec.UploadDate, rec.Timestamp),
 		ThumbURL:        thumbURL,
 		RemoteMediaURL:  sourceURL,
+		VideoURL:        rec.URL,
 		Ext:             rec.Ext,
 		Width:           rec.Width,
 		Height:          rec.Height,

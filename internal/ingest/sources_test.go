@@ -1,6 +1,7 @@
 package ingest
 
 import (
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -67,6 +68,15 @@ func TestPullWithUnknownProfile(t *testing.T) {
 		job, src := r.pull(post)
 		if job.Status != want || (want == store.JobFailed) != strings.Contains(src.LastError, "typo") {
 			t.Errorf("with the profiles in %q, the pull is %s (%s, %q)", profiles, job.Status, job.Message, src.LastError)
+		}
+
+		r.mgr.cfg.CookiesFromBrowser = "zen:typo"
+		id, err := r.mgr.EnqueueSingleURL(t.Context(), 1, "https://x.com/demo/status/1", false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if job, _ := r.finish(id); job.Status != want {
+			t.Errorf("with the profiles in %q, the pull of one address is %s (%s)", profiles, job.Status, job.Message)
 		}
 	}
 }
@@ -153,12 +163,27 @@ exit 0
 		t.Errorf("approved with date %q as %q (%s)", item.PublishedAt, item.LibraryPath, item.ErrorMessage)
 	}
 
-	// A post keeps its own date when it links to a video elsewhere.
-	file, err := r.mgr.downloadApprovedMedia(t.Context(), store.Source{}, store.Item{
-		Platform: store.PlatformTwitter, SourceURL: "https://x.com/demo/status/1", RemoteMediaURL: "ytdl:https://www.youtube.com/watch?v=abc",
-	}, t.TempDir())
-	if err != nil || file.PublishedAt != "" {
-		t.Errorf("a linked video gives the date %q (%v)", file.PublishedAt, err)
+	// A post keeps its own date, whatever the date of the video it links to.
+	for listed, want := range map[string]string{"2019-01-02T03:04:05Z": "2019-01-02T03:04:05Z", "": "2021-03-04T02:00:00Z"} {
+		name := "post" + listed[:min(4, len(listed))]
+		link := "https://site.test/" + name
+		added, _, err := r.st.InsertPendingItem(t.Context(), store.UpsertItemInput{
+			CreatorID: 1, Platform: store.PlatformGeneric, SourceItemID: name, SourceURL: link, CanonicalURL: link, Title: name,
+			MediaType: store.MediaVideo, RemoteMediaURL: link, PublishedAt: listed,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := r.mgr.ApproveItem(t.Context(), added.ID, nil, false); err != nil {
+			t.Fatal(err)
+		}
+		waitUntil(t, 5e9, func() bool {
+			item, _ = r.st.GetItem(t.Context(), added.ID)
+			return item.Status != store.StatusDownloading
+		})
+		if item.PublishedAt != want || !strings.HasPrefix(filepath.Base(item.LibraryPath), want[:10]) {
+			t.Errorf("a post of %q has the date %q and the file %q (%s)", listed, item.PublishedAt, item.LibraryPath, item.ErrorMessage)
+		}
 	}
 
 	t.Setenv("ID", "staged")
@@ -172,15 +197,16 @@ exit 0
 	}
 }
 
-// gallery-dl gives no thumbnail for videos on X, so one is made from the video.
+// gallery-dl gives no thumbnail for videos on X, and yt-dlp none for those of
+// sites it doesn't know, so one is made from the video.
 func TestThumbnailFromRemoteVideo(t *testing.T) {
 	ffmpeg, err := exec.LookPath("ffmpeg")
 	if err != nil {
 		t.Skip("ffmpeg not installed on PATH")
 	}
 	dir := t.TempDir()
-	for name, seconds := range map[string]string{"clip": "2", "short": "0.5"} {
-		cmd := exec.CommandContext(t.Context(), ffmpeg, "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=64x48:rate=10:duration="+seconds, "-pix_fmt", "yuv420p", filepath.Join(dir, name+".mp4"))
+	for name, picture := range map[string]string{"clip": "testsrc2=duration=2", "short": "testsrc2=duration=0.5", "black": "color=black:duration=2"} {
+		cmd := exec.CommandContext(t.Context(), ffmpeg, "-v", "error", "-f", "lavfi", "-i", picture+":size=64x48:rate=10", "-pix_fmt", "yuv420p", filepath.Join(dir, name+".mp4"))
 		if out, err := cmd.CombinedOutput(); err != nil {
 			t.Fatalf("%v: %s", err, out)
 		}
@@ -197,11 +223,25 @@ func TestThumbnailFromRemoteVideo(t *testing.T) {
 
 	mgr, _ := reviewSetup(t, "", "")
 	mgr.cfg.FFmpegBin = ffmpeg
-	for name, wantThumb := range map[string]bool{"clip": true, "short": true, "missing": false} {
-		entry := DiscoveredEntry{
+	onX := func(name string) DiscoveredEntry {
+		return DiscoveredEntry{
 			Platform: store.PlatformTwitter, SourceItemID: name, MediaType: store.MediaVideo,
 			SourceURL: post, CanonicalURL: post + "#" + name, RemoteMediaURL: site.URL + "/" + name + ".mp4",
 		}
+	}
+	onPage, _ := parseYTDLPLine(fmt.Appendf(nil, `{"id": "page", "extractor_key": "HTML5MediaEmbed", "webpage_url": %q, "url": "%s/clip.mp4"}`, post, site.URL), store.PlatformGeneric, PullTarget{})
+	for _, c := range []struct {
+		name                       string
+		entry                      DiscoveredEntry
+		wantThumb, wantFingerprint bool
+	}{
+		{"clip", onX("clip"), true, true},
+		{"short", onX("short"), true, true},
+		{"black", onX("black"), true, false}, // like every other video that starts black
+		{"missing", onX("missing"), false, false},
+		{"page", onPage, true, true},
+	} {
+		name, entry := c.name, c.entry
 		if res, err := mgr.ingestDiscovered(t.Context(), store.Source{CreatorID: 1, CreatorSlug: "demo"}, entry); err != nil || !res.added {
 			t.Fatalf("%s: %+v, %v", name, res, err)
 		}
@@ -209,8 +249,8 @@ func TestThumbnailFromRemoteVideo(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := items[0]; (mgr.ThumbFile(got) != "") != wantThumb || (got.PHash != "") != wantThumb {
-			t.Errorf("%s has thumbnail %q and fingerprint %q, want them: %v", name, got.ThumbPath, got.PHash, wantThumb)
+		if got := items[0]; (mgr.ThumbFile(got) != "") != c.wantThumb || (got.PHash != "") != c.wantFingerprint {
+			t.Errorf("%s has thumbnail %q and fingerprint %q, want them: %v, %v", name, got.ThumbPath, got.PHash, c.wantThumb, c.wantFingerprint)
 		}
 	}
 }

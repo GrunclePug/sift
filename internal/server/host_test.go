@@ -51,6 +51,8 @@ func TestSafeReturnPath(t *testing.T) {
 		"\\\\evil.test":      "/fallback",
 		"/\t/evil.test":      "/fallback",
 		"////evil.test":      "/fallback",
+		"/./\\evil.test":     "/fallback", // redirects shorten the path
+		"/x/../\\evil.test":  "/fallback",
 	} {
 		if got := safeReturnPath(raw, "/fallback"); got != want {
 			t.Errorf("safeReturnPath(%q) = %q, want %q", raw, got, want)
