@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"os/exec"
@@ -51,11 +52,12 @@ func (m *Manager) ResolveStream(ctx context.Context, itemID int64) (Stream, erro
 		if direct.URL = m.freshMediaURL(ctx, src, item); direct.URL != "" {
 			return Stream{Video: direct}, nil
 		}
-		if laterInPost(item) {
-			return Stream{}, errLinkExpired
-		}
 	}
-	return resolveStreamYTDLP(ctx, m.cfg, src, videoPageURL(item))
+	page, number, ok := videoPage(item)
+	if !ok {
+		return Stream{}, errLinkExpired
+	}
+	return resolveStreamYTDLP(ctx, m.cfg, src, page, number)
 }
 
 // playable reports whether in's server still serves it.
@@ -101,8 +103,9 @@ func (m *Manager) existingFile(rels ...string) string {
 	return ""
 }
 
-func resolveStreamYTDLP(ctx context.Context, cfg config.Config, src store.Source, targetURL string) (Stream, error) {
-	args := []string{"--dump-json", "--no-playlist", "--no-warnings", "-f", streamFormat(effectiveMaxHeight(cfg.MaxVideoHeight, src.MaxVideoHeight))}
+func resolveStreamYTDLP(ctx context.Context, cfg config.Config, src store.Source, targetURL string, number int) (Stream, error) {
+	args := []string{"--dump-json", "--no-warnings", "-f", streamFormat(effectiveMaxHeight(cfg.MaxVideoHeight, src.MaxVideoHeight))}
+	args = append(args, ytdlpNumberArgs(number)...)
 	args = appendCookieArgs(args, cfg, src, true)
 	args = append(args, "--", targetURL)
 
@@ -119,7 +122,9 @@ func resolveStreamYTDLP(ctx context.Context, cfg config.Config, src store.Source
 		StreamInput
 		Requested []StreamInput `json:"requested_formats"`
 	}
-	if err := json.NewDecoder(&stdout).Decode(&info); err != nil {
+	if err := json.NewDecoder(&stdout).Decode(&info); errors.Is(err, io.EOF) {
+		return Stream{}, errLinkExpired
+	} else if err != nil {
 		return Stream{}, fmt.Errorf("parse yt-dlp output for %s: %w", targetURL, err)
 	}
 	if len(info.Requested) == 2 && info.Requested[0].URL != "" && info.Requested[1].URL != "" {

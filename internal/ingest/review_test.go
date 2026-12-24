@@ -171,8 +171,4 @@ for arg; do case $arg in */tmp/*) echo first > "$(dirname "$arg")/first.mp4";; e
 	if fileErr != nil || saved != "/fresh2.mp4" {
 		t.Errorf("saved %q (%v), want the second file", saved, fileErr)
 	}
-	played, saved, streamErr, fileErr = resolve("exit 1\n")
-	if !errors.Is(streamErr, errLinkExpired) || !errors.Is(fileErr, errLinkExpired) {
-		t.Errorf("without a new link it plays %q (%v) and saves %q (%v), want errLinkExpired", played, streamErr, saved, fileErr)
-	}
 }

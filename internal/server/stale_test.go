@@ -1,8 +1,10 @@
 package server
 
 import (
+	"context"
 	"fmt"
 	"html"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -12,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/iotest"
 
 	"github.com/grunclepug/sift/internal/store"
 )
@@ -262,5 +265,31 @@ func TestRejectIncomingKeepsDownloads(t *testing.T) {
 	}
 	if got := r.status(waiting.ID); got != store.ErrNotFound.Error() {
 		t.Errorf("the waiting copy = %s", got)
+	}
+}
+
+// A form that was cut off has lost its filters, so it must not be acted on.
+func TestCutOffForm(t *testing.T) {
+	r := newStaleRig(t)
+	item := r.add("clip", 0)
+	req := httptest.NewRequest(http.MethodPost, "/queue/approve-all", io.MultiReader(strings.NewReader("platform=youtube"), iotest.ErrReader(io.ErrUnexpectedEOF)))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	rec := httptest.NewRecorder()
+	r.srv.ServeHTTP(rec, req)
+	if got := r.status(item.ID); rec.Code != http.StatusBadRequest || got != store.StatusPending {
+		t.Errorf("a cut-off form answers %d and leaves the item %s", rec.Code, got)
+	}
+}
+
+// Leaving the page right after an action must not stop it.
+func TestActionOutlivesItsPage(t *testing.T) {
+	r := newStaleRig(t)
+	item := r.add("clip", 0)
+	ctx, leave := context.WithCancel(t.Context())
+	leave()
+	req := httptest.NewRequestWithContext(ctx, http.MethodPost, fmt.Sprintf("/queue/%d/reject", item.ID), nil)
+	r.srv.ServeHTTP(httptest.NewRecorder(), req)
+	if got := r.status(item.ID); got != store.StatusRejected {
+		t.Errorf("the item is %s, want it rejected", got)
 	}
 }

@@ -2,6 +2,7 @@
 package server
 
 import (
+	"context"
 	"crypto/subtle"
 	"log/slog"
 	"net/http"
@@ -92,6 +93,7 @@ func New(st *store.Store, mgr *ingest.Manager, cfg config.Config, version string
 
 	csrf := http.NewCrossOriginProtection()
 	var h http.Handler = mux
+	h = finishActionsMiddleware(h)
 	h = csrf.Handler(h)
 	if cfg.User != "" && cfg.Password != "" {
 		h = s.basicAuthMiddleware(h)
@@ -119,6 +121,21 @@ func (s *Server) basicAuthMiddleware(next http.Handler) http.Handler {
 			w.Header().Set("WWW-Authenticate", `Basic realm="sift"`)
 			http.Error(w, "Unauthorized", http.StatusUnauthorized)
 			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// finishActionsMiddleware lets an action finish after its page was closed or
+// loaded again, once its form has arrived.
+func finishActionsMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			if err := r.ParseForm(); err != nil {
+				http.Error(w, "the form is incomplete", http.StatusBadRequest)
+				return
+			}
+			r = r.WithContext(context.WithoutCancel(r.Context()))
 		}
 		next.ServeHTTP(w, r)
 	})

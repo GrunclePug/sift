@@ -797,20 +797,26 @@ func (s *Store) SetItemCategories(ctx context.Context, itemID int64, categoryIDs
 	if err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM item_categories WHERE item_id = ?`, itemID); err != nil {
+	if err := replaceItemCategories(ctx, tx, itemID, categoryIDs); err != nil {
 		_ = tx.Rollback()
 		return err
 	}
-	for _, catID := range categoryIDs {
-		if _, err := tx.ExecContext(ctx,
-			`INSERT OR IGNORE INTO item_categories (item_id, category_id) VALUES (?, ?)`,
-			itemID, catID,
-		); err != nil {
-			_ = tx.Rollback()
+	return tx.Commit()
+}
+
+// replaceItemCategories skips categories that were deleted in the meantime.
+func replaceItemCategories(ctx context.Context, tx *sql.Tx, itemID int64, categoryIDs []int64) error {
+	if _, err := tx.ExecContext(ctx, `DELETE FROM item_categories WHERE item_id = ?`, itemID); err != nil {
+		return err
+	}
+	for _, id := range categoryIDs {
+		if _, err := tx.ExecContext(ctx, `
+			INSERT OR IGNORE INTO item_categories (item_id, category_id)
+			SELECT ?, id FROM categories WHERE id = ?`, itemID, id); err != nil {
 			return err
 		}
 	}
-	return tx.Commit()
+	return nil
 }
 
 // ListItemCategories loads categories for a single item.
@@ -831,8 +837,8 @@ func (s *Store) MarkItemDownloading(ctx context.Context, itemID int64, categoryI
 		return err
 	}
 	res, err := tx.ExecContext(ctx,
-		`UPDATE items SET status = ?, error_message = '', decided_at = ? WHERE id = ?`,
-		StatusDownloading, nowUTC(), itemID,
+		`UPDATE items SET status = ?, error_message = '', decided_at = ? WHERE id = ? AND status <> ?`,
+		StatusDownloading, nowUTC(), itemID, StatusRejected,
 	)
 	if err != nil {
 		_ = tx.Rollback()
@@ -843,24 +849,17 @@ func (s *Store) MarkItemDownloading(ctx context.Context, itemID int64, categoryI
 		return ErrNotFound
 	}
 	if replaceCats {
-		if _, err := tx.ExecContext(ctx, `DELETE FROM item_categories WHERE item_id = ?`, itemID); err != nil {
+		if err := replaceItemCategories(ctx, tx, itemID, categoryIDs); err != nil {
 			_ = tx.Rollback()
 			return err
-		}
-		for _, catID := range categoryIDs {
-			if _, err := tx.ExecContext(ctx,
-				`INSERT OR IGNORE INTO item_categories (item_id, category_id) VALUES (?, ?)`,
-				itemID, catID,
-			); err != nil {
-				_ = tx.Rollback()
-				return err
-			}
 		}
 	}
 	return tx.Commit()
 }
 
-// MarkItemApproved finalizes an item as approved with its library path, probed metadata, and fingerprints.
+// MarkItemApproved finalizes an item as approved with its library path, probed
+// metadata, and fingerprints. It returns ErrNotFound if the item was rejected in
+// the meantime.
 func (s *Store) MarkItemApproved(ctx context.Context, itemID int64, libraryPath, thumbPath string, width, height int, duration float64, fileSize int64, mimeType, sha256Hex, phash string, categoryIDs []int64, replaceCats bool) error {
 	defer s.itemsChanged()
 	tx, err := s.write.BeginTx(ctx, nil)
@@ -886,7 +885,7 @@ func (s *Store) MarkItemApproved(ctx context.Context, itemID int64, libraryPath,
 			dup_score = 0,
 			dup_reason = '',
 			error_message = ''
-		WHERE id = ?`,
+		WHERE id = ? AND status <> ?`,
 		StatusApproved, nowUTC(), libraryPath,
 		thumbPath, thumbPath,
 		width, width,
@@ -896,7 +895,7 @@ func (s *Store) MarkItemApproved(ctx context.Context, itemID int64, libraryPath,
 		mimeType, mimeType,
 		sha256Hex, sha256Hex,
 		phash, phash,
-		itemID,
+		itemID, StatusRejected,
 	)
 	if err != nil {
 		_ = tx.Rollback()
@@ -907,29 +906,21 @@ func (s *Store) MarkItemApproved(ctx context.Context, itemID int64, libraryPath,
 		return ErrNotFound
 	}
 	if replaceCats {
-		if _, err := tx.ExecContext(ctx, `DELETE FROM item_categories WHERE item_id = ?`, itemID); err != nil {
+		if err := replaceItemCategories(ctx, tx, itemID, categoryIDs); err != nil {
 			_ = tx.Rollback()
 			return err
-		}
-		for _, catID := range categoryIDs {
-			if _, err := tx.ExecContext(ctx,
-				`INSERT OR IGNORE INTO item_categories (item_id, category_id) VALUES (?, ?)`,
-				itemID, catID,
-			); err != nil {
-				_ = tx.Rollback()
-				return err
-			}
 		}
 	}
 	return tx.Commit()
 }
 
-// MarkItemFailed records a download failure on an item so the user can retry or reject it.
+// MarkItemFailed records a download failure on an item so the user can retry or
+// reject it. It leaves an item that was rejected in the meantime alone.
 func (s *Store) MarkItemFailed(ctx context.Context, itemID int64, errMsg string) error {
 	defer s.itemsChanged()
 	_, err := s.write.ExecContext(ctx,
-		`UPDATE items SET status = ?, error_message = ? WHERE id = ?`,
-		StatusFailed, strings.TrimSpace(errMsg), itemID,
+		`UPDATE items SET status = ?, error_message = ? WHERE id = ? AND status <> ?`,
+		StatusFailed, strings.TrimSpace(errMsg), itemID, StatusRejected,
 	)
 	return err
 }

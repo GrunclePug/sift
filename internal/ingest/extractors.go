@@ -6,6 +6,7 @@ import (
 	"cmp"
 	"context"
 	_ "embed"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -16,6 +17,7 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -80,6 +82,14 @@ type DiscoveredEntry struct {
 	Height          int
 	DurationSeconds float64
 	Pinned          bool
+}
+
+// item returns what is needed to download the entry.
+func (e DiscoveredEntry) item() store.Item {
+	return store.Item{
+		Platform: e.Platform, SourceItemID: e.SourceItemID, SourceURL: e.SourceURL, CanonicalURL: e.CanonicalURL,
+		MediaType: e.MediaType, RemoteMediaURL: e.RemoteMediaURL,
+	}
 }
 
 // DiscoverYTDLP enumerates all entries via yt-dlp --flat-playlist --dump-json.
@@ -726,17 +736,29 @@ func decodeGalleryDLEvent(raw json.RawMessage, platform, fallbackURL, mediaTypeH
 		}
 	}
 
-	baseID := stringField(meta, "tweet_id", "post_shortcode", "shortcode", "media_id", "post_id", "id")
+	baseID := stringField(meta, postIDFields...)
+	postKey := baseID
+	num := intField(meta, "num", "index")
+	// A story is counted among those that are online now, so its number changes.
+	// It has an ID and an address of its own.
+	story := ""
+	if platform == store.PlatformInstagram && (rawType == "story" || rawType == "highlight") {
+		if story = stringField(meta, "media_id"); story != "" {
+			baseID, num = story, 0
+		}
+	}
 	if baseID == "" {
 		baseID = CanonicalizeURL(platform, cleanAssetURL)
 	}
-	num := intField(meta, "num", "index")
 	itemID := baseID
 	if num > 0 {
 		itemID = fmt.Sprintf("%s_%d", baseID, num)
 	}
 
 	postURL := buildGalleryPostURL(platform, meta, baseID, cleanAssetURL, fallbackURL)
+	if story != "" {
+		postURL = storyURL(postURL, story)
+	}
 	canonical := CanonicalizeURL(platform, postURL)
 	if num > 1 && canonical != "" {
 		canonical = fmt.Sprintf("%s#%d", canonical, num)
@@ -760,7 +782,7 @@ func decodeGalleryDLEvent(raw json.RawMessage, platform, fallbackURL, mediaTypeH
 	return DiscoveredEntry{
 		Platform:        platform,
 		SourceItemID:    itemID,
-		PostKey:         baseID,
+		PostKey:         postKey,
 		SourceURL:       postURL,
 		CanonicalURL:    canonical,
 		Title:           title,
@@ -799,6 +821,19 @@ func boolField(m map[string]any, keys ...string) bool {
 	return false
 }
 
+// postIDFields are the names gallery-dl's extractors use for the ID of a post.
+var postIDFields = []string{"tweet_id", "post_shortcode", "shortcode", "media_id", "post_id", "id"}
+
+// storyURL returns the address of one Instagram story, given the address of all
+// stories of its user or highlight.
+func storyURL(all, id string) string {
+	if _, highlight, ok := strings.Cut(all, "/stories/highlights/"); ok {
+		share := base64.URLEncoding.EncodeToString([]byte("highlight:" + strings.Trim(highlight, "/")))
+		return "https://www.instagram.com/s/" + share + "?story_media_id=" + id
+	}
+	return strings.TrimSuffix(all, "/") + "/" + id + "/"
+}
+
 func buildGalleryPostURL(platform string, meta map[string]any, baseID, assetURL, fallbackURL string) string {
 	if u := stringField(meta, "post_url", "webpage_url"); u != "" {
 		return u
@@ -827,8 +862,9 @@ func buildGalleryPostURL(platform string, meta map[string]any, baseID, assetURL,
 	return fallbackURL
 }
 
-// DownloadVideoYTDLP downloads a video (and thumbnail if available) into tempDir.
-func DownloadVideoYTDLP(ctx context.Context, cfg config.Config, src store.Source, targetURL, tempDir string) (mediaPath string, thumbPath string, err error) {
+// DownloadVideoYTDLP downloads the video at number (see ytdlpNumberArgs) of the
+// page at targetURL, and its thumbnail if there is one, into tempDir.
+func DownloadVideoYTDLP(ctx context.Context, cfg config.Config, src store.Source, targetURL string, number int, tempDir string) (mediaPath string, thumbPath string, err error) {
 	if _, err := exec.LookPath(cfg.YTDLPBin); err != nil {
 		return "", "", fmt.Errorf("yt-dlp binary %q not found on PATH: %w", cfg.YTDLPBin, err)
 	}
@@ -838,7 +874,6 @@ func DownloadVideoYTDLP(ctx context.Context, cfg config.Config, src store.Source
 
 	maxHeight := effectiveMaxHeight(cfg.MaxVideoHeight, src.MaxVideoHeight)
 	args := []string{
-		"--no-playlist",
 		"--no-warnings",
 		"--write-thumbnail",
 		"--convert-thumbnails", "jpg",
@@ -848,6 +883,7 @@ func DownloadVideoYTDLP(ctx context.Context, cfg config.Config, src store.Source
 	if maxHeight > 0 {
 		args = append(args, "-f", fmt.Sprintf("bestvideo[height<=%d]+bestaudio/best[height<=%d]/best", maxHeight, maxHeight))
 	}
+	args = append(args, ytdlpNumberArgs(number)...)
 	args = appendCookieArgs(args, cfg, src, true)
 	args = append(args, "--", targetURL)
 
@@ -861,8 +897,51 @@ func DownloadVideoYTDLP(ctx context.Context, cfg config.Config, src store.Source
 	return findDownloadedFiles(tempDir)
 }
 
-// DownloadMediaGalleryDL downloads media for targetURL into tempDir via gallery-dl.
-func DownloadMediaGalleryDL(ctx context.Context, cfg config.Config, src store.Source, targetURL, tempDir string) (mediaPath string, thumbPath string, err error) {
+// ytdlpNumberArgs makes yt-dlp take one video of a post, counting from 1.
+func ytdlpNumberArgs(number int) []string {
+	n := strconv.Itoa(number)
+	args := []string{"--no-playlist", "--playlist-items", n}
+	if number > 1 {
+		// yt-dlp ignores --playlist-items if it finds a single video, which would
+		// not be this one.
+		args = append(args, "--match-filters", "playlist_index="+n)
+	}
+	return args
+}
+
+// galleryFilter returns the condition, in Python, for the file of an item among
+// all that gallery-dl finds at the address of its post. It returns "" if there
+// can only be one.
+func galleryFilter(item store.Item) string {
+	ext := extFromURLOrDefault(item.SourceURL, "")
+	if item.SourceURL == item.RemoteMediaURL && (media.IsSupportedImageExt(ext) || media.IsSupportedVideoExt(ext)) {
+		return ""
+	}
+	number := strconv.Itoa(fileNumber(item))
+	filter := "(locals().get('num') or locals().get('index') or 1) == " + number
+	// A post can bring the files of another one along, such as a quoted one, and
+	// a story's video the picture that stands for it.
+	post, ok := strings.CutSuffix(item.SourceItemID, "_"+number)
+	fields := postIDFields
+	if isStory(item) {
+		post, ok, fields = item.SourceItemID, true, []string{"media_id"}
+	}
+	if ok && plainID.MatchString(post) {
+		var id []string
+		for _, field := range fields {
+			id = append(id, "locals().get('"+field+"')")
+		}
+		// Where files have no number, the post's own ID can end like one.
+		filter += " and str(" + strings.Join(id, " or ") + ") == ('" + post + "' if locals().get('num') or locals().get('index') else '" + item.SourceItemID + "')"
+	}
+	return filter
+}
+
+var plainID = regexp.MustCompile(`^[\w-]+$`)
+
+// DownloadMediaGalleryDL downloads the file of an item into tempDir via
+// gallery-dl.
+func DownloadMediaGalleryDL(ctx context.Context, cfg config.Config, src store.Source, item store.Item, tempDir string) (mediaPath string, thumbPath string, err error) {
 	if _, err := exec.LookPath(cfg.GalleryDLBin); err != nil {
 		return "", "", fmt.Errorf("gallery-dl binary %q not found on PATH: %w", cfg.GalleryDLBin, err)
 	}
@@ -870,21 +949,50 @@ func DownloadMediaGalleryDL(ctx context.Context, cfg config.Config, src store.So
 		return "", "", err
 	}
 	args := []string{"-D", tempDir}
+	if filter := galleryFilter(item); filter != "" {
+		args = append(args, "--filter", filter)
+	}
 	args = appendCookieArgs(args, cfg, src, false)
-	args = append(args, "--", targetURL)
+	args = append(args, "--", item.SourceURL)
 
 	cmd := exec.CommandContext(ctx, cfg.GalleryDLBin, args...)
 	var out bytes.Buffer
 	cmd.Stdout = &out
 	cmd.Stderr = &out
 	if err := cmd.Run(); err != nil {
-		return "", "", fmt.Errorf("gallery-dl download %s: %w (%s)", targetURL, err, truncateText(out.String(), 400))
+		return "", "", fmt.Errorf("gallery-dl download %s: %w (%s)", item.SourceURL, err, truncateText(out.String(), 400))
 	}
 	return findDownloadedFiles(tempDir)
 }
 
+// downloadStall is how long a server may send nothing before its download is
+// given up. There is no limit on the whole download, since a long video can
+// take a while.
+var downloadStall = time.Minute
+
+var errStalled = errors.New("the server stopped sending")
+
+// stallReader puts off its timer whenever something arrives.
+type stallReader struct {
+	io.Reader
+	timer *time.Timer
+}
+
+func (r stallReader) Read(p []byte) (int, error) {
+	n, err := r.Reader.Read(p)
+	if n > 0 {
+		r.timer.Reset(downloadStall)
+	}
+	return n, err
+}
+
 // DownloadDirect fetches rawURL over HTTP(S) into dstPath with a size limit.
-func DownloadDirect(ctx context.Context, client *http.Client, rawURL, dstPath, referer string, maxBytes int64) (string, error) {
+func DownloadDirect(ctx context.Context, rawURL, dstPath, referer string, maxBytes int64) (string, error) {
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	timer := time.AfterFunc(downloadStall, func() { cancel(errStalled) })
+	defer timer.Stop()
+
 	u, err := url.Parse(rawURL)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") {
 		return "", fmt.Errorf("unsupported download URL %q", rawURL)
@@ -898,11 +1006,12 @@ func DownloadDirect(ctx context.Context, client *http.Client, rawURL, dstPath, r
 		req.Header.Set("Referer", referer)
 	}
 
-	resp, err := client.Do(req)
+	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
-		return "", fmt.Errorf("fetch %s: %w", rawURL, err)
+		return "", fmt.Errorf("fetch %s: %w", rawURL, cmp.Or(context.Cause(ctx), err))
 	}
 	defer func() { _ = resp.Body.Close() }()
+	timer.Reset(downloadStall)
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return "", fmt.Errorf("fetch %s: HTTP %d", rawURL, resp.StatusCode)
 	}
@@ -920,11 +1029,11 @@ func DownloadDirect(ctx context.Context, client *http.Client, rawURL, dstPath, r
 		_ = os.Remove(tmpPath)
 	}
 
-	limited := io.LimitReader(resp.Body, maxBytes+1)
+	limited := io.LimitReader(stallReader{resp.Body, timer}, maxBytes+1)
 	n, err := io.Copy(tmp, limited)
 	if err != nil {
 		cleanup()
-		return "", fmt.Errorf("write %s: %w", dstPath, err)
+		return "", fmt.Errorf("write %s: %w", dstPath, cmp.Or(context.Cause(ctx), err))
 	}
 	if n > maxBytes {
 		cleanup()
@@ -940,6 +1049,8 @@ func DownloadDirect(ctx context.Context, client *http.Client, rawURL, dstPath, r
 	}
 	return resp.Header.Get("Content-Type"), nil
 }
+
+var errNoMedia = errors.New("no supported media file found in extractor output")
 
 func findDownloadedFiles(dir string) (mediaPath, thumbPath string, err error) {
 	entries, err := os.ReadDir(dir)
@@ -981,7 +1092,7 @@ func findDownloadedFiles(dir string) (mediaPath, thumbPath string, err error) {
 	if bestImage != "" {
 		return bestImage, "", nil
 	}
-	return "", "", errors.New("no supported media file found in extractor output")
+	return "", "", errNoMedia
 }
 
 func appendCookieArgs(args []string, cfg config.Config, src store.Source, isYTDLP bool) []string {
