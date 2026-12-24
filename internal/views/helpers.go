@@ -28,6 +28,7 @@ type QueuePageData struct {
 	Items          []store.Item
 	Total          int
 	HasMore        bool
+	ApproveAll     int // how many items the button for all of them touches
 	Chunks         []store.QueueChunk
 	CategoryChunks []store.CategoryChunk
 	Creators       []store.Creator

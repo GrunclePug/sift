@@ -905,6 +905,15 @@ func (s *Store) MarkItemApproved(ctx context.Context, itemID int64, libraryPath,
 		_ = tx.Rollback()
 		return ErrNotFound
 	}
+	// To approve it is to keep it despite a rejected copy.
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE duplicate_pairs SET status = ?, updated_at = ?
+		WHERE status = ? AND left_item_id = ? AND right_rejected_id IS NOT NULL`,
+		DupStatusKeptBoth, nowUTC(), DupStatusOpen, itemID,
+	); err != nil {
+		_ = tx.Rollback()
+		return fmt.Errorf("close pairs with rejected sources: %w", err)
+	}
 	if replaceCats {
 		if err := replaceItemCategories(ctx, tx, itemID, categoryIDs); err != nil {
 			_ = tx.Rollback()
@@ -996,6 +1005,12 @@ func (s *Store) RejectItem(ctx context.Context, itemID int64) (RejectCleanup, er
 		WHERE id = ?`, StatusRejected, now, itemID); err != nil {
 		_ = tx.Rollback()
 		return RejectCleanup{}, fmt.Errorf("mark item rejected: %w", err)
+	}
+	// A copy of it is no longer a duplicate, and the queue hides duplicates.
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE items SET dup_of_item_id = NULL, dup_score = 0, dup_reason = '' WHERE dup_of_item_id = ?`, itemID); err != nil {
+		_ = tx.Rollback()
+		return RejectCleanup{}, fmt.Errorf("release copies of rejected item: %w", err)
 	}
 
 	if _, err := tx.ExecContext(ctx, `

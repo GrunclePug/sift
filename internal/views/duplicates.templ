@@ -195,7 +195,7 @@ templ DuplicatePairSlide(p store.DuplicatePair, active bool, returnURL string) {
 				}
 			</div>
 			<!-- Decision buttons: Keep Left | Keep Both | Keep Right -->
-			<div class="px-3 pb-3 pt-1 space-y-2">
+			<fieldset class="px-3 pb-3 pt-1 space-y-2" disabled?={ p.Downloading() }>
 				<div class="grid grid-cols-1 sm:grid-cols-[1fr_auto_1fr] gap-3 items-center">
 					<form
 						method="post"
@@ -272,7 +272,7 @@ templ DuplicatePairSlide(p store.DuplicatePair, active bool, returnURL string) {
 						</form>
 					</div>
 				}
-			</div>
+			</fieldset>
 		</article>
 	}
 }
@@ -288,6 +288,11 @@ templ duplicateSidePanel(sideLabel string, item *store.Item, other *store.Item, 
 						<span class="badge text-good border-good/60">In Library #{ strconv.FormatInt(item.ID, 10) }</span>
 					} else {
 						<span class="badge text-accent border-accent">Incoming #{ strconv.FormatInt(item.ID, 10) }</span>
+					}
+					if item.Status == store.StatusDownloading {
+						<span class="badge text-warn border-warn/60">Downloading...</span>
+					} else if item.Status == store.StatusFailed {
+						<span class="badge text-bad border-bad" title={ item.ErrorMessage }>Download failed</span>
 					}
 					<span class="badge">{ PlatformLabel(item.Platform) }</span>
 					<span class="badge">{ MediaTypeLabelForPlatform(item.Platform, item.MediaType) }</span>

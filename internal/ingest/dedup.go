@@ -184,9 +184,9 @@ func (m *Manager) ResolveDuplicatePair(ctx context.Context, pairID int64, action
 		return ResolveResult{}, err
 	}
 	defer func() { m.releaseItems(claimed...) }()
-	// approve leaves the claim on an item to approveClaimed.
+	// approve leaves the claims to approveClaimed.
 	approve := func(item *store.Item, replaces int64, categoryIDs []int64) (store.Item, error) {
-		claimed = slices.DeleteFunc(claimed, func(id int64) bool { return id == item.ID })
+		claimed = slices.DeleteFunc(claimed, func(id int64) bool { return id == item.ID || id == replaces })
 		return m.approveClaimed(ctx, *item, replaces, categoryIDs, len(categoryIDs) > 0)
 	}
 	// The pair can have changed until its items were claimed.
@@ -313,7 +313,8 @@ func (m *Manager) resolveKeepOne(
 			Message:      fmt.Sprintf("Approved #%d and removed #%d", keep.ID, drop.ID),
 		}, nil
 	}
-	_ = m.store.SetDuplicatePairStatus(ctx, pair.ID, store.DupStatusResolved)
+	// The pair stays open until drop is gone, so that it is there to decide on
+	// again if the download fails.
 	return ResolveResult{
 		NeedsRefresh: refresh,
 		Message:      fmt.Sprintf("Queued download for #%d; #%d will be removed once finished", keep.ID, drop.ID),

@@ -96,6 +96,14 @@ func (s *Server) handleQueue(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "failed to load queue", http.StatusInternalServerError)
 		return
 	}
+	approveAll := total
+	switch statusParam {
+	case store.StatusDownloading:
+		approveAll = 0
+	case "active":
+		filter.Statuses, filter.Limit = []string{store.StatusPending}, 1
+		_, approveAll, _ = s.store.ListItems(r.Context(), filter)
+	}
 	chunks, catChunks, _ := s.store.QueueChunks(r.Context(), statuses, creatorID, categoryID)
 	creators, _ := s.store.ListCreators(r.Context())
 	categories, _ := s.store.ListCategories(r.Context())
@@ -105,6 +113,7 @@ func (s *Server) handleQueue(w http.ResponseWriter, r *http.Request) {
 		Items:          items,
 		Total:          total,
 		HasMore:        total > len(items),
+		ApproveAll:     approveAll,
 		Chunks:         chunks,
 		CategoryChunks: catChunks,
 		Creators:       creators,
@@ -274,8 +283,12 @@ func (s *Server) handleApproveAll(w http.ResponseWriter, r *http.Request) {
 	if catID > 0 {
 		catIDs = []int64{catID}
 	}
+	status, done := store.StatusPending, "Approved"
+	if r.FormValue("status") == store.StatusFailed {
+		status, done = store.StatusFailed, "Retrying"
+	}
 	filter := store.ItemFilter{
-		Statuses:          []string{store.StatusPending},
+		Statuses:          []string{status},
 		CreatorID:         parseInt64(r.FormValue("creator")),
 		CategoryIDs:       catIDs,
 		Platform:          strings.TrimSpace(r.FormValue("platform")),
@@ -295,7 +308,7 @@ func (s *Server) handleApproveAll(w http.ResponseWriter, r *http.Request) {
 			approved++
 		}
 	}
-	redirectWith(w, r, retURL, fmt.Sprintf("Approved %d item(s)", approved), "")
+	redirectWith(w, r, retURL, fmt.Sprintf("%s %d item(s)", done, approved), "")
 }
 
 // --- Duplicates & Similarity Review ---
