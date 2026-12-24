@@ -179,6 +179,13 @@ func TestRejectionMemoryPersistsAcrossCreatorDeletionAndUnreject(t *testing.T) {
 	if cleanup.StagedPath != "staging/artist-one/twitter/tweet_999_1.jpg" {
 		t.Errorf("cleanup.StagedPath = %q", cleanup.StagedPath)
 	}
+	// A download that was running then fails without its item.
+	if err := st.MarkItemFailed(ctx, it.ID, "no file"); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := st.GetItem(ctx, it.ID); err != nil || got.Status != StatusRejected {
+		t.Fatalf("after a failed download, the rejected item is %q, %v", got.Status, err)
+	}
 
 	// Delete the creator completely and recreate it.
 	if _, err := st.DeleteCreator(ctx, c1.ID); err != nil {

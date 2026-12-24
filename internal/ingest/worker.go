@@ -1,6 +1,7 @@
 package ingest
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -10,6 +11,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -70,6 +72,7 @@ type Manager struct {
 	mu            sync.Mutex
 	activeSources map[int64]bool
 	activeItems   map[int64]bool
+	ingesting     map[string]bool // platform and item ID of posts being saved
 	activeIndex   bool
 	closed        bool
 
@@ -91,6 +94,7 @@ func NewManager(st *store.Store, cfg config.Config, logger *slog.Logger) *Manage
 		tasks:           make(chan workerTask, 256),
 		activeSources:   make(map[int64]bool),
 		activeItems:     make(map[int64]bool),
+		ingesting:       make(map[string]bool),
 		previewCache:    make(map[string]cachedPreview),
 		previewInflight: make(map[string]chan struct{}),
 	}
@@ -788,6 +792,21 @@ func (m *Manager) runPullSingleURL(ctx context.Context, task workerTask) {
 //   - Images are staged directly into MEDIA_DIR/staging/ on pull.
 //   - Videos/Shorts cache only a lightweight thumbnail unless src.StageVideos is true.
 func (m *Manager) ingestDiscovered(ctx context.Context, src store.Source, entry DiscoveredEntry) (ingestResult, error) {
+	// Two pulls can meet the same post, and would use the same file for it.
+	key := entry.Platform + " " + entry.SourceItemID
+	m.mu.Lock()
+	taken := m.ingesting[key]
+	m.ingesting[key] = true
+	m.mu.Unlock()
+	if taken {
+		return ingestResult{skipped: true, alreadyTracked: true}, nil
+	}
+	defer func() {
+		m.mu.Lock()
+		delete(m.ingesting, key)
+		m.mu.Unlock()
+	}()
+
 	rejected, exists, err := m.store.IsRejectedOrTracked(ctx, entry.Platform, entry.SourceItemID, entry.SourceURL, entry.CanonicalURL)
 	if err != nil {
 		return ingestResult{}, err
@@ -962,12 +981,33 @@ func (m *Manager) itemSource(ctx context.Context, item store.Item) store.Source 
 	return store.Source{Platform: item.Platform, CreatorID: item.CreatorID, CreatorSlug: item.CreatorSlug}
 }
 
-// videoPageURL returns the address yt-dlp takes for a video.
-func videoPageURL(item store.Item) string {
-	if after, ok := strings.CutPrefix(item.RemoteMediaURL, "ytdl:"); ok {
-		return firstNonEmpty(after, item.SourceURL)
+// fileNumber returns which file of its post an item is, counting from 1.
+func fileNumber(item store.Item) int {
+	_, fragment, _ := strings.Cut(item.CanonicalURL, "#")
+	if n, err := strconv.Atoi(fragment); err == nil && n > 1 {
+		return n
 	}
-	return firstNonEmpty(item.SourceURL, item.RemoteMediaURL)
+	return 1
+}
+
+// videoPage returns the address yt-dlp takes for a video, and which of the
+// videos there it is (see ytdlpNumberArgs). ok is false if yt-dlp can't tell
+// them apart by the number of the file in its post.
+func videoPage(item store.Item) (page string, number int, ok bool) {
+	number = fileNumber(item)
+	linked, isLinked := strings.CutPrefix(item.RemoteMediaURL, "ytdl:")
+	switch {
+	case item.Platform == store.PlatformInstagram && !strings.Contains(item.SourceURL, "/stories/"):
+		return item.SourceURL, number, true
+	case isLinked && linked != "" && item.Platform != store.PlatformInstagram:
+		return linked, 0, true // a video on another site
+	case number > 1:
+		return "", 0, false
+	case item.Platform == store.PlatformTwitter:
+		return item.SourceURL, number, true
+	default:
+		return firstNonEmpty(item.SourceURL, item.RemoteMediaURL), 0, true
+	}
 }
 
 var errLinkExpired = errors.New("the link to this file expired and its post gave no new one")
@@ -988,62 +1028,54 @@ func (m *Manager) freshMediaURL(ctx context.Context, src store.Source, item stor
 	return ""
 }
 
-// laterInPost reports whether an item is the second or a later file of its
-// post. The post's address then leads to a different file.
-func laterInPost(item store.Item) bool {
-	return strings.Contains(item.CanonicalURL, "#")
-}
-
 func (m *Manager) downloadApprovedMedia(ctx context.Context, src store.Source, item store.Item, tmpDir string) (string, string, error) {
-	if item.MediaType == store.MediaImage {
-		if item.RemoteMediaURL != "" && !strings.HasPrefix(item.RemoteMediaURL, "ytdl:") {
-			ext := extFromURLOrDefault(item.RemoteMediaURL, "jpg")
-			dst := filepath.Join(tmpDir, media.SafeFilename(item.SourceItemID)+"."+ext)
-			if _, err := DownloadDirect(ctx, m.httpClient, item.RemoteMediaURL, dst, item.SourceURL, maxImageBytes); err == nil {
-				return dst, "", nil
-			}
+	isImage := item.MediaType == store.MediaImage
+	if isImage || isDirectVideoURL(item.RemoteMediaURL, item.SourceURL) {
+		// The file's own address needs no request to the site, which could count
+		// against its limits.
+		if p, err := downloadOwnFile(ctx, item, item.RemoteMediaURL, tmpDir); err == nil {
+			return p, "", nil
 		}
-		if fresh := m.freshMediaURL(ctx, src, item); fresh != "" {
-			ext := extFromURLOrDefault(fresh, "jpg")
-			dst := filepath.Join(tmpDir, media.SafeFilename(item.SourceItemID)+"."+ext)
-			if _, err := DownloadDirect(ctx, m.httpClient, fresh, dst, item.SourceURL, maxImageBytes); err == nil {
-				return dst, "", nil
-			}
-		}
-		return DownloadMediaGalleryDL(ctx, m.cfg, src, item.SourceURL, tmpDir)
-	}
-
-	// If gallery-dl discovered a direct CDN video URL (for example video.twimg.com),
-	// download it directly first to avoid redundant API hits and rate limits.
-	if isDirectVideoURL(item.RemoteMediaURL, item.SourceURL) {
-		ext := extFromURLOrDefault(item.RemoteMediaURL, "mp4")
-		dst := filepath.Join(tmpDir, media.SafeFilename(item.SourceItemID)+"."+ext)
-		if _, dErr := DownloadDirect(ctx, m.httpClient, item.RemoteMediaURL, dst, item.SourceURL, maxVideoBytes); dErr == nil {
-			return dst, "", nil
-		}
-		if fresh := m.freshMediaURL(ctx, src, item); fresh != "" {
-			if _, dErr := DownloadDirect(ctx, m.httpClient, fresh, dst, item.SourceURL, maxVideoBytes); dErr == nil {
-				return dst, "", nil
-			}
-		}
-		if laterInPost(item) {
-			return "", "", errLinkExpired
+		if p, err := downloadOwnFile(ctx, item, m.freshMediaURL(ctx, src, item), tmpDir); err == nil {
+			return p, "", nil
 		}
 	}
-
-	// Video or Short: use yt-dlp (supports format caps, audio/video muxing, cookies).
-	if p, t, err := DownloadVideoYTDLP(ctx, m.cfg, src, videoPageURL(item), tmpDir); err == nil {
-		return p, t, nil
-	} else {
-		if ResolveExtractor(src) == store.ExtractorGalleryDL {
-			if p2, t2, gErr := DownloadMediaGalleryDL(ctx, m.cfg, src, item.SourceURL, tmpDir); gErr == nil {
-				return p2, t2, nil
-			}
-		}
-		return "", "", err
-	}
+	return m.downloadFromPost(ctx, src, item, tmpDir)
 }
 
+// downloadOwnFile downloads an item from link, the address of the file itself.
+func downloadOwnFile(ctx context.Context, item store.Item, link, dir string) (string, error) {
+	ext, maxBytes := "mp4", int64(maxVideoBytes)
+	if item.MediaType == store.MediaImage {
+		ext, maxBytes = "jpg", maxImageBytes
+	}
+	dst := filepath.Join(dir, media.SafeFilename(item.SourceItemID)+"."+extFromURLOrDefault(link, ext))
+	_, err := DownloadDirect(ctx, link, dst, item.SourceURL, maxBytes)
+	return dst, err
+}
+
+// downloadFromPost has yt-dlp or gallery-dl download an item from the address of
+// its post, which may hold other files too.
+func (m *Manager) downloadFromPost(ctx context.Context, src store.Source, item store.Item, tmpDir string) (string, string, error) {
+	var ytdlpErr error
+	if item.MediaType != store.MediaImage {
+		if page, number, ok := videoPage(item); ok {
+			p, t, err := DownloadVideoYTDLP(ctx, m.cfg, src, page, number, filepath.Join(tmpDir, "yt-dlp"))
+			if err == nil || ResolveExtractor(src) != store.ExtractorGalleryDL {
+				return p, t, err
+			}
+			ytdlpErr = err
+		}
+	}
+	p, t, err := DownloadMediaGalleryDL(ctx, m.cfg, src, item.SourceURL, fileNumber(item), filepath.Join(tmpDir, "gallery-dl"))
+	if err != nil {
+		return "", "", cmp.Or(ytdlpErr, err)
+	}
+	return p, t, nil
+}
+
+// finalizeLocalFile moves an item's file into the library and marks the item
+// approved. If it fails, the file is back where it was.
 func (m *Manager) finalizeLocalFile(ctx context.Context, item store.Item, srcAbsPath, extraThumbAbs string, categoryIDs []int64, replaceCats bool) (store.Item, error) {
 	ext := strings.TrimPrefix(filepath.Ext(srcAbsPath), ".")
 	libRel := media.LibraryRelPath(item.CreatorSlug, item.Platform, item.MediaType, item.PublishedAt, item.SourceItemID, item.Title, ext)
@@ -1051,64 +1083,34 @@ func (m *Manager) finalizeLocalFile(ctx context.Context, item store.Item, srcAbs
 	if err != nil {
 		return store.Item{}, err
 	}
-	if err := media.MoveFile(srcAbsPath, libAbs); err != nil {
-		return store.Item{}, fmt.Errorf("move to library: %w", err)
-	}
 
-	probeRes := media.Probe(ctx, m.cfg.FFprobeBin, libAbs)
+	probeRes := media.Probe(ctx, m.cfg.FFprobeBin, srcAbsPath)
 	dur := probeRes.DurationSeconds
 	if dur <= 0 {
 		dur = item.DurationSeconds
 	}
 	shaHex := item.ContentSHA256
 	phash := item.PHash
-	// Always compute full video/image fingerprints on the finalized library file
-	// so hybrid videos upgrade from thumbnail-only "t:" to 4-frame "v4:" + SHA-256.
+	// Always compute the full fingerprint of the final file, so hybrid videos
+	// upgrade from thumbnail-only "t:" to 4-frame "v4:" + SHA-256.
 	if shaHex == "" || phash == "" || (item.MediaType != store.MediaImage && strings.HasPrefix(phash, "t:")) {
-		if s, p, fpErr := media.ComputeFingerprint(ctx, m.cfg.FFmpegBin, libAbs, item.MediaType, dur); fpErr == nil {
-			if s != "" {
-				shaHex = s
-			}
-			if p != "" {
-				phash = p
-			}
+		if s, p, fpErr := media.ComputeFingerprint(ctx, m.cfg.FFmpegBin, srcAbsPath, item.MediaType, dur); fpErr == nil {
+			shaHex, phash = firstNonEmpty(s, shaHex), firstNonEmpty(p, phash)
 		}
 	}
-
-	thumbRel := item.ThumbPath
-	// If the item is an image and previously used staged_path as thumb, point thumb_path to library_path.
-	if item.MediaType == store.MediaImage {
-		thumbRel = libRel
-	} else {
-		// Ensure video has a persistent thumbnail under thumbs/.
-		hasThumb := false
-		if thumbRel != "" {
-			if tAbs, tErr := media.ResolveContained(m.cfg.MediaDir, thumbRel); tErr == nil {
-				if _, sErr := os.Stat(tAbs); sErr == nil {
-					hasThumb = true
-				}
-			}
-		}
-		if !hasThumb && extraThumbAbs != "" {
-			tExt := strings.TrimPrefix(filepath.Ext(extraThumbAbs), ".")
-			targetRel := media.ThumbRelPath(item.CreatorSlug, item.Platform, item.SourceItemID, tExt)
-			if targetAbs, tErr := media.ResolveContained(m.cfg.MediaDir, targetRel); tErr == nil {
-				if mvErr := media.MoveFile(extraThumbAbs, targetAbs); mvErr == nil {
-					thumbRel = targetRel
-					hasThumb = true
-				}
-			}
-		}
-		if !hasThumb {
-			targetRel := media.ThumbRelPath(item.CreatorSlug, item.Platform, item.SourceItemID, "jpg")
-			if targetAbs, tErr := media.ResolveContained(m.cfg.MediaDir, targetRel); tErr == nil {
-				if fErr := media.MakeVideoThumb(ctx, m.cfg.FFmpegBin, libAbs, targetAbs); fErr == nil {
-					thumbRel = targetRel
-				}
-			}
-		}
+	thumbRel := libRel
+	if item.MediaType != store.MediaImage {
+		thumbRel = m.videoThumb(ctx, item, srcAbsPath, extraThumbAbs)
 	}
 
+	// The move and the database must not be torn apart by sift stopping.
+	if err := ctx.Err(); err != nil {
+		return store.Item{}, err
+	}
+	ctx = context.WithoutCancel(ctx)
+	if err := media.MoveFile(srcAbsPath, libAbs); err != nil {
+		return store.Item{}, fmt.Errorf("move to library: %w", err)
+	}
 	if err := m.store.MarkItemApproved(
 		ctx, item.ID, libRel, thumbRel,
 		probeRes.Width, probeRes.Height, probeRes.DurationSeconds,
@@ -1116,10 +1118,29 @@ func (m *Manager) finalizeLocalFile(ctx context.Context, item store.Item, srcAbs
 		shaHex, phash,
 		categoryIDs, replaceCats,
 	); err != nil {
-		return store.Item{}, err
+		return store.Item{}, errors.Join(err, media.MoveFile(libAbs, srcAbsPath))
 	}
 
 	return m.store.GetItem(ctx, item.ID)
+}
+
+// videoThumb returns the thumbnail of a video under thumbs/. It takes the one
+// the item has, else downloaded, else a frame of the video.
+func (m *Manager) videoThumb(ctx context.Context, item store.Item, video, downloaded string) string {
+	if item.ThumbPath != "" && m.ThumbFile(item) != "" {
+		return item.ThumbPath
+	}
+	if downloaded != "" {
+		rel := media.ThumbRelPath(item.CreatorSlug, item.Platform, item.SourceItemID, strings.TrimPrefix(filepath.Ext(downloaded), "."))
+		if abs, err := media.ResolveContained(m.cfg.MediaDir, rel); err == nil && media.MoveFile(downloaded, abs) == nil {
+			return rel
+		}
+	}
+	rel := media.ThumbRelPath(item.CreatorSlug, item.Platform, item.SourceItemID, "jpg")
+	if abs, err := media.ResolveContained(m.cfg.MediaDir, rel); err == nil && media.MakeVideoThumb(ctx, m.cfg.FFmpegBin, video, abs) == nil {
+		return rel
+	}
+	return item.ThumbPath
 }
 
 func (m *Manager) stageImage(ctx context.Context, src store.Source, entry DiscoveredEntry) (string, media.ProbeResult, error) {
@@ -1134,7 +1155,7 @@ func (m *Manager) stageImage(ctx context.Context, src store.Source, entry Discov
 	}
 
 	if entry.RemoteMediaURL != "" {
-		if _, err := DownloadDirect(ctx, m.httpClient, entry.RemoteMediaURL, abs, entry.SourceURL, maxImageBytes); err == nil {
+		if _, err := DownloadDirect(ctx, entry.RemoteMediaURL, abs, entry.SourceURL, maxImageBytes); err == nil {
 			return rel, media.Probe(ctx, m.cfg.FFprobeBin, abs), nil
 		}
 	}
@@ -1146,7 +1167,7 @@ func (m *Manager) stageImage(ctx context.Context, src store.Source, entry Discov
 	}
 	defer func() { _ = os.RemoveAll(tmpDir) }()
 
-	p, _, err := DownloadMediaGalleryDL(ctx, m.cfg, src, entry.SourceURL, tmpDir)
+	p, _, err := m.downloadFromPost(ctx, src, entry.item(), tmpDir)
 	if err != nil {
 		return "", media.ProbeResult{}, err
 	}
@@ -1173,27 +1194,13 @@ func (m *Manager) stageVideo(ctx context.Context, src store.Source, entry Discov
 
 	var p, t string
 	if isDirectVideoURL(entry.RemoteMediaURL, entry.SourceURL) {
-		ext := entry.Ext
-		if ext == "" {
-			ext = extFromURLOrDefault(entry.RemoteMediaURL, "mp4")
-		}
-		dst := filepath.Join(tmpDir, media.SafeFilename(entry.SourceItemID)+"."+ext)
-		if _, dErr := DownloadDirect(ctx, m.httpClient, entry.RemoteMediaURL, dst, entry.SourceURL, maxVideoBytes); dErr == nil {
-			p = dst
+		if own, err := downloadOwnFile(ctx, entry.item(), entry.RemoteMediaURL, tmpDir); err == nil {
+			p = own
 		}
 	}
 	if p == "" {
-		dlURL := firstNonEmpty(entry.SourceURL, strings.TrimPrefix(entry.RemoteMediaURL, "ytdl:"))
-		p, t, err = DownloadVideoYTDLP(ctx, m.cfg, src, dlURL, tmpDir)
-		if err != nil {
-			if ResolveExtractor(src) == store.ExtractorGalleryDL {
-				if p2, t2, gErr := DownloadMediaGalleryDL(ctx, m.cfg, src, entry.SourceURL, tmpDir); gErr == nil {
-					p, t, err = p2, t2, nil
-				}
-			}
-			if err != nil {
-				return "", "", media.ProbeResult{}, err
-			}
+		if p, t, err = m.downloadFromPost(ctx, src, entry.item(), tmpDir); err != nil {
+			return "", "", media.ProbeResult{}, err
 		}
 	}
 
@@ -1207,25 +1214,9 @@ func (m *Manager) stageVideo(ctx context.Context, src store.Source, entry Discov
 		return "", "", media.ProbeResult{}, err
 	}
 
-	var thumbRel string
-	if t != "" {
-		tExt := strings.TrimPrefix(filepath.Ext(t), ".")
-		candRel := media.ThumbRelPath(src.CreatorSlug, entry.Platform, entry.SourceItemID, tExt)
-		if candAbs, tErr := media.ResolveContained(m.cfg.MediaDir, candRel); tErr == nil {
-			if mvErr := media.MoveFile(t, candAbs); mvErr == nil {
-				thumbRel = candRel
-			}
-		}
-	}
-	if thumbRel == "" {
-		candRel := media.ThumbRelPath(src.CreatorSlug, entry.Platform, entry.SourceItemID, "jpg")
-		if candAbs, tErr := media.ResolveContained(m.cfg.MediaDir, candRel); tErr == nil {
-			if fErr := media.MakeVideoThumb(ctx, m.cfg.FFmpegBin, stagedAbs, candAbs); fErr == nil {
-				thumbRel = candRel
-			}
-		}
-	}
-
+	item := entry.item()
+	item.CreatorSlug = src.CreatorSlug
+	thumbRel := m.videoThumb(ctx, item, stagedAbs, t)
 	return stagedRel, thumbRel, media.Probe(ctx, m.cfg.FFprobeBin, stagedAbs), nil
 }
 
@@ -1239,7 +1230,7 @@ func (m *Manager) cacheThumb(ctx context.Context, creatorSlug string, entry Disc
 	if err != nil {
 		return "", err
 	}
-	if _, err := DownloadDirect(ctx, m.httpClient, entry.ThumbURL, abs, entry.SourceURL, maxThumbBytes); err != nil {
+	if _, err := DownloadDirect(ctx, entry.ThumbURL, abs, entry.SourceURL, maxThumbBytes); err != nil {
 		return "", err
 	}
 	return rel, nil

@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"fmt"
 	"html"
 	"net/http"
@@ -262,5 +263,18 @@ func TestRejectIncomingKeepsDownloads(t *testing.T) {
 	}
 	if got := r.status(waiting.ID); got != store.ErrNotFound.Error() {
 		t.Errorf("the waiting copy = %s", got)
+	}
+}
+
+// Leaving the page right after an action must not stop it.
+func TestActionOutlivesItsPage(t *testing.T) {
+	r := newStaleRig(t)
+	item := r.add("clip", 0)
+	ctx, leave := context.WithCancel(t.Context())
+	leave()
+	req := httptest.NewRequestWithContext(ctx, http.MethodPost, fmt.Sprintf("/queue/%d/reject", item.ID), nil)
+	r.srv.ServeHTTP(httptest.NewRecorder(), req)
+	if got := r.status(item.ID); got != store.StatusRejected {
+		t.Errorf("the item is %s, want it rejected", got)
 	}
 }

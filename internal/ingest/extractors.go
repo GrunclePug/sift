@@ -82,6 +82,14 @@ type DiscoveredEntry struct {
 	Pinned          bool
 }
 
+// item returns what is needed to download the entry.
+func (e DiscoveredEntry) item() store.Item {
+	return store.Item{
+		Platform: e.Platform, SourceItemID: e.SourceItemID, SourceURL: e.SourceURL, CanonicalURL: e.CanonicalURL,
+		MediaType: e.MediaType, RemoteMediaURL: e.RemoteMediaURL,
+	}
+}
+
 // DiscoverYTDLP enumerates all entries via yt-dlp --flat-playlist --dump-json.
 func DiscoverYTDLP(ctx context.Context, cfg config.Config, src store.Source, target PullTarget) ([]DiscoveredEntry, error) {
 	var out []DiscoveredEntry
@@ -827,8 +835,9 @@ func buildGalleryPostURL(platform string, meta map[string]any, baseID, assetURL,
 	return fallbackURL
 }
 
-// DownloadVideoYTDLP downloads a video (and thumbnail if available) into tempDir.
-func DownloadVideoYTDLP(ctx context.Context, cfg config.Config, src store.Source, targetURL, tempDir string) (mediaPath string, thumbPath string, err error) {
+// DownloadVideoYTDLP downloads the video at number (see ytdlpNumberArgs) of the
+// page at targetURL, and its thumbnail if there is one, into tempDir.
+func DownloadVideoYTDLP(ctx context.Context, cfg config.Config, src store.Source, targetURL string, number int, tempDir string) (mediaPath string, thumbPath string, err error) {
 	if _, err := exec.LookPath(cfg.YTDLPBin); err != nil {
 		return "", "", fmt.Errorf("yt-dlp binary %q not found on PATH: %w", cfg.YTDLPBin, err)
 	}
@@ -838,7 +847,6 @@ func DownloadVideoYTDLP(ctx context.Context, cfg config.Config, src store.Source
 
 	maxHeight := effectiveMaxHeight(cfg.MaxVideoHeight, src.MaxVideoHeight)
 	args := []string{
-		"--no-playlist",
 		"--no-warnings",
 		"--write-thumbnail",
 		"--convert-thumbnails", "jpg",
@@ -848,6 +856,7 @@ func DownloadVideoYTDLP(ctx context.Context, cfg config.Config, src store.Source
 	if maxHeight > 0 {
 		args = append(args, "-f", fmt.Sprintf("bestvideo[height<=%d]+bestaudio/best[height<=%d]/best", maxHeight, maxHeight))
 	}
+	args = append(args, ytdlpNumberArgs(number)...)
 	args = appendCookieArgs(args, cfg, src, true)
 	args = append(args, "--", targetURL)
 
@@ -861,15 +870,32 @@ func DownloadVideoYTDLP(ctx context.Context, cfg config.Config, src store.Source
 	return findDownloadedFiles(tempDir)
 }
 
-// DownloadMediaGalleryDL downloads media for targetURL into tempDir via gallery-dl.
-func DownloadMediaGalleryDL(ctx context.Context, cfg config.Config, src store.Source, targetURL, tempDir string) (mediaPath string, thumbPath string, err error) {
+// ytdlpNumberArgs makes yt-dlp take one video of a post: the one at number, or
+// the only one if number is 0.
+func ytdlpNumberArgs(number int) []string {
+	switch number {
+	case 0:
+		return []string{"--no-playlist"}
+	case 1:
+		return []string{"--playlist-items", "1"}
+	default:
+		// yt-dlp ignores --playlist-items if it finds a single video, which would
+		// not be this one.
+		n := strconv.Itoa(number)
+		return []string{"--playlist-items", n, "--match-filters", "playlist_index=" + n}
+	}
+}
+
+// DownloadMediaGalleryDL downloads the file at number of the post at targetURL
+// into tempDir via gallery-dl.
+func DownloadMediaGalleryDL(ctx context.Context, cfg config.Config, src store.Source, targetURL string, number int, tempDir string) (mediaPath string, thumbPath string, err error) {
 	if _, err := exec.LookPath(cfg.GalleryDLBin); err != nil {
 		return "", "", fmt.Errorf("gallery-dl binary %q not found on PATH: %w", cfg.GalleryDLBin, err)
 	}
 	if err := os.MkdirAll(tempDir, 0o755); err != nil {
 		return "", "", err
 	}
-	args := []string{"-D", tempDir}
+	args := []string{"-D", tempDir, "--filter", fmt.Sprintf("(locals().get('num') or locals().get('index') or 1) == %d", number)}
 	args = appendCookieArgs(args, cfg, src, false)
 	args = append(args, "--", targetURL)
 
@@ -883,8 +909,34 @@ func DownloadMediaGalleryDL(ctx context.Context, cfg config.Config, src store.So
 	return findDownloadedFiles(tempDir)
 }
 
+// downloadStall is how long a server may send nothing before its download is
+// given up. There is no limit on the whole download, since a long video can
+// take a while.
+var downloadStall = time.Minute
+
+var errStalled = errors.New("the server stopped sending")
+
+// stallReader puts off its timer whenever something arrives.
+type stallReader struct {
+	io.Reader
+	timer *time.Timer
+}
+
+func (r stallReader) Read(p []byte) (int, error) {
+	n, err := r.Reader.Read(p)
+	if n > 0 {
+		r.timer.Reset(downloadStall)
+	}
+	return n, err
+}
+
 // DownloadDirect fetches rawURL over HTTP(S) into dstPath with a size limit.
-func DownloadDirect(ctx context.Context, client *http.Client, rawURL, dstPath, referer string, maxBytes int64) (string, error) {
+func DownloadDirect(ctx context.Context, rawURL, dstPath, referer string, maxBytes int64) (string, error) {
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	timer := time.AfterFunc(downloadStall, func() { cancel(errStalled) })
+	defer timer.Stop()
+
 	u, err := url.Parse(rawURL)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") {
 		return "", fmt.Errorf("unsupported download URL %q", rawURL)
@@ -898,9 +950,9 @@ func DownloadDirect(ctx context.Context, client *http.Client, rawURL, dstPath, r
 		req.Header.Set("Referer", referer)
 	}
 
-	resp, err := client.Do(req)
+	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
-		return "", fmt.Errorf("fetch %s: %w", rawURL, err)
+		return "", fmt.Errorf("fetch %s: %w", rawURL, cmp.Or(context.Cause(ctx), err))
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
@@ -920,11 +972,11 @@ func DownloadDirect(ctx context.Context, client *http.Client, rawURL, dstPath, r
 		_ = os.Remove(tmpPath)
 	}
 
-	limited := io.LimitReader(resp.Body, maxBytes+1)
+	limited := io.LimitReader(stallReader{resp.Body, timer}, maxBytes+1)
 	n, err := io.Copy(tmp, limited)
 	if err != nil {
 		cleanup()
-		return "", fmt.Errorf("write %s: %w", dstPath, err)
+		return "", fmt.Errorf("write %s: %w", dstPath, cmp.Or(context.Cause(ctx), err))
 	}
 	if n > maxBytes {
 		cleanup()
