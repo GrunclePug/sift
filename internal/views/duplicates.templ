@@ -24,9 +24,9 @@ templ DuplicatesPage(d DuplicatesPageData) {
 					</select>
 					<button type="submit" class="btn btn-primary">Scan Library</button>
 				</form>
-				if d.PairCounts.Similar > 0 {
+				if d.PairCounts.Clearable > 0 {
 					<form method="post" action="/duplicates/clear-similar">
-						<button type="submit" class="btn text-xs" title="Dismiss open similar pairs without marking Keep Both">Clear Similar ({ strconv.Itoa(d.PairCounts.Similar) })</button>
+						<button type="submit" class="btn text-xs" title="Dismiss open similar pairs without marking Keep Both">Clear Similar ({ strconv.Itoa(d.PairCounts.Clearable) })</button>
 					</form>
 				}
 				if d.PairCounts.Queue > 0 && d.PairCounts.Duplicates > 0 {
@@ -148,7 +148,7 @@ templ DuplicatesPage(d DuplicatesPageData) {
 				</div>
 				<div id="deck-empty-state" class="hidden p-10 text-center space-y-3">
 					<p class="text-base font-medium text-ink">No more pairs to decide on here</p>
-					<p class="text-xs text-mute">A pair comes back if its download fails.</p>
+					<p class="text-xs text-mute">If a download fails, its pair comes back here, or its item to the queue.</p>
 					<div class="flex items-center justify-center gap-2">
 						<a href="/queue" class="btn btn-primary">Back to Queue</a>
 						<a href="/library" class="btn">Open Library</a>

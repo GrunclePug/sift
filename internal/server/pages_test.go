@@ -49,9 +49,9 @@ var hiddenField = regexp.MustCompile(`<input type="hidden" name="([^"]*)" value=
 // The button for all items counts and touches only what the page lists.
 func TestApproveAllFollowsStatusFilter(t *testing.T) {
 	for _, c := range []struct{ status, button, pending, failed string }{
-		{store.StatusPending, "Approve Chunk (2)", store.StatusApproved, store.StatusFailed},
-		{"active", "Approve Chunk (2)", store.StatusApproved, store.StatusFailed},
-		{store.StatusFailed, "Retry Chunk (1)", store.StatusPending, store.StatusApproved},
+		{store.StatusPending, "Approve Chunk <span>(2)", store.StatusApproved, store.StatusFailed},
+		{"active", "Approve Chunk <span>(2)", store.StatusApproved, store.StatusFailed},
+		{store.StatusFailed, "Retry Chunk <span>(1)", store.StatusPending, store.StatusApproved},
 		{store.StatusDownloading, "", store.StatusPending, store.StatusFailed},
 	} {
 		r := newStaleRig(t)
@@ -146,7 +146,13 @@ func TestPairButtonsDuringDownload(t *testing.T) {
 	if _, err := r.st.UpsertDuplicatePair(t.Context(), other.ID, free.ID, 0, 80, "Similar", store.DupMatchSimilar); err != nil {
 		t.Fatal(err)
 	}
+	if page := r.page("/duplicates"); !strings.Contains(page, "Clear Similar (1)") {
+		t.Error("the button to clear similar pairs doesn't count one of the two")
+	}
 	r.post("/duplicates/clear-similar", nil, "")
+	if page := r.page("/duplicates"); strings.Contains(page, "Clear Similar") {
+		t.Error("there is a button to clear similar pairs, but none that it clears")
+	}
 	if _, similar, err := r.st.ListDuplicatePairs(t.Context(), store.DuplicatePairFilter{MatchKind: store.DupMatchSimilar}); err != nil || similar != 1 {
 		t.Errorf("%d similar pairs are left (%v), want the one of the download", similar, err)
 	}

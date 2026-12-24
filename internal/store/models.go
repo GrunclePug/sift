@@ -285,6 +285,7 @@ type DuplicateCounts struct {
 	Total       int
 	Duplicates  int
 	Similar     int
+	Clearable   int // the similar ones that don't wait for a download
 	LibraryOnly int
 	Queue       int
 }

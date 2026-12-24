@@ -50,6 +50,7 @@ templ QueuePage(d QueuePageData) {
 				}
 				if len(d.ApproveIDs) > 0 {
 					<form
+						id="approve-chunk"
 						method="post"
 						action="/queue/approve-all"
 						if d.Filter.Status == store.StatusFailed {
@@ -65,10 +66,11 @@ templ QueuePage(d QueuePageData) {
 						<input type="hidden" name="return_to" value={ QueueURL(d.Filter, d.Filter.Platform, d.Filter.MediaType, d.Filter.CategoryID, d.Filter.View) }/>
 						<button type="submit" class="btn btn-good">
 							if d.Filter.Status == store.StatusFailed {
-								Retry Chunk ({ strconv.Itoa(len(d.ApproveIDs)) })
+								Retry Chunk
 							} else {
-								Approve Chunk ({ strconv.Itoa(len(d.ApproveIDs)) })
+								Approve Chunk
 							}
+							<span>({ strconv.Itoa(len(d.ApproveIDs)) })</span>
 						</button>
 					</form>
 				}
@@ -398,6 +400,7 @@ templ QueueReviewSlide(it store.Item, categories []store.Category, active bool, 
 templ QueueCard(it store.Item, categories []store.Category, focused bool) {
 	<article
 		id={ fmt.Sprintf("queue-item-%d", it.ID) }
+		data-item-id={ strconv.FormatInt(it.ID, 10) }
 		class={
 			"queue-card border border-line bg-panel p-3 grid grid-cols-1 md:grid-cols-[220px_1fr_190px] gap-4 items-start",
 			templ.KV("is-focused", focused),

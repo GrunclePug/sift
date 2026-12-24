@@ -595,10 +595,22 @@
     }
   });
 
+  // The button for the whole chunk leaves out items that were decided on since.
+  function dropFromChunk(id) {
+    var input = document.querySelector("#approve-chunk input[name='id'][value='" + id + "']");
+    if (!input) return;
+    var form = input.form;
+    input.remove();
+    var left = form.querySelectorAll("input[name='id']").length;
+    form.querySelector("button span").textContent = "(" + left + ")";
+    form.classList.toggle("hidden", left === 0);
+  }
+
   // htmx dispatches on document when an outer swap detaches the requesting form.
   document.addEventListener("htmx:after:swap", function (ev) {
     var change = triageSwaps.get(ev.detail.ctx);
     if (!change || change.target.isConnected) return;
+    dropFromChunk(change.target.getAttribute("data-item-id"));
     if (change.deck) {
       change.deck._totalRemaining = Math.max(0, change.deck._totalRemaining - 1);
       showDeckSlide(change.deck, change.index === null ? activeSlideIndex(change.deck) : change.index);
