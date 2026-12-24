@@ -376,6 +376,9 @@ func (f DuplicatePairFilter) where() (string, []any) {
 		clauses = append(clauses, "li.status = 'approved' AND ri.status = 'approved'")
 	case "queue":
 		clauses = append(clauses, "(li.status <> 'approved' OR dp.right_rejected_id IS NOT NULL OR COALESCE(ri.status, '') <> 'approved')")
+	case "incoming":
+		clauses = append(clauses, `(li.status IN ('pending', 'failed') AND (dp.right_rejected_id IS NOT NULL OR ri.status = 'approved')
+			OR li.status = 'approved' AND ri.status IN ('pending', 'failed'))`)
 	}
 
 	if f.CreatorID > 0 {

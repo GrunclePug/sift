@@ -254,7 +254,7 @@ func (p DuplicatePair) State() string {
 type DuplicatePairFilter struct {
 	Status    string // defaults to open
 	MatchKind string // "", "duplicate" (exact+duplicate), "similar"
-	Scope     string // "", "library" (both approved), "queue" (involves non-approved)
+	Scope     string // "", "library" (both approved), "queue" (involves non-approved), "incoming" (undecided vs approved or rejected)
 	CreatorID int64
 	Limit     int
 	Offset    int

@@ -292,7 +292,7 @@ func (m *Manager) IncomingDuplicates(ctx context.Context, f store.DuplicatePairF
 	if f.MatchKind == store.DupMatchSimilar || f.Scope == "library" {
 		return nil, nil
 	}
-	f.Status, f.MatchKind, f.Scope, f.Limit = store.DupStatusOpen, store.DupMatchDuplicate, "queue", maxIncoming
+	f.Status, f.MatchKind, f.Scope, f.Limit = store.DupStatusOpen, store.DupMatchDuplicate, "incoming", maxIncoming
 	pairs, _, err := m.store.ListDuplicatePairs(ctx, f)
 	if err != nil {
 		return nil, err

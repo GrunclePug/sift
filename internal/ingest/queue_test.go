@@ -77,3 +77,24 @@ func TestStopFinishesQueue(t *testing.T) {
 		t.Error("a stopped manager took a task")
 	}
 }
+
+// Surer matches between queued items must not use up the limit.
+func TestIncomingAmongManyQueuedCopies(t *testing.T) {
+	r := youtubeRig(t)
+	library := r.approved("library", 0)
+	copied := r.add("copy", library.ID)
+	var queued []store.Item
+	for n := range 46 { // each with each is 1035 pairs
+		item := r.add(fmt.Sprint(n), 0)
+		for _, other := range queued {
+			if _, err := r.st.UpsertDuplicatePair(t.Context(), other.ID, item.ID, 0, 100, "Exact SHA-256 match", store.DupMatchExact); err != nil {
+				t.Fatal(err)
+			}
+		}
+		queued = append(queued, item)
+	}
+	incoming, err := r.mgr.IncomingDuplicates(t.Context(), store.DuplicatePairFilter{})
+	if err != nil || len(incoming) != 1 || incoming[0].ItemID != copied.ID {
+		t.Errorf("incoming = %+v (%v), want the copy of the library's item", incoming, err)
+	}
+}
