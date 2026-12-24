@@ -1,5 +1,5 @@
--- Flagged items without an open pair were on no page: the queue leaves them to
--- the duplicates page, which lists open pairs. Return them to the queue.
+-- Items without an open pair are back in the queue. What they were matched with
+-- was decided on or is gone.
 UPDATE items SET dup_of_item_id = NULL, dup_of_rejected_id = NULL, dup_score = 0, dup_reason = ''
 WHERE status IN ('pending', 'downloading', 'failed')
   AND (dup_of_item_id IS NOT NULL OR dup_of_rejected_id IS NOT NULL)

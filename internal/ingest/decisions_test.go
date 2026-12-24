@@ -165,7 +165,7 @@ func TestFailedReplacement(t *testing.T) {
 		waitUntil(t, 5*time.Second, func() bool {
 			item, err := r.st.GetItem(t.Context(), right.ID)
 			jobs, _ := r.st.ListJobs(t.Context(), 1)
-			return err == nil && item.Status == want && jobs[0].FinishedAt != ""
+			return err == nil && item.Status == want && jobs[0].FinishedAt != "" && !r.mgr.PairHeld(store.DuplicatePair{LeftItem: &item})
 		})
 	}
 	offline := filepath.Join(t.TempDir(), "offline")

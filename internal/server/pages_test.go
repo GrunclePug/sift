@@ -8,9 +8,11 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
+	"github.com/grunclepug/sift/internal/ingest"
 	"github.com/grunclepug/sift/internal/store"
 )
 
@@ -72,14 +74,33 @@ func TestApproveAllFollowsStatusFilter(t *testing.T) {
 			}
 			fields := url.Values{}
 			for _, field := range hiddenField.FindAllStringSubmatch(form, -1) {
-				fields.Set(field[1], field[2])
+				fields.Add(field[1], field[2])
 			}
+			r.staged("later") // not on the page
 			r.post("/queue/approve-all", fields, "")
 		}
 		got := []string{r.status(pending[0].ID), r.status(pending[1].ID), r.status(failed.ID), r.status(downloading.ID)}
 		if want := []string{c.pending, c.pending, c.failed, store.StatusDownloading}; fmt.Sprint(got) != fmt.Sprint(want) {
 			t.Errorf("%s: items became %v, want %v", c.status, got, want)
 		}
+		if later, _, err := r.st.ListItems(t.Context(), store.ItemFilter{Query: "later"}); err != nil || len(later) != 0 && later[0].Status != store.StatusPending {
+			t.Errorf("%s: an item that wasn't on the page became %+v (%v)", c.status, later, err)
+		}
+	}
+}
+
+// Items that went to the duplicates page after the queue was loaded are decided
+// on there, and a request without items must not mean all of them.
+func TestApproveAllFromOldPage(t *testing.T) {
+	r := newStaleRig(t)
+	kept, copied := r.staged("kept"), r.staged("copied")
+	if _, err := r.st.UpsertDuplicatePair(t.Context(), kept.ID, copied.ID, 0, 95, "Same", store.DupMatchDuplicate); err != nil {
+		t.Fatal(err)
+	}
+	r.post("/queue/approve-all", url.Values{"id": {fmt.Sprint(kept.ID), fmt.Sprint(copied.ID)}}, "")
+	r.post("/queue/approve-all", url.Values{}, "")
+	if got := r.status(kept.ID) + r.status(copied.ID); got != store.StatusPending+store.StatusPending {
+		t.Errorf("the items became %s", got)
 	}
 }
 
@@ -94,10 +115,32 @@ func TestPairButtonsDuringDownload(t *testing.T) {
 	if disabled.MatchString(r.page("/duplicates")) {
 		t.Error("the buttons of a waiting pair are disabled")
 	}
-	if err := r.st.MarkItemDownloading(t.Context(), right.ID, nil, false); err != nil {
+	other := r.add("other", left.ID)
+	free := r.add("free", 0)
+	r.add("copy", free.ID)
+
+	// The left copy waits for the right one's download, and with it the other pair.
+	r.srv = New(r.st, ingest.NewManager(r.st, r.srv.cfg, r.srv.logger), r.srv.cfg, "test", r.srv.logger) // never gets to the download
+	pairs, _, err := r.st.ListDuplicatePairs(t.Context(), store.DuplicatePairFilter{})
+	if err != nil {
 		t.Fatal(err)
 	}
-	if page := r.page("/duplicates"); !disabled.MatchString(page) || !strings.Contains(page, "Downloading...") {
-		t.Error("the pair doesn't show its download")
+	pair := pairs[slices.IndexFunc(pairs, func(p store.DuplicatePair) bool { return p.RightItemID == right.ID })]
+	r.post(fmt.Sprintf("/duplicates/%d/resolve", pair.ID), url.Values{"action": {"keep_right"}, "seen": {pair.State()}}, "")
+	page := r.page("/duplicates")
+	if got := len(disabled.FindAllString(page, -1)); got != 2 || !strings.Contains(page, "Downloading...") {
+		t.Errorf("%d pairs are disabled, want the one that waits and the one with %s", got, other.Title)
+	}
+
+	// Clearing similar pairs must not take one that is decided on.
+	if _, err := r.st.UpsertDuplicatePair(t.Context(), right.ID, free.ID, 0, 80, "Similar", store.DupMatchSimilar); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.st.UpsertDuplicatePair(t.Context(), other.ID, free.ID, 0, 80, "Similar", store.DupMatchSimilar); err != nil {
+		t.Fatal(err)
+	}
+	r.post("/duplicates/clear-similar", nil, "")
+	if _, similar, err := r.st.ListDuplicatePairs(t.Context(), store.DuplicatePairFilter{MatchKind: store.DupMatchSimilar}); err != nil || similar != 1 {
+		t.Errorf("%d similar pairs are left (%v), want the one of the download", similar, err)
 	}
 }

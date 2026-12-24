@@ -96,13 +96,16 @@ func (s *Server) handleQueue(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "failed to load queue", http.StatusInternalServerError)
 		return
 	}
-	approveAll := total
-	switch statusParam {
-	case store.StatusDownloading:
-		approveAll = 0
-	case "active":
-		filter.Statuses, filter.Limit = []string{store.StatusPending}, 1
-		_, approveAll, _ = s.store.ListItems(r.Context(), filter)
+	// The button for the whole chunk retries failed items only on their own page.
+	approve := store.StatusPending
+	if statusParam == store.StatusFailed {
+		approve = store.StatusFailed
+	}
+	var approveIDs []int64
+	for _, item := range items {
+		if item.Status == approve {
+			approveIDs = append(approveIDs, item.ID)
+		}
 	}
 	chunks, catChunks, _ := s.store.QueueChunks(r.Context(), statuses, creatorID, categoryID)
 	creators, _ := s.store.ListCreators(r.Context())
@@ -113,7 +116,7 @@ func (s *Server) handleQueue(w http.ResponseWriter, r *http.Request) {
 		Items:          items,
 		Total:          total,
 		HasMore:        total > len(items),
-		ApproveAll:     approveAll,
+		ApproveIDs:     approveIDs,
 		Chunks:         chunks,
 		CategoryChunks: catChunks,
 		Creators:       creators,
@@ -278,26 +281,19 @@ func (s *Server) handleRejectItem(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleApproveAll(w http.ResponseWriter, r *http.Request) {
 	_ = r.ParseForm()
 	retURL := safeReturnPath(r.FormValue("return_to"), "/queue")
-	catID := parseInt64(r.FormValue("cat"))
-	var catIDs []int64
-	if catID > 0 {
-		catIDs = []int64{catID}
+	ids := parseInt64Slice(r.Form["id"])
+	if len(ids) == 0 {
+		redirectWith(w, r, retURL, "", "Nothing to approve")
+		return
 	}
 	status, done := store.StatusPending, "Approved"
 	if r.FormValue("status") == store.StatusFailed {
 		status, done = store.StatusFailed, "Retrying"
 	}
-	filter := store.ItemFilter{
-		Statuses:          []string{status},
-		CreatorID:         parseInt64(r.FormValue("creator")),
-		CategoryIDs:       catIDs,
-		Platform:          strings.TrimSpace(r.FormValue("platform")),
-		MediaType:         strings.TrimSpace(r.FormValue("type")),
-		Query:             strings.TrimSpace(r.FormValue("q")),
-		ExcludeDuplicates: true,
-		Limit:             200,
-	}
-	items, _, err := s.store.ListItems(r.Context(), filter)
+	// The page may be old, so only the items that would still be on it count.
+	items, _, err := s.store.ListItems(r.Context(), store.ItemFilter{
+		IDs: ids, Statuses: []string{status}, ExcludeDuplicates: true, Sort: "fetched", Limit: len(ids),
+	})
 	if err != nil {
 		redirectWith(w, r, retURL, "", err.Error())
 		return
@@ -343,7 +339,13 @@ func (s *Server) handleDuplicates(w http.ResponseWriter, r *http.Request) {
 	pairCounts, _ := s.store.DuplicatePairCounts(r.Context())
 	creators, _ := s.store.ListCreators(r.Context())
 
+	held := make(map[int64]bool)
+	for _, p := range pairs {
+		held[p.ID] = s.manager.PairHeld(p)
+	}
+
 	data := views.DuplicatesPageData{
+		Held:       held,
 		Layout:     s.layoutData(r, "Duplicate Review", "duplicates"),
 		Pairs:      pairs,
 		Total:      total,

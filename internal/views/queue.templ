@@ -48,7 +48,7 @@ templ QueuePage(d QueuePageData) {
 						Duplicates ({ strconv.Itoa(d.Layout.Counts.OpenDuplicatePairs) }) →
 					</a>
 				}
-				if d.ApproveAll > 0 {
+				if len(d.ApproveIDs) > 0 {
 					<form
 						method="post"
 						action="/queue/approve-all"
@@ -59,17 +59,15 @@ templ QueuePage(d QueuePageData) {
 						}
 					>
 						<input type="hidden" name="status" value={ d.Filter.Status }/>
-						<input type="hidden" name="creator" value={ strconv.FormatInt(d.Filter.CreatorID, 10) }/>
-						<input type="hidden" name="cat" value={ strconv.FormatInt(d.Filter.CategoryID, 10) }/>
-						<input type="hidden" name="platform" value={ d.Filter.Platform }/>
-						<input type="hidden" name="type" value={ d.Filter.MediaType }/>
-						<input type="hidden" name="q" value={ d.Filter.Query }/>
+						for _, id := range d.ApproveIDs {
+							<input type="hidden" name="id" value={ strconv.FormatInt(id, 10) }/>
+						}
 						<input type="hidden" name="return_to" value={ QueueURL(d.Filter, d.Filter.Platform, d.Filter.MediaType, d.Filter.CategoryID, d.Filter.View) }/>
 						<button type="submit" class="btn btn-good">
 							if d.Filter.Status == store.StatusFailed {
-								Retry Chunk ({ strconv.Itoa(d.ApproveAll) })
+								Retry Chunk ({ strconv.Itoa(len(d.ApproveIDs)) })
 							} else {
-								Approve Chunk ({ strconv.Itoa(d.ApproveAll) })
+								Approve Chunk ({ strconv.Itoa(len(d.ApproveIDs)) })
 							}
 						</button>
 					</form>

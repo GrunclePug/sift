@@ -246,11 +246,12 @@ func (m *Manager) ResolveDuplicatePair(ctx context.Context, pairID int64, action
 		}
 		refresh := false
 		for _, item := range []*store.Item{pair.LeftItem, pair.RightItem} {
-			if item == nil {
-				continue
+			if item != nil {
+				_ = m.store.ClearItemDuplicateFlags(ctx, item.ID)
 			}
-			_ = m.store.ClearItemDuplicateFlags(ctx, item.ID)
-			if item.Status == store.StatusApproved {
+		}
+		for _, item := range []*store.Item{pair.LeftItem, pair.RightItem} {
+			if item == nil || item.Status == store.StatusApproved {
 				continue
 			}
 			refresh = refresh || othersShow(item)

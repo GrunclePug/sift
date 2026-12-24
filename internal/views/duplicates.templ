@@ -143,11 +143,12 @@ templ DuplicatesPage(d DuplicatesPageData) {
 				</div>
 				<div id="dup-deck-slides">
 					for idx, p := range d.Pairs {
-						@DuplicatePairSlide(p, idx == 0, DuplicatesURL(d.Filter, d.Filter.Kind, d.Filter.Scope, d.Filter.View))
+						@DuplicatePairSlide(p, idx == 0, d.Held[p.ID], DuplicatesURL(d.Filter, d.Filter.Kind, d.Filter.Scope, d.Filter.View))
 					}
 				</div>
 				<div id="deck-empty-state" class="hidden p-10 text-center space-y-3">
-					<p class="text-base font-medium text-ink">All duplicate pairs resolved!</p>
+					<p class="text-base font-medium text-ink">No more pairs to decide on here</p>
+					<p class="text-xs text-mute">A pair comes back if its download fails.</p>
 					<div class="flex items-center justify-center gap-2">
 						<a href="/queue" class="btn btn-primary">Back to Queue</a>
 						<a href="/library" class="btn">Open Library</a>
@@ -158,7 +159,7 @@ templ DuplicatesPage(d DuplicatesPageData) {
 	}
 }
 
-templ DuplicatePairSlide(p store.DuplicatePair, active bool, returnURL string) {
+templ DuplicatePairSlide(p store.DuplicatePair, active, held bool, returnURL string) {
 	if p.LeftItem != nil {
 		<article
 			id={ fmt.Sprintf("dup-pair-%d", p.ID) }
@@ -195,7 +196,10 @@ templ DuplicatePairSlide(p store.DuplicatePair, active bool, returnURL string) {
 				}
 			</div>
 			<!-- Decision buttons: Keep Left | Keep Both | Keep Right -->
-			<fieldset class="px-3 pb-3 pt-1 space-y-2" disabled?={ p.Downloading() }>
+			<fieldset class="px-3 pb-3 pt-1 space-y-2" disabled?={ held }>
+				if held {
+					<p class="text-xs text-mute text-center">One of these is being downloaded, here or in another pair. Load the page again to see what became of it.</p>
+				}
 				<div class="grid grid-cols-1 sm:grid-cols-[1fr_auto_1fr] gap-3 items-center">
 					<form
 						method="post"

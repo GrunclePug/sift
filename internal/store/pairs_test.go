@@ -70,6 +70,34 @@ func approveItem(t *testing.T, st *Store, id int64) {
 	}
 }
 
+// What an item was matched with stays noted in some cases. Only an open pair may
+// keep it out of the queue.
+func TestDecidedPairShowsItsItem(t *testing.T) {
+	st, ids := pairsSetup(t)
+	pairs, _, err := st.ListDuplicatePairs(t.Context(), DuplicatePairFilter{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range pairs {
+		if p.RightItemID == ids["b"] {
+			if err := st.SetDuplicatePairStatus(t.Context(), p.ID, DupStatusKeptBoth); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	counts, err := st.Counts(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	chunks, _, err := st.QueueChunks(t.Context(), nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := queue(t, st); got != "b" || counts.QueueClean != 1 || len(chunks) != 1 || chunks[0].Count != 1 {
+		t.Errorf("the queue has %q (counts %d, chunks %+v), want b", got, counts.QueueClean, chunks)
+	}
+}
+
 // flagRejected makes an item match a source that was rejected before.
 func flagRejected(t *testing.T, st *Store, itemID int64) {
 	t.Helper()
@@ -115,8 +143,8 @@ func TestStuckDuplicatesMigration(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if got := queue(t, st); got != "" || openPairs(t, st) != 2 {
-		t.Fatalf("before, the queue has %q, and %d pairs are open", got, openPairs(t, st))
+	if got := openPairs(t, st); got != 2 {
+		t.Fatalf("before, %d pairs are open", got)
 	}
 	migration, err := migrationFS.ReadFile("migrations/005_stuck_duplicates.sql")
 	if err != nil {
@@ -127,5 +155,8 @@ func TestStuckDuplicatesMigration(t *testing.T) {
 	}
 	if got := queue(t, st); got != "b" || openPairs(t, st) != 1 {
 		t.Errorf("the queue has %q, want b, and %d pairs are open, want the one of c", got, openPairs(t, st))
+	}
+	if b, err := st.GetItem(t.Context(), ids["b"]); err != nil || b.DupOfItemID != 0 || b.DupReason != "" {
+		t.Errorf("b still counts as a copy: %+v, %v", b, err)
 	}
 }

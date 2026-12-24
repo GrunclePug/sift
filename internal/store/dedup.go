@@ -458,8 +458,12 @@ func (s *Store) SetDuplicatePairStatus(ctx context.Context, id int64, status str
 }
 
 // ClearOpenSimilarPairs deletes all currently open 'similar' pairs without marking them kept_both.
+// It leaves those that wait for a download, which are decided on already.
 func (s *Store) ClearOpenSimilarPairs(ctx context.Context) (int64, error) {
-	res, err := s.write.ExecContext(ctx, `DELETE FROM duplicate_pairs WHERE status = ? AND match_kind = ?`, DupStatusOpen, DupMatchSimilar)
+	res, err := s.write.ExecContext(ctx, `
+		DELETE FROM duplicate_pairs WHERE status = ? AND match_kind = ?
+		  AND NOT EXISTS (SELECT 1 FROM items i WHERE i.status = ? AND i.id IN (left_item_id, right_item_id))`,
+		DupStatusOpen, DupMatchSimilar, StatusDownloading)
 	if err != nil {
 		return 0, err
 	}
@@ -492,8 +496,6 @@ func (s *Store) QueueChunks(ctx context.Context, statuses []string, creatorID, c
 	}
 	baseWhere := `
 		WHERE i.status IN (` + strings.Join(ph, ",") + `)
-		  AND i.dup_of_item_id IS NULL
-		  AND i.dup_of_rejected_id IS NULL
 		  AND NOT EXISTS (
 		      SELECT 1 FROM duplicate_pairs dp
 		      WHERE dp.status = 'open' AND (dp.left_item_id = i.id OR dp.right_item_id = i.id)

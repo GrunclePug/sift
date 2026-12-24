@@ -492,6 +492,14 @@ func (m *Manager) claimItems(ids ...int64) error {
 	return nil
 }
 
+// PairHeld reports whether an item of a pair is being decided on or downloaded,
+// here or as part of another pair. Nothing can be decided about it until then.
+func (m *Manager) PairHeld(pair store.DuplicatePair) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return pair.LeftItem != nil && m.activeItems[pair.LeftItem.ID] || pair.RightItem != nil && m.activeItems[pair.RightItem.ID]
+}
+
 func (m *Manager) releaseItems(ids ...int64) {
 	m.mu.Lock()
 	defer m.mu.Unlock()

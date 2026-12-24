@@ -65,6 +65,11 @@
   border-color: var(--color-accent);
 }
 
+.btn:disabled {
+  opacity: 0.5;
+  pointer-events: none;
+}
+
 .btn-primary {
   background-color: var(--color-accent);
   border-color: var(--color-accent);

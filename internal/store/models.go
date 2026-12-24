@@ -270,13 +270,6 @@ func (p DuplicatePair) State() string {
 	return state
 }
 
-// Downloading reports whether an item of the pair is being downloaded, so that
-// nothing can be decided about the pair for now.
-func (p DuplicatePair) Downloading() bool {
-	return p.LeftItem != nil && p.LeftItem.Status == StatusDownloading ||
-		p.RightItem != nil && p.RightItem.Status == StatusDownloading
-}
-
 // DuplicatePairFilter filters /duplicates listings.
 type DuplicatePairFilter struct {
 	Status    string // defaults to open
@@ -319,6 +312,7 @@ type ItemFilter struct {
 	CategoryIDs       []int64
 	Category          string // category slug
 	Query             string
+	IDs               []int64
 	AfterID           int64  // only items with a higher ID; pages through Sort "id"
 	Sort              string // newest, approved, oldest, title, creator, fetched, id
 	OnlyDuplicates    bool
