@@ -42,6 +42,7 @@ func (p *Plugin) actions() []action {
 		{sp.ActionDescriptor{ID: "reject_selected", Label: "Reject selected", Section: "sift", Scope: scopeSelection, When: has(capItem), Effects: []string{"toast"}}, p.reject},
 		{sp.ActionDescriptor{ID: "restore_selected", Label: "Restore selected", Section: "sift", Scope: scopeSelection, When: has(capItem), Effects: []string{"toast"}}, p.restore},
 		{sp.ActionDescriptor{ID: "forget_selected", Label: "Let pulls find the selected again", Section: "sift", Scope: scopeSelection, When: has(capItem), Effects: []string{"toast"}}, p.forget},
+		{sp.ActionDescriptor{ID: "edit_selected", Label: "Edit selected", Section: "sift", Scope: scopeSelection, When: has(capItem), Effects: []string{}}, p.edit},
 		{sp.ActionDescriptor{ID: "open_web", Label: "Open sift", Section: "sift", Scope: scopeSpace, When: map[string]any{"op": "always"}, Effects: []string{"open_url"}}, p.openWeb},
 	}
 }

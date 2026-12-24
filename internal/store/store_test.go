@@ -690,6 +690,7 @@ func TestSubscribeAndPaging(t *testing.T) {
 		{"reject", func() error { _, err := st.RejectItem(ctx, ids[0]); return err }},
 		{"unreject", func() error { return st.Unreject(ctx, 1) }},
 		{"category", func() error { return st.UpdateCategory(ctx, category.ID, "New", "") }},
+		{"categorizing", func() error { return st.CategorizeItems(ctx, ids, category.ID, true) }},
 	} {
 		if err := step.change(); err != nil {
 			t.Fatalf("%s: %v", step.name, err)

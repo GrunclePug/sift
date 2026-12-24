@@ -98,11 +98,51 @@ func (p *panel) editPage(ctx context.Context, id int64) ([]widget, error) {
 		heading(join(pageCreator, id), creator.Name),
 		field("name", "Name", creator.Name, "Name"),
 		field("notes", "Notes", creator.Notes, "Anything to remember"),
-		button("Save", join("edit-creator", id)),
+		row(button("Save", join("edit-creator", id)), open("Categories", join(pageDefaults, id))),
 		divider(),
 		text("Deleting a creator deletes their items and files too. What you rejected stays rejected."),
 		button("Delete creator", join("delete-creator", id)).confirm("Delete with " + plural(items, "item") + "?"),
 	}, nil
+}
+
+// defaultsPage chooses the categories that new items of a creator start with.
+func (p *panel) defaultsPage(ctx context.Context, id int64, at int) ([]widget, error) {
+	creator, err := p.lib.Store.GetCreator(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	categories, err := p.lib.Store.ListCategories(ctx)
+	if err != nil {
+		return nil, err
+	}
+	with := make(map[int64]int)
+	for _, category := range creator.Categories {
+		with[category.ID] = 1
+	}
+	return append([]widget{
+		heading(join(pageEdit, id), creator.Name),
+		text("New items from this creator start with the categories that are on."),
+	}, chips(categories, at, 1, with,
+		func(at int) string { return join(join(pageDefaults, id), int64(at)) },
+		func(category int64, on int) string { return fmt.Sprintf("default-category/%d/%d/%d", id, category, on) },
+	)...), nil
+}
+
+func (p *panel) setDefault(ctx context.Context, id, category int64, on bool) (outcome, error) {
+	creator, err := p.lib.Store.GetCreator(ctx, id)
+	if err != nil {
+		return outcome{}, err
+	}
+	var categories []int64
+	for _, c := range creator.Categories {
+		if c.ID != category {
+			categories = append(categories, c.ID)
+		}
+	}
+	if on {
+		categories = append(categories, category)
+	}
+	return outcome{}, p.lib.Store.UpdateCreator(ctx, id, creator.Name, creator.Notes, categories)
 }
 
 func (p *panel) addCreator(ctx context.Context, form form) (outcome, error) {
@@ -330,10 +370,21 @@ func sourceName(src store.Source) string {
 	return short(views.PlatformLabel(src.Platform)+" @"+strings.TrimPrefix(handle, "@"), maxNameText)
 }
 
-// short cuts text to at most n characters.
+// short cuts text to at most the width of n characters. Those of Chinese,
+// Japanese and Korean, and emoji, are about twice as wide as others.
 func short(text string, n int) string {
-	if runes := []rune(text); len(runes) > n {
-		return string(runes[:n-1]) + "…"
+	end, width := 0, 0
+	for at, char := range text {
+		if width < n {
+			end = at
+		}
+		width++
+		if char >= 0x1100 {
+			width++
+		}
+		if width > n {
+			return text[:end] + "…"
+		}
 	}
 	return text
 }

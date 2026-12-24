@@ -127,17 +127,13 @@ func (p *panel) copies(pair store.DuplicatePair) []ref {
 
 // copyInfo tells what speaks for one copy over the other.
 func (p *panel) copyInfo(side string, item, other *store.Item) []widget {
-	where := strings.ToLower(statusLabel(item.Status))
-	if item.Status == store.StatusApproved {
-		where = "in the library"
-	}
-	size := views.FormatResolution(item.Width, item.Height)
+	note := ""
 	if other != nil && views.PixelCount(item.Width, item.Height) > views.PixelCount(other.Width, other.Height) {
-		size += " (larger)"
+		note = " (larger)"
 	}
 	lines := []widget{
-		{Kind: "title", Text: side + ": " + where},
-		text(about(siteAndType(item.Platform, item.MediaType), size, views.FormatDuration(item.DurationSeconds), views.FormatBytes(item.FileSize))),
+		{Kind: "title", Text: side + ": " + where(*item)},
+		text(facts(*item, note)),
 	}
 	if item.Title != "" {
 		lines = append(lines, text(short(item.Title, maxTitleText)))

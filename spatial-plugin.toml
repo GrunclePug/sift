@@ -99,6 +99,13 @@ when = { op = "has", cap = "sift:item" }
 effects = ["toast"]
 
 [[actions]]
+id = "edit_selected"
+label = "Edit selected"
+section = "sift"
+scope = "multi_billboard"
+when = { op = "has", cap = "sift:item" }
+
+[[actions]]
 id = "open_web"
 label = "Open sift"
 section = "sift"
@@ -115,9 +122,9 @@ facet_inputs = ["sift.place", "sift.status", "sift.creator", "sift.platform", "s
 [[viewer_modules]]
 id = "panel"
 label = "sift"
-description = "Review items, decide on duplicates, restore rejected items, manage creators and start pulls."
+description = "Review items, decide on duplicates, restore rejected items, manage the library and creators, and start pulls."
 path = "panel/panel.wasm"
-sha256 = "07edf79d3270bcacfd88a3d23b7b8ea334e9696d811e08953fb2c8f8db6e3d55"
+sha256 = "f72a13bbda3130c55205d1fab55ddb0ee6995b1996f660660c3f091c61ea19aa"
 wit_world = "spatial:viewer/plugin@1.0.0"
 surfaces = ["ui"]
 default_visible = true
@@ -142,5 +149,5 @@ subprocesses = ["yt-dlp", "gallery-dl", "ffmpeg", "ffprobe"]
 viewer_ui = true
 viewer_input = true
 viewer_scene_read = true
-viewer_dispatch_actions = ["approve_selected", "reject_selected", "restore_selected", "forget_selected"]
+viewer_dispatch_actions = ["approve_selected", "reject_selected", "restore_selected", "forget_selected", "edit_selected"]
 viewer_plugin_http = [{ prefix = "/sift/panel", methods = ["POST"] }]

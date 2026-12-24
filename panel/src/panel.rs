@@ -146,6 +146,8 @@ pub struct Panel {
     /// The items have moved since then.
     arranged: bool,
     action: Option<u64>,
+    /// The page to show once the action is done.
+    next: String,
     stale: bool,
     scene: Scene,
 }
@@ -228,11 +230,15 @@ impl Panel {
         self.error = Some(error);
     }
 
-    pub fn action_finished(&mut self, id: u64) {
-        if self.action == Some(id) {
-            self.action = None;
-            self.stale = true;
+    /// Returns the request for the page that follows the action, if any.
+    pub fn action_finished(&mut self, id: u64, worked: bool) -> Option<Command> {
+        if self.action != Some(id) {
+            return None;
         }
+        self.action = None;
+        self.stale = true;
+        let next = std::mem::take(&mut self.next);
+        (worked && !next.is_empty() && !self.working).then(|| self.ask(&next, ""))
     }
 
     /// Takes in the answer to a request and returns what to tell the user, if
@@ -334,6 +340,7 @@ impl Panel {
             return Some(Command::Look([x, top - down, z], radius));
         }
         if !widget.action.is_empty() {
+            self.next = widget.open;
             Some(Command::Act(widget.action))
         } else if !widget.open.is_empty() {
             Some(self.ask(&widget.open, ""))
@@ -825,12 +832,40 @@ mod tests {
         );
         panel.acted(7);
         assert_eq!(click(&mut panel, "Approve"), None, "it runs twice");
-        panel.action_finished(8);
+        panel.action_finished(8, true);
         assert_eq!(click(&mut panel, "Approve"), None, "another one finished");
-        panel.action_finished(7);
+        assert_eq!(panel.action_finished(7, true), None);
         assert!(click(&mut panel, "Approve").is_some());
         panel.scene(selection(65));
         assert_eq!(click(&mut panel, "Approve"), None);
+    }
+
+    #[test]
+    fn opens_a_page_after_an_action_that_worked() {
+        let mut panel = showing(
+            "library",
+            json!([{"kind": "selection", "text": "Select items.", "items": [
+                {"kind": "button", "text": "Edit", "action": "edit_selected", "open": "items"},
+            ]}]),
+        );
+        panel.scene(selection(2));
+        for (worked, click_waits, opens) in [
+            (true, false, true),
+            (false, false, false),
+            (true, true, false),
+        ] {
+            let edit = click(&mut panel, "Edit");
+            assert_eq!(edit, Some("edit_selected".into()));
+            panel.acted(7);
+            panel.working = click_waits;
+            match panel.action_finished(7, worked) {
+                Some(Command::Ask(body)) if opens => {
+                    let request: Value = json::parse(&body).unwrap();
+                    assert_eq!(request, json!({"page": "items", "do": "", "form": {}}));
+                }
+                next => assert!(next.is_none() && !opens, "{next:?}"),
+            }
+        }
     }
 
     #[test]

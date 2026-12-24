@@ -4,7 +4,7 @@ A self-hosted creator media archiver with an approval queue, persistent rejectio
 
 ## Overview
 
-sift pulls content across creator channels and social feeds (YouTube videos and Shorts independently, Twitter/X images and videos, Instagram photos and reels, and generic URLs), routes every discovered item through an approval queue, and permanently remembers rejected source IDs and URLs so they are never pulled again. Approved media is organized on disk, browsable and filterable by creator, platform, type, and category in the web UI. As a [Mixed-Media-Spatial-Renderer](https://github.com/poipoi300/Mixed-Media-Spatial-Renderer) plugin, sift also shows the library and the queue in the 3D viewer, where you can approve and reject items. It ships as a single static Go binary with all web assets and SQL migrations embedded.
+sift pulls content across creator channels and social feeds (YouTube videos and Shorts independently, Twitter/X images and videos, Instagram photos and reels, and generic URLs), routes every discovered item through an approval queue, and permanently remembers rejected source IDs and URLs so they are never pulled again. Approved media is organized on disk, browsable and filterable by creator, platform, type, and category in the web UI. As a [Mixed-Media-Spatial-Renderer](https://github.com/poipoi300/Mixed-Media-Spatial-Renderer) plugin, sift also shows the library and the queue in the 3D viewer, with a panel to manage all of it there. It ships as a single static Go binary with all web assets and SQL migrations embedded.
 
 ## Features
 
@@ -14,7 +14,7 @@ sift pulls content across creator channels and social feeds (YouTube videos and 
 * **Unified side-by-side duplicate & similarity review**: exact byte duplicates auto-skip during pulls, while perceptual duplicates (and optional visually similar items from an on-demand Library scan) live in a dedicated `/duplicates` workspace showing both copies side-by-side with highlighted resolutions, **Keep Left / Keep Both / Keep Right** (`1`/`2`/`3`), and permanent **Keep Both** dismissal memory.
 * **Persistent rejection memory & chunked deny-list review**: rejecting an item deletes local files and records its canonical platform ID, normalized URL, and media fingerprint in SQLite so future pulls skip it before downloading or flag cross-posts. Browse rejected items by source/type chunk (e.g. Instagram Images) in a Review Deck with zero-disk on-demand previews and one-key **Approve to Library** (`a`).
 * **Filterable media library**: search approved items by title, description, creator, platform, content type, and multiple categories, with inline HTML5 video playback and range streaming.
-* **3D viewer plugin**: browse the library and the approval queue in Mixed-Media-Spatial-Renderer, play queued videos before approving them, and approve or reject from the right-click menu or sift's panel. Decide on duplicates and restore rejected items with the pictures in front of you. The panel also manages creators and their sources and starts pulls. Changes appear in the scene as they happen.
+* **3D viewer plugin**: browse the library and the approval queue in Mixed-Media-Spatial-Renderer, play queued videos before approving them, and approve or reject from the right-click menu or sift's panel. Decide on duplicates and restore rejected items with the pictures in front of you. The panel also manages creators, sources, categories and the library, and shows what sift is doing, so you don't need the web UI. Changes appear in the scene as they happen.
 * **Single static binary**: pure Go (`CGO_ENABLED=0`) with embedded `templ` views, vendored htmx 4.0.2, compiled Tailwind CSS, and pure-Go SQLite (`modernc.org/sqlite`) with separate reader and writer pools.
 
 ## Installation
@@ -93,12 +93,14 @@ Mixed-Media-Spatial-Renderer starts sift itself and stops it on exit. Pulls and 
 * **Other layouts**: the Dimensions layout can use sift's fields as axes: `sift.creator`, `sift.platform`, `sift.type`, `sift.status`, `sift.category`, `sift.duplicate` and `sift.error`, along with date, size and duration. With `sift.status` as an axis, what waits for review stands apart from the library. The Folders shape groups items by creator, platform and type.
 * **Right-click menu**: **Approve** and **Reject** for queued items, **Restore to the library** and **Let pulls find it again** for rejected ones, **Open source page**, and **Open in sift**. Reject never touches approved media.
 * **Panel**, on the right of the screen:
-  * **Review** shows how much waits for review and what is running. **Approve** and **Reject** act on up to 64 selected items, and **Pull all** checks every source for new media.
+  * **Review** shows how much waits for review and what is running. **Approve** and **Reject** act on up to 64 selected items, **Approve by kind** takes, for example, all YouTube Shorts at once, and **Pull all** checks every source for new media.
   * **Duplicates** goes through the pairs one by one, with both copies side by side in the scene. Keep one or both, or reject both. Keeping one deletes the other copy's file, so it asks for a second click. **All duplicates** scans for more, rejects every queued copy of what you have at once, and dismisses the pairs that only look similar.
   * **Rejected** shows up to 24 rejected items at a time in the scene, to restore them or let pulls find them again. sift gets their pictures from their sites and deletes them when the viewer closes. Items whose picture is gone show their title. Copies you decided against are listed on request.
   * **Go to them**, on both pages, moves the camera to the items. It needs the **sift** layout.
-  * **Creators** adds, edits and deletes creators and their sources, and pulls one of them. **Save link** gets a single video or post for a creator; with only one creator, the form is on **Review** too. Deleting a creator deletes their files too, so it asks for a second click.
-* **Web UI**: it stays available at `ADDR` for categories and the job history. **Open sift** in the right-click menu opens it.
+  * **Library** lists the categories, to add, rename or delete them. Select up to 64 items and press **Edit** there or on **Review** to sort them into categories or delete them from the library. Deleting asks for a second click. The items then stand under **Rejected**, or a later pull can get them again if you switch that off.
+  * **Creators** adds, edits and deletes creators and their sources, and pulls one of them. **Save link** gets a single video or post for a creator; with only one creator, the form is on **Review** too. **Categories**, under **Edit**, chooses what new items of a creator start with. Deleting a creator deletes their files too, so it asks for a second click.
+  * **Jobs** lists what sift did lately with the errors, and says which of the external tools and cookies it found.
+* **Web UI**: it stays available at `ADDR`, and **Open sift** in the right-click menu opens it. You need it only to choose the color of a category.
 
 ## Development
 

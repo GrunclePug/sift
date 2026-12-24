@@ -802,6 +802,29 @@ func (s *Store) SetItemCategories(ctx context.Context, itemID int64, categoryIDs
 	return tx.Commit()
 }
 
+// CategorizeItems puts items in a category or takes them out of it. It skips
+// items and categories that were deleted in the meantime.
+func (s *Store) CategorizeItems(ctx context.Context, itemIDs []int64, categoryID int64, in bool) error {
+	defer s.itemsChanged()
+	change := `DELETE FROM item_categories WHERE item_id = ? AND category_id = ?`
+	if in {
+		change = `
+			INSERT OR IGNORE INTO item_categories (item_id, category_id)
+			SELECT i.id, c.id FROM items i, categories c WHERE i.id = ? AND c.id = ?`
+	}
+	tx, err := s.write.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	for _, id := range itemIDs {
+		if _, err := tx.ExecContext(ctx, change, id, categoryID); err != nil {
+			_ = tx.Rollback()
+			return fmt.Errorf("categorize item %d: %w", id, err)
+		}
+	}
+	return tx.Commit()
+}
+
 // replaceItemCategories skips categories that were deleted in the meantime.
 func replaceItemCategories(ctx context.Context, tx *sql.Tx, itemID int64, categoryIDs []int64) error {
 	if _, err := tx.ExecContext(ctx, `DELETE FROM item_categories WHERE item_id = ?`, itemID); err != nil {
@@ -1174,6 +1197,18 @@ func (s *Store) ListJobs(ctx context.Context, limit int) ([]Job, error) {
 		limit = 50
 	}
 	return s.listJobs(ctx, `ORDER BY j.id DESC LIMIT ?`, limit)
+}
+
+// GetJob loads a job by ID.
+func (s *Store) GetJob(ctx context.Context, id int64) (Job, error) {
+	jobs, err := s.listJobs(ctx, `WHERE j.id = ?`, id)
+	if err != nil {
+		return Job{}, err
+	}
+	if len(jobs) == 0 {
+		return Job{}, ErrNotFound
+	}
+	return jobs[0], nil
 }
 
 // ListActiveJobs returns running jobs, then queued ones, oldest first.
