@@ -93,12 +93,30 @@ func (p *Plugin) ingest(appCtx context.Context) sp.SourceHandler {
 				queue = true
 			}
 		}
+		var seq uint64
 		lib, err := p.library(ctx)
+		if errors.Is(err, errInUse) {
+			// The host keeps showing the message until the items arrive.
+			seq++
+			err = c.SendSourceItems(ctx, sp.SourceItemsBatchParams{
+				IngestID: in.IngestID, Seq: seq, ProgressMessage: new(errInUse.Error()),
+			})
+			if err != nil {
+				return nil, err
+			}
+			select {
+			case <-p.opened:
+				lib = p.lib
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}
 		if err != nil {
 			return nil, err
 		}
 
 		f := &feed{
+			seq: seq,
 			items: func(ctx context.Context) ([]sp.SourceItem, int, error) {
 				return libraryItems(ctx, lib, c.Alias(), queue)
 			},

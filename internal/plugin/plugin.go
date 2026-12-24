@@ -31,6 +31,8 @@ const (
 	closeGrace = 2 * time.Second
 )
 
+var errInUse = errors.New("another sift has this library open; close it to use it here")
+
 // Hosted reports whether the viewer's host started this process.
 func Hosted() bool {
 	return os.Getenv(sp.EnvHostFD) != "" || os.Getenv(sp.EnvHostAddr) != ""
@@ -144,7 +146,7 @@ func (p *Plugin) library(ctx context.Context) (*app.App, error) {
 	defer p.mu.Unlock()
 	switch {
 	case errors.Is(p.openErr, store.ErrInUse):
-		return nil, errors.New("another sift has this library open; close it and try again")
+		return nil, errInUse
 	case p.openErr != nil:
 		return nil, p.openErr
 	default:

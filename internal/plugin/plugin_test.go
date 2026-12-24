@@ -427,17 +427,20 @@ func TestLibraryOpenElsewhere(t *testing.T) {
 	}
 	h := startPlugin(t, l.cfg)
 	settings := map[string]any{settingPath: l.cfg.MediaDir}
-	if err := h.ingest(1, settings); err == nil || !strings.Contains(err.Error(), "another sift") {
-		t.Fatalf("ingest while another sift has the library: %v", err)
+	answered := make(chan error, 1)
+	go func() { answered <- h.ingest(1, settings) }()
+	waiting := h.batch()
+	if waiting.Complete || waiting.ProgressMessage == nil || !strings.Contains(*waiting.ProgressMessage, "another sift") {
+		t.Fatalf("while another sift has the library: %+v", waiting)
 	}
 	if err := lock.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if err := h.ingest(2, settings); err != nil {
-		t.Fatalf("ingest after the other sift closed: %v", err)
+	if batch := h.batch(); !batch.Complete || batch.Seq <= waiting.Seq {
+		t.Errorf("after the other sift closed: %+v", batch)
 	}
-	if batch := h.batch(); !batch.Complete {
-		t.Errorf("batch = %+v", batch)
+	if err := <-answered; err != nil {
+		t.Error(err)
 	}
 }
 
