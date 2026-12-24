@@ -57,15 +57,14 @@ func (p *panel) creatorPage(ctx context.Context, id int64, at int) ([]widget, er
 	if creator.Notes != "" {
 		page = append(page, text(short(creator.Notes, maxErrorText)))
 	}
-	page = append(page,
-		text(fmt.Sprintf("%d to review, %d in the library", creator.PendingCount, creator.ApprovedCount)),
-		row(open("Add source", join(pageAddSource, id)), open("Save link", join(pageLink, id)), open("Edit", join(pageEdit, id))),
-		divider(),
-	)
+	do := row()
+	if len(creator.Sources) > 0 {
+		do.Items = append(do.Items, button("Pull", join("pull-creator", id)))
+	}
+	do.Items = append(do.Items, open("Add source", join(pageAddSource, id)), open("Save link", join(pageLink, id)), open("Edit", join(pageEdit, id)))
+	page = append(page, text(fmt.Sprintf("%d to review, %d in the library", creator.PendingCount, creator.ApprovedCount)), do, divider())
 	if len(creator.Sources) == 0 {
 		page = append(page, text("No sources yet. Add the pages sift should watch."))
-	} else {
-		page = append(page, button("Pull", join("pull-creator", id)))
 	}
 	shown, at := part(creator.Sources, at, shownSources)
 	for _, src := range shown {
