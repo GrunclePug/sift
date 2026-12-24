@@ -291,3 +291,20 @@ func TestThumbnailFromRemoteVideo(t *testing.T) {
 		}
 	}
 }
+
+func TestWebAddress(t *testing.T) {
+	for raw, want := range map[string]string{
+		"https://site.test/get?id=5#t=2":  "https://site.test/get?id=5",
+		"http://site.test/\r\nX-Added: 1": "",
+		"http://site.test/#\r\nX-Added:1": "http://site.test/",
+		"tcp://127.0.0.1:22":              "",
+		"tcp://0.0.0.0:8000?listen=1":     "",
+		"file:///etc/hostname":            "",
+		"ytdl:https://site.test/":         "",
+		"":                                "",
+	} {
+		if got := webAddress(raw); got != want {
+			t.Errorf("webAddress(%q) = %q, want %q", raw, got, want)
+		}
+	}
+}
