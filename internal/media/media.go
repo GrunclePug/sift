@@ -49,7 +49,7 @@ func ClearTemp(mediaDir string) error {
 	}
 	var errs []error
 	for _, entry := range entries {
-		if strings.HasPrefix(entry.Name(), "sift-") {
+		if entry.IsDir() && strings.HasPrefix(entry.Name(), "sift-") {
 			errs = append(errs, os.RemoveAll(filepath.Join(tmp, entry.Name())))
 		}
 	}

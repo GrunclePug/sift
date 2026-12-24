@@ -85,7 +85,7 @@ printf clip > "$(dirname "$out")/clip.mp4"
 			CreatorID: creator.ID, Platform: store.PlatformYouTube, Label: label,
 			InputURL: "https://www.youtube.com/" + label, IncludeVideos: true, Enabled: true,
 		}))
-		if err := a.Store.MarkSourcePulled(ctx, src.ID, ""); err != nil {
+		if err := a.Store.MarkSourcePulled(ctx, src, ""); err != nil {
 			t.Fatal(err)
 		}
 		return src
@@ -129,7 +129,7 @@ printf clip > "$(dirname "$out")/clip.mp4"
 func TestLeftoverTempFiles(t *testing.T) {
 	dir := t.TempDir()
 	tmp := filepath.Join(dir, "media", "tmp")
-	leftover, other := filepath.Join(tmp, "sift-approve-1", "clip.mp4.part"), filepath.Join(tmp, "mine.txt")
+	leftover, other := filepath.Join(tmp, "sift-approve-1", "clip.mp4.part"), filepath.Join(tmp, "sift-export.zip")
 	if err := os.MkdirAll(filepath.Dir(leftover), 0o755); err != nil {
 		t.Fatal(err)
 	}

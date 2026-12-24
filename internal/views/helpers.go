@@ -483,15 +483,3 @@ func RejectedURL(f RejectedFilterState, platform, mediaType, view string, hideAu
 	}
 	return "/rejected"
 }
-
-// PairState describes a duplicate pair and both of its items, so that a
-// decision made on an old page is not applied to something else.
-func PairState(p store.DuplicatePair) string {
-	state := p.Status
-	for _, item := range []*store.Item{p.LeftItem, p.RightItem} {
-		if item != nil {
-			state += fmt.Sprintf(" %d:%s", item.ID, item.Status)
-		}
-	}
-	return state
-}

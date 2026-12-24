@@ -3,6 +3,7 @@ package ingest
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	_ "embed"
 	"encoding/json"
@@ -381,6 +382,9 @@ func StreamGalleryDL(ctx context.Context, cfg config.Config, src store.Source, t
 	runErr := cmd.Wait()
 
 	if stoppedEarly {
+		if len(gdlErrs) > 0 {
+			return formatGalleryDLError(cfg, src, target.URL, gdlErrs)
+		}
 		return nil
 	}
 	if callbackErr != nil {
@@ -412,20 +416,16 @@ func StreamGalleryDL(ctx context.Context, cfg config.Config, src store.Source, t
 	// If gallery-dl emitted Message.Queue without resolving children, re-run with --resolve-json.
 	if sawQueue {
 		entries, err := discoverGalleryDLResolve(ctx, cfg, src, target, false)
-		if !deliver(entries) {
-			return callbackErr
-		}
-		return err
+		deliver(entries)
+		return cmp.Or(callbackErr, err)
 	}
 
 	// A gallery-dl that doesn't load gallerydl/sift_report_errors.py hides errors like AuthRequired here.
 	// Run a fast single-item --resolve-json probe whenever streaming exits cleanly with zero items.
 	if len(gdlErrs) == 0 && runErr == nil && extractGalleryDLErrorLine(stderr.String()) == "" {
 		entries, err := discoverGalleryDLResolve(ctx, cfg, src, target, true)
-		if !deliver(entries) {
-			return callbackErr
-		}
-		return err
+		deliver(entries)
+		return cmp.Or(callbackErr, err)
 	}
 
 	if len(gdlErrs) > 0 {

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"sync"
 	"sync/atomic"
 
@@ -160,8 +161,11 @@ func (m *Manager) EnqueueIndexLibraryIfNeeded(ctx context.Context) {
 }
 
 // ResolveDuplicatePair applies a side-by-side decision on pairID:
-// "keep_left", "keep_right", "keep_both", or "reject_both".
-func (m *Manager) ResolveDuplicatePair(ctx context.Context, pairID int64, action string) (ResolveResult, error) {
+// "keep_left", "keep_right", "keep_both", or "reject_both". It returns
+// ErrDecided, and does nothing, if the pair is no longer in the state the user
+// saw (see DuplicatePair.State), or one of its items is being decided on or
+// downloaded.
+func (m *Manager) ResolveDuplicatePair(ctx context.Context, pairID int64, action, seen string) (ResolveResult, error) {
 	pair, err := m.store.GetDuplicatePair(ctx, pairID)
 	if err != nil {
 		return ResolveResult{}, err
@@ -170,64 +174,92 @@ func (m *Manager) ResolveDuplicatePair(ctx context.Context, pairID int64, action
 		_ = m.store.SetDuplicatePairStatus(ctx, pair.ID, store.DupStatusResolved)
 		return ResolveResult{NeedsRefresh: true, Message: "Cleared stale duplicate pair"}, nil
 	}
-	if pair.Status != store.DupStatusOpen {
+	claimed := []int64{pair.LeftItem.ID}
+	if pair.RightItem != nil {
+		claimed = append(claimed, pair.RightItem.ID)
+	}
+	if err := m.claimItems(claimed...); err != nil {
+		return ResolveResult{}, err
+	}
+	defer func() { m.releaseItems(claimed...) }()
+	// approve leaves the claim on an item to approveClaimed.
+	approve := func(item *store.Item, replaces int64, categoryIDs []int64) (store.Item, error) {
+		claimed = slices.DeleteFunc(claimed, func(id int64) bool { return id == item.ID })
+		return m.approveClaimed(ctx, *item, replaces, categoryIDs, len(categoryIDs) > 0)
+	}
+	// The pair can have changed until its items were claimed.
+	if pair, err = m.store.GetDuplicatePair(ctx, pairID); err != nil {
+		return ResolveResult{}, err
+	}
+	if pair.State() != seen {
 		return ResolveResult{}, ErrDecided
+	}
+
+	// othersShow reports whether another open pair shows one of items, which is
+	// about to change. The page has to be loaded again for those.
+	othersShow := func(items ...*store.Item) bool {
+		for _, item := range items {
+			if item != nil {
+				if n, _ := m.store.CountOtherOpenPairsForItem(ctx, pair.ID, item.ID); n > 0 {
+					return true
+				}
+			}
+		}
+		return false
 	}
 
 	switch action {
 	case "keep_left":
 		if pair.RightItem != nil {
-			return m.resolveKeepOne(ctx, pair, pair.LeftItem, pair.RightItem)
+			return m.resolveKeepOne(ctx, pair, pair.LeftItem, pair.RightItem, othersShow, approve)
 		}
 		// Queue item vs rejected source: user chose to keep the incoming item.
 		if err := m.store.SetDuplicatePairStatus(ctx, pair.ID, store.DupStatusKeptBoth); err != nil {
 			return ResolveResult{}, err
 		}
 		_ = m.store.ClearItemDuplicateFlags(ctx, pair.LeftItem.ID)
-		if pair.LeftItem.Status != store.StatusApproved {
-			if _, err := m.ApproveItem(ctx, pair.LeftItem.ID, nil, false); err != nil {
-				return ResolveResult{}, err
-			}
+		if pair.LeftItem.Status == store.StatusApproved {
+			return ResolveResult{Message: fmt.Sprintf("Kept %q", pair.LeftItem.Title)}, nil
 		}
-		return ResolveResult{Message: fmt.Sprintf("Kept %q", pair.LeftItem.Title)}, nil
+		refresh := othersShow(pair.LeftItem)
+		if _, err := approve(pair.LeftItem, 0, nil); err != nil {
+			return ResolveResult{}, err
+		}
+		return ResolveResult{NeedsRefresh: refresh, Message: fmt.Sprintf("Kept %q", pair.LeftItem.Title)}, nil
 
 	case "keep_right":
 		if pair.RightItem != nil {
-			return m.resolveKeepOne(ctx, pair, pair.RightItem, pair.LeftItem)
+			return m.resolveKeepOne(ctx, pair, pair.RightItem, pair.LeftItem, othersShow, approve)
 		}
 		// Queue item vs rejected source: user chose to reject the incoming item.
-		otherCount, _ := m.store.CountOtherOpenPairsForItem(ctx, pair.ID, pair.LeftItem.ID)
+		refresh := othersShow(pair.LeftItem)
 		if err := m.RejectItem(ctx, pair.LeftItem.ID); err != nil {
 			return ResolveResult{}, err
 		}
-		return ResolveResult{NeedsRefresh: otherCount > 0, Message: fmt.Sprintf("Rejected %q", pair.LeftItem.Title)}, nil
+		return ResolveResult{NeedsRefresh: refresh, Message: fmt.Sprintf("Rejected %q", pair.LeftItem.Title)}, nil
 
 	case "keep_both":
 		if err := m.store.SetDuplicatePairStatus(ctx, pair.ID, store.DupStatusKeptBoth); err != nil {
 			return ResolveResult{}, err
 		}
-		_ = m.store.ClearItemDuplicateFlags(ctx, pair.LeftItem.ID)
-		if pair.LeftItem.Status != store.StatusApproved {
-			if _, err := m.ApproveItem(ctx, pair.LeftItem.ID, nil, false); err != nil {
+		refresh := false
+		for _, item := range []*store.Item{pair.LeftItem, pair.RightItem} {
+			if item == nil {
+				continue
+			}
+			_ = m.store.ClearItemDuplicateFlags(ctx, item.ID)
+			if item.Status == store.StatusApproved {
+				continue
+			}
+			refresh = refresh || othersShow(item)
+			if _, err := approve(item, 0, nil); err != nil {
 				return ResolveResult{}, err
 			}
 		}
-		if pair.RightItem != nil {
-			_ = m.store.ClearItemDuplicateFlags(ctx, pair.RightItem.ID)
-			if pair.RightItem.Status != store.StatusApproved {
-				if _, err := m.ApproveItem(ctx, pair.RightItem.ID, nil, false); err != nil {
-					return ResolveResult{}, err
-				}
-			}
-		}
-		return ResolveResult{Message: "Kept both copies"}, nil
+		return ResolveResult{NeedsRefresh: refresh, Message: "Kept both copies"}, nil
 
 	case "reject_both":
-		otherLeft, _ := m.store.CountOtherOpenPairsForItem(ctx, pair.ID, pair.LeftItem.ID)
-		otherRight := 0
-		if pair.RightItem != nil {
-			otherRight, _ = m.store.CountOtherOpenPairsForItem(ctx, pair.ID, pair.RightItem.ID)
-		}
+		refresh := othersShow(pair.LeftItem, pair.RightItem)
 		// Clear dup_of_item_id first so RejectItem records visual hashes into rejected_sources.
 		_ = m.store.ClearItemDuplicateFlags(ctx, pair.LeftItem.ID)
 		if err := m.RejectItem(ctx, pair.LeftItem.ID); err != nil {
@@ -239,15 +271,19 @@ func (m *Manager) ResolveDuplicatePair(ctx context.Context, pairID int64, action
 				return ResolveResult{}, err
 			}
 		}
-		return ResolveResult{NeedsRefresh: (otherLeft + otherRight) > 0, Message: "Rejected both copies"}, nil
+		return ResolveResult{NeedsRefresh: refresh, Message: "Rejected both copies"}, nil
 
 	default:
 		return ResolveResult{}, fmt.Errorf("unknown duplicate action %q", action)
 	}
 }
 
-func (m *Manager) resolveKeepOne(ctx context.Context, pair store.DuplicatePair, keep, drop *store.Item) (ResolveResult, error) {
-	otherCount, _ := m.store.CountOtherOpenPairsForItem(ctx, pair.ID, drop.ID)
+func (m *Manager) resolveKeepOne(
+	ctx context.Context, pair store.DuplicatePair, keep, drop *store.Item,
+	othersShow func(items ...*store.Item) bool,
+	approve func(item *store.Item, replaces int64, categoryIDs []int64) (store.Item, error),
+) (ResolveResult, error) {
+	refresh := othersShow(drop) || keep.Status != store.StatusApproved && othersShow(keep)
 	mergedCats := mergeItemCategoryIDs(keep, drop)
 
 	// Already approved: immediately merge categories and retire the dropped copy.
@@ -260,68 +296,24 @@ func (m *Manager) resolveKeepOne(ctx context.Context, pair store.DuplicatePair, 
 		_ = m.store.ClearItemDuplicateFlags(ctx, keep.ID)
 		m.retireReplacedItem(ctx, *drop, keep.ID)
 		return ResolveResult{
-			NeedsRefresh: otherCount > 0,
+			NeedsRefresh: refresh,
 			Message:      fmt.Sprintf("Kept #%d (%s) and removed #%d", keep.ID, keep.Title, drop.ID),
 		}, nil
 	}
 
-	// Keep item is staged locally: approve synchronously, then retire dropped copy.
-	if keep.StagedPath != "" {
-		if stagedAbs, err := media.ResolveContained(m.cfg.MediaDir, keep.StagedPath); err == nil {
-			if _, stErr := os.Stat(stagedAbs); stErr == nil {
-				claimed, err := m.claimItem(keep.ID)
-				if err != nil {
-					return ResolveResult{}, err
-				}
-				if !claimed {
-					return ResolveResult{}, ErrDecided
-				}
-				defer m.clearActiveItem(keep.ID)
-				approved, err := m.finalizeLocalFile(ctx, *keep, stagedAbs, "", mergedCats, len(mergedCats) > 0)
-				if err != nil {
-					return ResolveResult{}, err
-				}
-				m.retireReplacedItem(ctx, *drop, approved.ID)
-				return ResolveResult{
-					NeedsRefresh: otherCount > 0,
-					Message:      fmt.Sprintf("Approved #%d and removed #%d", approved.ID, drop.ID),
-				}, nil
-			}
-		}
-	}
-
-	// Hybrid deferred video on keep: resolve pair now, download keep, and retire drop upon success.
-	_ = m.store.SetDuplicatePairStatus(ctx, pair.ID, store.DupStatusResolved)
-	m.mu.Lock()
-	if m.closed {
-		m.mu.Unlock()
-		return ResolveResult{}, errors.New("worker pool is stopping")
-	}
-	if m.activeItems[keep.ID] {
-		m.mu.Unlock()
-		return ResolveResult{NeedsRefresh: otherCount > 0, Message: "Download already in progress"}, nil
-	}
-	m.activeItems[keep.ID] = true
-	m.mu.Unlock()
-
-	if err := m.store.MarkItemDownloading(ctx, keep.ID, mergedCats, len(mergedCats) > 0); err != nil {
-		m.clearActiveItem(keep.ID)
-		return ResolveResult{}, err
-	}
-	jobID, err := m.store.CreateJob(ctx, store.JobKindDownload, keep.CreatorID, keep.SourceID, keep.ID, fmt.Sprintf("Download kept copy %s", keep.Title))
+	kept, err := approve(keep, drop.ID, mergedCats)
 	if err != nil {
-		m.clearActiveItem(keep.ID)
-		_ = m.store.MarkItemFailed(ctx, keep.ID, err.Error())
 		return ResolveResult{}, err
 	}
-	if err := m.enqueue(workerTask{kind: taskDownloadItem, jobID: jobID, itemID: keep.ID, replaceItemID: drop.ID}); err != nil {
-		m.clearActiveItem(keep.ID)
-		_ = m.store.MarkItemFailed(ctx, keep.ID, err.Error())
-		_ = m.store.FinishJob(ctx, jobID, store.JobFailed, 0, 0, 0, "Failed to enqueue download", err.Error())
-		return ResolveResult{}, err
+	if kept.Status == store.StatusApproved {
+		return ResolveResult{
+			NeedsRefresh: refresh,
+			Message:      fmt.Sprintf("Approved #%d and removed #%d", keep.ID, drop.ID),
+		}, nil
 	}
+	_ = m.store.SetDuplicatePairStatus(ctx, pair.ID, store.DupStatusResolved)
 	return ResolveResult{
-		NeedsRefresh: otherCount > 0,
+		NeedsRefresh: refresh,
 		Message:      fmt.Sprintf("Queued download for #%d; #%d will be removed once finished", keep.ID, drop.ID),
 	}, nil
 }

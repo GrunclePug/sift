@@ -232,7 +232,7 @@ func (s *Server) handleRejectDuplicates(w http.ResponseWriter, r *http.Request) 
 		default:
 			continue
 		}
-		if _, err := s.manager.ResolveDuplicatePair(r.Context(), p.ID, action); err == nil {
+		if _, err := s.manager.ResolveDuplicatePair(r.Context(), p.ID, action, p.State()); err == nil {
 			rejected++
 		}
 	}
@@ -357,12 +357,7 @@ func (s *Server) handleResolveDuplicate(w http.ResponseWriter, r *http.Request) 
 	action := strings.TrimSpace(r.FormValue("action"))
 	retURL := safeReturnPath(r.FormValue("return_to"), "/duplicates")
 
-	pair, err := s.store.GetDuplicatePair(r.Context(), id)
-	if err == nil && r.PostForm.Has("seen") && r.PostForm.Get("seen") != views.PairState(pair) {
-		stalePage(w, r, retURL, ingest.ErrDecided)
-		return
-	}
-	res, err := s.manager.ResolveDuplicatePair(r.Context(), id, action)
+	res, err := s.manager.ResolveDuplicatePair(r.Context(), id, action, r.PostForm.Get("seen"))
 	if stalePage(w, r, retURL, err) {
 		return
 	}
@@ -1007,6 +1002,9 @@ func withMessage(target, notice, errMsg string) string {
 func stalePage(w http.ResponseWriter, r *http.Request, retURL string, err error) bool {
 	if !errors.Is(err, ingest.ErrDecided) && !errors.Is(err, store.ErrNotFound) {
 		return false
+	}
+	if page, err := url.Parse(r.Header.Get("HX-Current-URL")); err == nil && page.Path != "" {
+		retURL = safeReturnPath(page.RequestURI(), retURL)
 	}
 	const message = "Nothing was changed: this item was already decided or is being downloaded. The page is up to date now."
 	if isHTMX(r) {

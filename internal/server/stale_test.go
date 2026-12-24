@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -84,12 +85,14 @@ func (r *staleRig) status(id int64) string {
 	return item.Status
 }
 
-func (r *staleRig) post(path string, form url.Values, htmx bool) *httptest.ResponseRecorder {
+// post sends a form from page, the way htmx does unless page is "".
+func (r *staleRig) post(path string, form url.Values, page string) *httptest.ResponseRecorder {
 	r.t.Helper()
 	req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(form.Encode()))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	if htmx {
+	if page != "" {
 		req.Header.Set("HX-Request", "true")
+		req.Header.Set("HX-Current-URL", "http://127.0.0.1:8096"+page)
 	}
 	rec := httptest.NewRecorder()
 	r.srv.ServeHTTP(rec, req)
@@ -105,30 +108,60 @@ func (r *staleRig) wantStale(rec *httptest.ResponseRecorder, page string) {
 	}
 }
 
-func TestRejectFromStaleQueue(t *testing.T) {
+func TestDecideFromStaleQueue(t *testing.T) {
 	r := newStaleRig(t)
-	back := url.Values{"return_to": {"/queue?view=list"}}
-	for _, htmx := range []bool{true, false} {
-		approved := r.add(fmt.Sprint("approved", htmx), 0)
+	var cats []int64
+	for _, name := range []string{"kept", "old"} {
+		cat, err := r.st.CreateCategory(t.Context(), name, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		cats = append(cats, cat.ID)
+	}
+	const listView = "/queue?platform=twitter&view=list"
+	for _, c := range []struct {
+		name, page string
+		form       url.Values
+		want       string
+	}{
+		{"htmx", listView, url.Values{}, "/queue?error=Nothing+was+changed"},
+		{"form", "", url.Values{"return_to": {listView}}, "/queue?error=Nothing+was+changed"},
+	} {
+		approved := r.add("approved-"+c.name, 0)
 		path := r.approve(approved)
-		r.wantStale(r.post(fmt.Sprintf("/queue/%d/reject", approved.ID), back, htmx), "/queue?")
-		if _, err := os.Stat(path); err != nil || r.status(approved.ID) != store.StatusApproved {
-			t.Errorf("rejecting from a stale page removed a library item: %s, %v", r.status(approved.ID), err)
+		if err := r.st.SetItemCategories(t.Context(), approved.ID, cats[:1]); err != nil {
+			t.Fatal(err)
+		}
+		c.form.Set("categories_submitted", "1")
+		c.form.Set("category_id", fmt.Sprint(cats[1]))
+		for _, action := range []string{"approve", "reject"} {
+			rec := r.post(fmt.Sprintf("/queue/%d/%s", approved.ID, action), c.form, c.page)
+			r.wantStale(rec, c.want)
+			if back := rec.Header().Get("HX-Redirect") + rec.Header().Get("Location"); !strings.HasSuffix(back, "&platform=twitter&view=list") {
+				t.Errorf("%s from a filtered list leads to %q", action, back)
+			}
+			item, err := r.st.GetItem(t.Context(), approved.ID)
+			if err != nil || item.Status != store.StatusApproved || len(item.Categories) != 1 || item.Categories[0].ID != cats[0] {
+				t.Fatalf("%s from a stale page changed a library item: %+v, %v", action, item, err)
+			}
+			if _, err := os.Stat(path); err != nil {
+				t.Errorf("%s from a stale page removed a library file: %v", action, err)
+			}
 		}
 
-		downloading := r.add(fmt.Sprint("downloading", htmx), 0)
+		downloading := r.add("downloading-"+c.name, 0)
 		if err := r.st.MarkItemDownloading(t.Context(), downloading.ID, nil, false); err != nil {
 			t.Fatal(err)
 		}
-		r.wantStale(r.post(fmt.Sprintf("/queue/%d/reject", downloading.ID), back, htmx), "/queue?")
+		r.wantStale(r.post(fmt.Sprintf("/queue/%d/reject", downloading.ID), c.form, c.page), c.want)
 		if got := r.status(downloading.ID); got != store.StatusDownloading {
 			t.Errorf("rejecting an item during its download = %s", got)
 		}
 	}
-	r.wantStale(r.post("/queue/999/reject", back, true), "/queue?")
+	r.wantStale(r.post("/queue/999/reject", nil, "/queue"), "/queue?")
 
 	waiting := r.add("waiting", 0)
-	if rec := r.post(fmt.Sprintf("/queue/%d/reject", waiting.ID), back, true); rec.Code != http.StatusOK || r.status(waiting.ID) != store.StatusRejected {
+	if rec := r.post(fmt.Sprintf("/queue/%d/reject", waiting.ID), nil, "/queue"); rec.Code != http.StatusOK || r.status(waiting.ID) != store.StatusRejected {
 		t.Errorf("reject = %d, item is %s", rec.Code, r.status(waiting.ID))
 	}
 }
@@ -165,18 +198,52 @@ func TestResolveStaleDuplicatePair(t *testing.T) {
 		}
 	}
 	for _, action := range []string{"keep_left", "keep_right", "reject_both"} {
-		r.wantStale(r.post(resolve, url.Values{"action": {action}, "seen": {seen}}, true), "/duplicates")
+		r.wantStale(r.post(resolve, url.Values{"action": {action}, "seen": {seen}}, "/duplicates"), "/duplicates")
+		r.wantStale(r.post(resolve, url.Values{"action": {action}}, "/duplicates"), "/duplicates")
 	}
 	untouched()
 
 	// Another tab kept both.
-	if rec := r.post(resolve, url.Values{"action": {"keep_both"}}, true); rec.Code != http.StatusOK {
+	pair, err := r.st.GetDuplicatePair(t.Context(), pairs[0].ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen = pair.State()
+	if rec := r.post(resolve, url.Values{"action": {"keep_both"}, "seen": {seen}}, "/duplicates"); rec.Code != http.StatusOK {
 		t.Fatalf("keep both = %d %s", rec.Code, rec.Body)
 	}
 	for _, action := range []string{"keep_left", "keep_right", "reject_both"} {
-		r.wantStale(r.post(resolve, url.Values{"action": {action}}, true), "/duplicates")
+		r.wantStale(r.post(resolve, url.Values{"action": {action}, "seen": {seen}}, "/duplicates"), "/duplicates")
 	}
 	untouched()
+}
+
+// An item can be in several pairs. After a decision that changes it, the other
+// pairs on the page show it as it was.
+func TestDecisionUpdatesOtherPairs(t *testing.T) {
+	for _, action := range []string{"keep_right", "keep_both"} {
+		r := newStaleRig(t)
+		for _, inOther := range []bool{true, false} {
+			left := r.add(fmt.Sprint("left", inOther), 0)
+			r.approve(left)
+			right := r.add(fmt.Sprint("right", inOther), left.ID)
+			pairs, _, err := r.st.ListDuplicatePairs(t.Context(), store.DuplicatePairFilter{})
+			if err != nil || len(pairs) == 0 {
+				t.Fatalf("%d pairs, %v", len(pairs), err)
+			}
+			pair := pairs[slices.IndexFunc(pairs, func(p store.DuplicatePair) bool { return p.LeftItemID == left.ID })]
+			if inOther {
+				other := r.add("other", 0)
+				if _, err := r.st.UpsertDuplicatePair(t.Context(), other.ID, right.ID, 0, 90, "", store.DupMatchDuplicate); err != nil {
+					t.Fatal(err)
+				}
+			}
+			rec := r.post(fmt.Sprintf("/duplicates/%d/resolve", pair.ID), url.Values{"action": {action}, "seen": {pair.State()}}, "/duplicates")
+			if refresh := rec.Header().Get("HX-Refresh") == "true"; rec.Code != http.StatusOK || refresh != inOther {
+				t.Errorf("%s = %d, loads the page again: %v, want %v", action, rec.Code, refresh, inOther)
+			}
+		}
+	}
 }
 
 func TestRejectIncomingKeepsDownloads(t *testing.T) {
@@ -187,7 +254,7 @@ func TestRejectIncomingKeepsDownloads(t *testing.T) {
 	if err := r.st.MarkItemDownloading(t.Context(), downloading.ID, nil, false); err != nil {
 		t.Fatal(err)
 	}
-	r.post("/duplicates/reject-incoming", nil, false)
+	r.post("/duplicates/reject-incoming", nil, "")
 	if got := r.status(downloading.ID); got != store.StatusDownloading {
 		t.Errorf("the approved copy being downloaded = %s", got)
 	}

@@ -432,7 +432,7 @@ func TestPanelRoutes(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := st.MarkSourcePulled(ctx, src.ID, "login required"); err != nil {
+		if err := st.MarkSourcePulled(ctx, src, "login required"); err != nil {
 			t.Fatal(err)
 		}
 	})

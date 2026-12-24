@@ -66,10 +66,20 @@ func newPullRig(t *testing.T, src store.Source) *pullRig {
 func (r *pullRig) pull(script string) (store.Job, store.Source) {
 	r.t.Helper()
 	writeTool(r.t, r.tool, script)
+	return r.finish(r.start())
+}
+
+func (r *pullRig) start() int64 {
+	r.t.Helper()
 	id, err := r.mgr.EnqueuePullSource(r.t.Context(), r.src.ID)
 	if err != nil {
 		r.t.Fatal(err)
 	}
+	return id
+}
+
+func (r *pullRig) finish(id int64) (store.Job, store.Source) {
+	r.t.Helper()
 	var done store.Job
 	waitUntil(r.t, 5*time.Second, func() bool {
 		jobs, _ := r.st.ListJobs(r.t.Context(), 10)
@@ -141,25 +151,100 @@ func TestPullBreaksOff(t *testing.T) {
 	}
 }
 
+// gdlListing lists files as gallery-dl does. The download that is tried after a
+// plain one failed has no --dump-json, and fails too.
+func gdlListing(files ...string) string {
+	script := `case "$*" in *--dump-json*) ;; *) exit 1 ;; esac` + "\n"
+	for _, file := range files {
+		if file == "breaks off" {
+			script += `echo '[-1,{"error":"AbortExtraction","message":"redirect to login page"}]'` + "\n"
+			continue
+		}
+		name, ext, _ := strings.Cut(file, ".")
+		script += fmt.Sprintf(`echo '[3,"http://127.0.0.1:1/%s",{"post_shortcode":"%s","num":1,"extension":"%s"}]'`+"\n", file, name, ext)
+	}
+	return script
+}
+
+func instagramRig(t *testing.T) *pullRig {
+	t.Helper()
+	return newPullRig(t, store.Source{Platform: store.PlatformInstagram, InputURL: "https://www.instagram.com/demo/", IncludeImages: true})
+}
+
+const missingPost = "1 item(s) could not be saved, the first being https://www.instagram.com/p/broken/"
+
 // A post that can't be saved is tried once more by a full pull. After that it
-// must not make every pull a full one.
+// must not make every pull a full one, even if every pull finds it.
 func TestPullOfBrokenPost(t *testing.T) {
-	r := newPullRig(t, store.Source{Platform: store.PlatformInstagram, InputURL: "https://www.instagram.com/demo/", IncludeImages: true})
-	// A pull asks for a list. The download that is tried next has no --dump-json.
-	script := `case "$*" in *--dump-json*) ;; *) exit 1 ;; esac
-echo '[3,"https://cdn.test/new.mp4",{"post_shortcode":"new","num":1,"extension":"mp4"}]'
-echo '[3,"http://127.0.0.1:1/broken.jpg",{"post_shortcode":"broken","num":1,"extension":"jpg"}]'
-`
-	const missing = "1 item(s) could not be saved, the first being https://www.instagram.com/p/broken/"
-	job, src := r.pull(script)
-	if !strings.HasPrefix(job.Message, "Pull incomplete: 1 queued") || !strings.Contains(job.ErrorMessage, missing) || !strings.Contains(src.LastError, missing) {
+	r := instagramRig(t)
+	job, src := r.pull(gdlListing("broken.jpg", "new.mp4"))
+	if !strings.HasPrefix(job.Message, "Pull incomplete: 1 queued") || !strings.Contains(job.ErrorMessage, missingPost) || !strings.Contains(src.LastError, missingPost) {
 		t.Errorf("first pull = %q %q, last error %q", job.Message, job.ErrorMessage, src.LastError)
 	}
-	if job, src = r.pull(script); !strings.Contains(job.ErrorMessage, missing) || src.LastError != "" {
-		t.Errorf("second pull = %q %q, last error %q", job.Message, job.ErrorMessage, src.LastError)
+	// An incremental pull stops at the first known post, so before the last one.
+	for n, last := range []string{"second", "third", "fourth", "fifth"} {
+		job, src = r.pull(gdlListing("broken.jpg", "new.mp4", last+".mp4"))
+		if !strings.Contains(job.ErrorMessage, missingPost) || !strings.Contains(job.Message, "Full Rescan") || src.LastError != "" {
+			t.Errorf("%s pull = %q %q, last error %q", last, job.Message, job.ErrorMessage, src.LastError)
+		}
+		if full := r.tracked(last + "_1"); full != (n == 0) {
+			t.Errorf("%s pull is a full one: %v", last, full)
+		}
 	}
-	if job, _ = r.pull(script); !strings.Contains(job.Message, "caught up") {
-		t.Errorf("third pull = %q, want an incremental one", job.Message)
+}
+
+// The promise of one more try is for each post, not for the source.
+func TestPullOfBrokenPostAfterOtherError(t *testing.T) {
+	r := instagramRig(t)
+	if _, src := r.pull(gdlListing("new.mp4", "breaks off")); src.LastError == "" {
+		t.Error("the broken off pull left no error")
+	}
+	if job, src := r.pull(gdlListing("new.mp4", "broken.jpg")); !strings.Contains(src.LastError, missingPost) {
+		t.Errorf("the pull that found the broken post = %q, last error %q", job.Message, src.LastError)
+	}
+}
+
+// gallery-dl lists the parts of a profile one after the other. An error in the
+// first counts even if the pull then stops at a known post of the second.
+func TestPullStopsAfterError(t *testing.T) {
+	for name, script := range map[string]string{
+		"listed": gdlListing("breaks off", "new.mp4", "old.mp4"),
+		"resolved": `case "$*" in
+*--dump-json*) echo '[6,"https://www.instagram.com/demo/posts/",{}]' ;;
+*--resolve-json*) echo '[[-1,{"error":"AbortExtraction","message":"redirect to login page"}],[3,"http://127.0.0.1:1/new.mp4",{"post_shortcode":"new","num":1,"extension":"mp4"}]]' ;;
+esac
+`,
+	} {
+		r := instagramRig(t)
+		r.pull(gdlListing("new.mp4"))
+		if job, src := r.pull(script); !strings.Contains(job.Message, "incomplete: 0 queued, 1 skipped") || !strings.Contains(src.LastError, "redirect to login page") {
+			t.Errorf("%s: job = %q, last error %q", name, job.Message, src.LastError)
+		}
+	}
+}
+
+// What a source asks for can change while it is pulled.
+func TestSourceChangesDuringPull(t *testing.T) {
+	r := newPullRig(t, store.Source{Platform: store.PlatformTwitter, InputURL: "https://x.com/demo"})
+	dir := t.TempDir()
+	writeTool(t, r.tool, fmt.Sprintf(`touch '%[1]s/started'
+until [ -e '%[1]s/go' ]; do sleep 0.01; done
+echo '[3,"https://video.twimg.com/new.mp4",{"tweet_id":1,"num":1,"extension":"mp4","type":"video"}]'
+`, dir))
+	id := r.start()
+	waitUntil(t, 5*time.Second, func() bool {
+		_, err := os.Stat(filepath.Join(dir, "started"))
+		return err == nil
+	})
+	r.src.IncludeImages = true
+	if err := r.st.UpdateSource(t.Context(), r.src); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "go"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if job, src := r.finish(id); job.Status != store.JobCompleted || src.LastPulledAt != "" {
+		t.Errorf("the pull without images = %s %q, and the next one is not a full one (%q)", job.Status, job.ErrorMessage, src.LastPulledAt)
 	}
 }
 
@@ -187,9 +272,13 @@ func TestGalleryDLReportsBrokenListing(t *testing.T) {
 	if err != nil {
 		t.Skip("gallery-dl is not installed")
 	}
+	// The site is in a folder of the user's own, as their config says.
 	dir := t.TempDir()
-	site := filepath.Join(dir, "sift_test_site.py")
-	if err := os.WriteFile(site, []byte(`from gallery_dl import exception
+	t.Setenv("HOME", dir)
+	t.Setenv("XDG_CONFIG_HOME", dir)
+	for path, content := range map[string]string{
+		"gallery-dl/config.json": fmt.Sprintf(`{"extractor": {"module-sources": ["%s/sites", null]}}`, dir),
+		"sites/sift_test_site.py": `from gallery_dl import exception
 from gallery_dl.extractor.common import Extractor, Message
 
 
@@ -210,20 +299,17 @@ class SiftTestExtractor(Extractor):
             raise KeyError("cursor")
         if how == "stop":
             raise exception.StopExtraction()
-`), 0o600); err != nil {
-		t.Fatal(err)
+`,
+	} {
+		path = filepath.Join(dir, path)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
 	}
-	// Puts the test site next to sift's own module.
-	tool := filepath.Join(dir, "gallery-dl")
-	writeTool(t, tool, fmt.Sprintf(`for arg; do
-  case $arg in
-  extractor.module-sources=*) folder=${arg#*'["'}; cp '%s' "${folder%%%%'"'*}" ;;
-  esac
-done
-exec '%s' --config-ignore "$@"
-`, site, bin))
-
-	cfg := config.Config{GalleryDLBin: tool, CookiesFromBrowser: "none"}
+	cfg := config.Config{GalleryDLBin: bin, CookiesFromBrowser: "none"}
 	src := store.Source{Platform: store.PlatformInstagram}
 	for how, want := range map[string]string{"whole": "", "stop": "", "abort": "redirect to login page", "crash": "cursor"} {
 		entries, err := DiscoverGalleryDL(t.Context(), cfg, src, PullTarget{URL: "sifttest:" + how})
