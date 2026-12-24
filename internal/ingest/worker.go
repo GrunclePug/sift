@@ -815,20 +815,9 @@ func (m *Manager) ingestDiscovered(ctx context.Context, src store.Source, entry 
 		close(saved)
 	}()
 
-	rejected, exists, err := m.store.IsRejectedOrTracked(ctx, entry.Platform, entry.SourceItemID, entry.SourceURL, entry.CanonicalURL)
+	known, err := m.isKnown(ctx, src, entry)
 	if err != nil {
 		return ingestResult{}, err
-	}
-	known := rejected || exists
-	for _, old := range entry.oldIDs() {
-		if known {
-			break
-		}
-		origins, err := m.store.Origins(ctx, entry.Platform, old)
-		if err != nil {
-			return ingestResult{}, err
-		}
-		known = slices.ContainsFunc(origins, func(saved store.Origin) bool { return sameSite(saved, entry, src.InputURL) })
 	}
 	if known {
 		return ingestResult{skipped: true, alreadyTracked: true}, nil
@@ -849,6 +838,7 @@ func (m *Manager) ingestDiscovered(ctx context.Context, src store.Source, entry 
 		Width:           entry.Width,
 		Height:          entry.Height,
 		DurationSeconds: entry.DurationSeconds,
+		SharesAddress:   entry.VideoID != "",
 	}
 
 	downloaded := false
@@ -946,6 +936,35 @@ func (m *Manager) ingestDiscovered(ctx context.Context, src store.Source, entry 
 	return ingestResult{added: true, downloaded: downloaded}, nil
 }
 
+// isKnown reports whether an entry was saved or rejected before, under the ID it
+// has now, one that an older version gave it, or the same address.
+func (m *Manager) isKnown(ctx context.Context, src store.Source, entry DiscoveredEntry) (bool, error) {
+	source, canonical := entry.SourceURL, entry.CanonicalURL
+	if entry.VideoID != "" {
+		source, canonical = "", "" // others can have had the same place on the page
+	}
+	rejected, exists, err := m.store.IsRejectedOrTracked(ctx, entry.Platform, entry.SourceItemID, source, canonical)
+	if err != nil || rejected || exists {
+		return err == nil, err
+	}
+	for _, old := range entry.oldIDs() {
+		origins, err := m.store.Origins(ctx, entry.Platform, old)
+		if err != nil {
+			return false, err
+		}
+		if slices.ContainsFunc(origins, func(saved store.Origin) bool { return sameSite(saved, entry, src.InputURL) }) {
+			return true, nil
+		}
+	}
+	if entry.VideoID == "" {
+		return false, nil
+	}
+	saved, err := m.store.ItemsAt(ctx, entry.CanonicalURL)
+	return slices.ContainsFunc(saved, func(item store.Item) bool {
+		return item.CanonicalURL == entry.CanonicalURL && entry.mayBe(item)
+	}), err
+}
+
 func shortTargetLabel(rawURL string) string {
 	u, err := url.Parse(rawURL)
 	if err != nil || u.Host == "" {
@@ -1033,9 +1052,53 @@ func fileNumber(item store.Item) int {
 	return 1
 }
 
+// videoToOpen returns what yt-dlp has to open for an item. ok is false if it can't
+// tell the item's video from others there.
+func (m *Manager) videoToOpen(ctx context.Context, src store.Source, item store.Item) (video pageVideo, ok bool, err error) {
+	if page, id := listedVideo(item); id != "" {
+		return pageVideo{page: page, number: fileNumber(item), ids: []string{id}}, true, nil
+	}
+	page, number, ok := videoPage(item)
+	video = pageVideo{page: page, number: number}
+	address := CanonicalizeURL(item.Platform, item.SourceURL)
+	if !ok || item.Platform != store.PlatformGeneric || isFileURL(page) || CanonicalizeURL(item.Platform, page) != address {
+		return video, ok, nil
+	}
+
+	// 0.11.5 and older didn't save whether the video is one of a page's own. The
+	// first of a page can also be a link to it from elsewhere, which gets the first
+	// video there. The ID of a link is often that of the whole post.
+	ids, _ := videoIDs(item)
+	name := ""
+	if len(ids) == 0 {
+		name, _ = strings.CutPrefix(item.SourceItemID, addressHash(item.CanonicalURL)+"-")
+		if name == item.SourceItemID || strings.Contains(name, "?") {
+			return video, true, nil // the ID says nothing, or can change with every pull
+		}
+	}
+	if number == 1 && CanonicalizeURL(item.Platform, src.InputURL) != address {
+		saved, err := m.store.ItemsAt(ctx, address)
+		if err != nil {
+			return video, false, err
+		}
+		// What another source found there says nothing about this one.
+		hasOthers := slices.ContainsFunc(saved, func(other store.Item) bool {
+			return other.SourceItemID != item.SourceItemID && other.SourceID == item.SourceID && CanonicalizeURL(item.Platform, other.SourceURL) == address
+		})
+		// Without its source, an ID that isn't part of the address is hardly that of
+		// a link.
+		if !hasOthers && (src.InputURL != "" || len(ids) == 0 || strings.Contains(page, ids[len(ids)-1])) {
+			return video, true, nil
+		}
+		video.isPost, video.alone = true, !hasOthers
+	}
+	video.ids, video.name = ids, name
+	return video, true, nil
+}
+
 // videoPage returns the address yt-dlp takes for a video, and which of the
-// videos there it is (see ytdlpNumberArgs). ok is false if yt-dlp can't tell
-// them apart by the number of the file in its post.
+// videos there it is, counting from 1. ok is false if yt-dlp can't tell them apart
+// by the number of the file in its post.
 func videoPage(item store.Item) (page string, number int, ok bool) {
 	number = fileNumber(item)
 	linked, isLinked := strings.CutPrefix(item.RemoteMediaURL, "ytdl:")
@@ -1078,7 +1141,7 @@ var errLinkExpired = errors.New("the link to this file expired and its post gave
 // linkExpired explains an error of an extractor that found no file, because the
 // post doesn't have the item's file anymore.
 func linkExpired(err error) error {
-	if errors.Is(err, errNoMedia) {
+	if errors.Is(err, errNoMedia) && !errors.Is(err, errVideoGone) {
 		return fmt.Errorf("%w (%w)", errLinkExpired, err)
 	}
 	return err
@@ -1133,8 +1196,12 @@ func (m *Manager) downloadFromPost(ctx context.Context, src store.Source, item s
 	}
 	var ytdlpErr error
 	if item.MediaType != store.MediaImage {
-		if page, number, ok := videoPage(item); ok {
-			file, err := DownloadVideoYTDLP(ctx, m.cfg, src, page, number, filepath.Join(tmpDir, "yt-dlp"))
+		video, ok, err := m.videoToOpen(ctx, src, item)
+		if err != nil {
+			return Downloaded{}, err
+		}
+		if ok {
+			file, err := DownloadVideoYTDLP(ctx, m.cfg, src, video, filepath.Join(tmpDir, "yt-dlp"))
 			if err == nil || ResolveExtractor(src) != store.ExtractorGalleryDL {
 				return file, linkExpired(err)
 			}
@@ -1142,6 +1209,9 @@ func (m *Manager) downloadFromPost(ctx context.Context, src store.Source, item s
 		}
 	}
 	file, err := DownloadMediaGalleryDL(ctx, m.cfg, src, item, filepath.Join(tmpDir, "gallery-dl"))
+	if err != nil && errors.Is(ytdlpErr, errVideoGone) {
+		return Downloaded{}, ytdlpErr
+	}
 	if err != nil && !errors.Is(err, errNoMedia) && !errors.Is(ytdlpErr, errNoMedia) {
 		err = cmp.Or(ytdlpErr, err)
 	}

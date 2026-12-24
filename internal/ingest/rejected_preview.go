@@ -194,9 +194,22 @@ func (m *Manager) resolvePostPreviews(ctx context.Context, rej store.RejectedSou
 	}
 
 	// The extractor or sift may have changed how it forms IDs. Of several files,
-	// or stories, there is no telling which one it was.
-	rejected := store.Item{Platform: rej.Platform, SourceURL: rej.SourceURL, CanonicalURL: rej.CanonicalURL}
-	if !matchedExact && len(entries) == 1 && fileNumber(entries[0].item()) == fileNumber(rejected) && !isStory(rejected) {
+	// or stories, there is no telling which one it was. A video that was found with
+	// an ID of its site still has that, unless it is what a link leads to.
+	rejected := store.Item{
+		Platform: rej.Platform, SourceID: rej.SourceID, SourceItemID: rej.SourceItemID, SourceURL: rej.SourceURL, CanonicalURL: rej.CanonicalURL, RemoteMediaURL: rej.RemoteMediaURL,
+	}
+	if matchedExact || len(entries) != 1 || fileNumber(entries[0].item()) != fileNumber(rejected) || isStory(rejected) {
+		return nil
+	}
+	ids, _ := videoIDs(rejected)
+	hasID := rejected.Platform == store.PlatformGeneric && strings.HasPrefix(rejected.RemoteMediaURL, "ytdl:") && len(ids) > 0
+	video, _, err := m.videoToOpen(ctx, m.itemSource(ctx, rejected), rejected)
+	if err != nil {
+		return err
+	}
+	isLink := video.alone || len(video.ids) == 0 && video.name == ""
+	if !hasID && (isLink || entries[0].mayBe(rejected)) {
 		first := entries[0]
 		thumb := first.ThumbURL
 		if thumb == "" && first.MediaType == store.MediaImage {

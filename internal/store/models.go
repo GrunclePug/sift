@@ -326,6 +326,7 @@ type UpsertItemInput struct {
 	DupOfRejectedID int64
 	DupScore        int
 	DupReason       string
+	SharesAddress   bool // whether other items can have the same addresses
 }
 
 // Counts summarizes item counts across statuses for navigation badges.

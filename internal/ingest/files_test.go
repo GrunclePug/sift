@@ -222,6 +222,10 @@ func TestGalleryFilter(t *testing.T) {
 		{"1001", story + "1001/", "'post_shortcode': 'USER', 'media_id': '1001', 'num': 1", "True"},
 		{"1001", story + "1001/", "'post_shortcode': 'USER', 'media_id': '1001p', 'num': 1", "False"}, // its preview
 		{"1001p", story + "1001p/", "'post_shortcode': 'USER', 'media_id': '1001', 'num': 1", "False"},
+		{"shows s2", showsPage + "#2", "'id': 's2', 'extractor_key': 'Shows', 'playlist_index': 3", "True"}, // it moved
+		{"s2", showsPage + "#2", "'id': 's2', 'extractor_key': 'Shows', 'playlist_index': 3", "True"},
+		{"shows s2", showsPage + "#2", "'id': 'new', 'extractor_key': 'Shows', 'playlist_index': 2", "False"},
+		{`shows '\\"+exit()+'`, showsPage, `'id': '\'\\\\"+exit()+\'', 'extractor_key': 'Shows', 'playlist_index': 3`, "True"},
 		{"1001", highlight, "'post_shortcode': '17', 'media_id': '1001', 'num': 1", "True"},
 		{"1001", highlight, "'post_shortcode': '17', 'media_id': '1001p', 'num': 1", "False"},
 	} {

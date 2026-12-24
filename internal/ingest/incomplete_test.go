@@ -337,7 +337,7 @@ echo "$before $last" >> '%s'
 	target := PullTarget{URL: link}
 	_, _ = DiscoverYTDLP(t.Context(), cfg, src, target)
 	_, _ = DiscoverGalleryDL(t.Context(), cfg, src, target) // lists, then probes for an error
-	_, _ = DownloadVideoYTDLP(t.Context(), cfg, src, link, 1, t.TempDir())
+	_, _ = DownloadVideoYTDLP(t.Context(), cfg, src, pageVideo{page: link, number: 1}, t.TempDir())
 	_, _ = DownloadMediaGalleryDL(t.Context(), cfg, src, store.Item{SourceURL: link}, t.TempDir())
 	got, err := os.ReadFile(log)
 	if err != nil {
