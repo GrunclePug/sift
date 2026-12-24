@@ -81,7 +81,7 @@ Add the **Sift library** source in the viewer. See [Viewer Plugin](#viewer-plugi
 
 * **Images** (Twitter/X photos, Instagram images) download straight into `MEDIA_DIR/staging/` during pulls so triage previews remain available even if remote CDN URLs expire. Approving moves the file into `MEDIA_DIR/library/<creator>/<platform>/<type>/`.
 * **Videos and Shorts** pull metadata and cached thumbnails into `MEDIA_DIR/thumbs/` by default. Approving dispatches a background download job into `MEDIA_DIR/library/`; sources can also opt into `Stage full videos before approval` when offline video playback is preferred during triage.
-* **Rejected items** delete any staged or cached files and write a persistent entry to `rejected_sources` keyed by `(platform, source_item_id)` plus canonical URL. Future pulls skip matching entries before downloading anything, even if the creator or source is deleted and recreated.
+* **Rejected items** delete any staged or cached files and write a persistent entry to `rejected_sources` keyed by `(platform, source_item_id)` plus canonical URL. On sites without a platform of their own, the ID starts with the site, since two sites can use the same number. Future pulls skip matching entries before downloading anything, even if the creator or source is deleted and recreated.
 
 ## Viewer Plugin
 

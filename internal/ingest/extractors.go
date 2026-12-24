@@ -70,6 +70,7 @@ var ErrStopDiscovery = errors.New("stop discovery")
 // DiscoveredEntry is a normalized item returned by yt-dlp or gallery-dl discovery.
 type DiscoveredEntry struct {
 	Platform        string
+	Site            string // what SourceItemID starts with, if it needs one
 	SourceItemID    string
 	PostKey         string
 	SourceURL       string
@@ -94,6 +95,33 @@ func (e DiscoveredEntry) item() store.Item {
 		Platform: e.Platform, SourceItemID: e.SourceItemID, SourceURL: e.SourceURL, CanonicalURL: e.CanonicalURL,
 		MediaType: e.MediaType, RemoteMediaURL: e.RemoteMediaURL,
 	}
+}
+
+// withSite makes the ID that the entry has on its site differ from those of other
+// sites, which number their posts themselves. Sites with a platform of their own
+// don't need that.
+func (e DiscoveredEntry) withSite(site string) DiscoveredEntry {
+	if e.Platform != store.PlatformGeneric || site == "" {
+		return e
+	}
+	e.Site = site
+	e.SourceItemID = site + " " + e.SourceItemID
+	e.PostKey = site + " " + e.PostKey
+	return e
+}
+
+// oldID returns the ID that sift 0.11.2 and older gave the entry, or "" if it is
+// still the same.
+func (e DiscoveredEntry) oldID() string {
+	if e.Site == "" {
+		return ""
+	}
+	return strings.TrimPrefix(e.SourceItemID, e.Site+" ")
+}
+
+// is reports whether an item found at the same address is this entry.
+func (e DiscoveredEntry) is(itemID string) bool {
+	return itemID != "" && (itemID == e.SourceItemID || itemID == e.oldID())
 }
 
 // DiscoverYTDLP enumerates all entries via yt-dlp --flat-playlist --dump-json.
@@ -217,6 +245,18 @@ type ytdlpJSON struct {
 	PlaylistWebpageURL string `json:"playlist_webpage_url"`
 }
 
+// givesIDs reports whether an extractor of yt-dlp gives videos an ID of their
+// site. The others name a video after the last part of its address, such as
+// "video" for every video.mp4.
+func givesIDs(extractorKey string) bool {
+	switch extractorKey {
+	case "", "Generic", "HTML5MediaEmbed":
+		return false
+	default:
+		return true
+	}
+}
+
 func parseYTDLPLine(raw []byte, platform string, target PullTarget) (DiscoveredEntry, bool) {
 	line := bytes.TrimSpace(raw)
 	if len(line) == 0 || line[0] != '{' {
@@ -244,17 +284,10 @@ func parseYTDLPLine(raw []byte, platform string, target PullTarget) (DiscoveredE
 	if platform == store.PlatformGeneric && rec.PlaylistIndex > 1 && rec.WebpageURL != "" && rec.WebpageURL == rec.PlaylistWebpageURL {
 		canonical = fmt.Sprintf("%s#%d", canonical, rec.PlaylistIndex) // one of several videos on a page
 	}
-	itemID := rec.ID
-	sharedID := itemID == ""
-	switch rec.ExtractorKey {
-	case "", "Generic", "HTML5MediaEmbed":
-		// These name a video after the last part of its address, such as "video"
-		// for every video.mp4.
-		sharedID = sharedID || platform == store.PlatformGeneric
-	}
-	if sharedID {
+	itemID, site := rec.ID, siteName(rec.ExtractorKey, canonical)
+	if itemID == "" || platform == store.PlatformGeneric && !givesIDs(rec.ExtractorKey) {
 		sum := sha256.Sum256([]byte(canonical))
-		itemID = strings.TrimSuffix(hex.EncodeToString(sum[:6])+"-"+rec.ID, "-")
+		itemID, site = strings.TrimSuffix(hex.EncodeToString(sum[:6])+"-"+rec.ID, "-"), ""
 	}
 
 	mediaType := target.MediaTypeHint
@@ -302,7 +335,7 @@ func parseYTDLPLine(raw []byte, platform string, target PullTarget) (DiscoveredE
 		Width:           rec.Width,
 		Height:          rec.Height,
 		DurationSeconds: rec.Duration,
-	}, true
+	}.withSite(site), true
 }
 
 // DiscoverGalleryDL enumerates all entries via gallery-dl.
@@ -756,7 +789,11 @@ func decodeGalleryDLEvent(raw json.RawMessage, platform, fallbackURL, mediaTypeH
 		}
 	}
 
-	baseID := stringField(meta, postIDFields...)
+	baseID, site := stringField(meta, postIDFields...), gallerySite(meta, fallbackURL)
+	key := stringField(meta, "extractor_key") // if gallery-dl found it through yt-dlp
+	if platform == store.PlatformGeneric && (key != "" && !givesIDs(key) || baseID == "0") {
+		baseID = "" // Tistory posts have ID 0 if their address has no number
+	}
 	postKey := baseID
 	num := intField(meta, "num", "index")
 	// A story is counted among those that are online now, so its number changes.
@@ -768,7 +805,7 @@ func decodeGalleryDLEvent(raw json.RawMessage, platform, fallbackURL, mediaTypeH
 		}
 	}
 	if baseID == "" {
-		baseID = CanonicalizeURL(platform, cleanAssetURL)
+		baseID, site = CanonicalizeURL(platform, cleanAssetURL), ""
 	}
 	itemID := baseID
 	if num > 0 {
@@ -816,7 +853,34 @@ func decodeGalleryDLEvent(raw json.RawMessage, platform, fallbackURL, mediaTypeH
 		Height:          intField(meta, "height"),
 		DurationSeconds: floatField(meta, "duration"),
 		Pinned:          boolField(meta, "pinned"),
-	}, true
+	}.withSite(site), true
+}
+
+// gallerySite names the site of a post that gallery-dl found at listing.
+func gallerySite(meta map[string]any, listing string) string {
+	page := stringField(meta, "post_url", "webpage_url")
+	if key := stringField(meta, "extractor_key"); key != "" {
+		return siteName(key, page) // found by gallery-dl through yt-dlp
+	}
+	// gallery-dl has a category for each site. A file can be on any host.
+	category := strings.ToLower(stringField(meta, "category"))
+	part := ""
+	switch category { // some sites have several numberings
+	case "coomer", "coomerfans", "kemono", "onlyhaven", "pawchive":
+		part = stringField(meta, "service")
+	case "fapachi":
+		part = stringField(meta, "user")
+	case "fapello":
+		part = stringField(meta, "model")
+	case "tistory":
+		part = stringField(meta, "blog")
+	case "vk":
+		part = nestedStringField(meta, "user", "id")
+	}
+	if part != "" {
+		category += "/" + strings.ToLower(part)
+	}
+	return cmp.Or(strings.ReplaceAll(category, " ", "-"), siteHost(cmp.Or(page, listing)))
 }
 
 func isAudioOnlyExt(ext string) bool {
@@ -961,8 +1025,7 @@ func ytdlpNumberArgs(number int) []string {
 // all that gallery-dl finds at the address of its post. It returns "" if there
 // can only be one.
 func galleryFilter(item store.Item) string {
-	ext := extFromURLOrDefault(item.SourceURL, "")
-	if item.SourceURL == item.RemoteMediaURL && (media.IsSupportedImageExt(ext) || media.IsSupportedVideoExt(ext)) {
+	if item.SourceURL == item.RemoteMediaURL && isFileURL(item.SourceURL) {
 		return ""
 	}
 	number := strconv.Itoa(fileNumber(item))
@@ -979,13 +1042,16 @@ func galleryFilter(item store.Item) string {
 		for _, field := range fields {
 			id = append(id, "locals().get('"+field+"')")
 		}
-		// Where files have no number, the post's own ID can end like one.
-		filter += " and str(" + strings.Join(id, " or ") + ") == ('" + post + "' if locals().get('num') or locals().get('index') else '" + item.SourceItemID + "')"
+		// Where files have no number, the post's own ID can end like one. The ID
+		// on the site is the end of the item's, see DiscoveredEntry.withSite.
+		filter += " and (' " + post + "' if locals().get('num') or locals().get('index') else ' " + item.SourceItemID + "').endswith(' ' + str(" + strings.Join(id, " or ") + "))"
 	}
 	return filter
 }
 
-var plainID = regexp.MustCompile(`^[\w-]+$`)
+// plainID matches an ID that can go into a filter, with or without a site. IDs
+// made from an address don't match, as gallery-dl doesn't know them.
+var plainID = regexp.MustCompile(`^([\w./:-]+ )?[\w -]+$`)
 
 // DownloadMediaGalleryDL downloads the file of an item into tempDir via
 // gallery-dl.

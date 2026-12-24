@@ -38,7 +38,7 @@ func (m *Manager) FetchRejectedPreview(ctx context.Context, rejectedID int64) ([
 	}
 
 	// 1) In-memory preview cache (populated by earlier slides of the same post/carousel).
-	if cached, ok := m.getCachedPreview(rej.Platform, rej.SourceItemID); ok && cached.ThumbURL != "" {
+	if cached, ok := m.getCachedPreview(rej.SourceURL, rej.SourceItemID); ok && cached.ThumbURL != "" {
 		if data, ct, err := m.fetchPreviewImageBytes(ctx, cached.ThumbURL, rej.SourceURL); err == nil {
 			return data, ct, nil
 		}
@@ -48,7 +48,7 @@ func (m *Manager) FetchRejectedPreview(ctx context.Context, rejectedID int64) ([
 	if rej.Platform == store.PlatformYouTube && rej.SourceItemID != "" {
 		ytThumb := fmt.Sprintf("https://i.ytimg.com/vi/%s/hqdefault.jpg", url.PathEscape(rej.SourceItemID))
 		if data, ct, err := m.fetchPreviewImageBytes(ctx, ytThumb, rej.SourceURL); err == nil {
-			m.putCachedPreview(rej.Platform, rej.SourceItemID, cachedPreview{ThumbURL: ytThumb})
+			m.putCachedPreview(rej.SourceURL, rej.SourceItemID, cachedPreview{ThumbURL: ytThumb})
 			return data, ct, nil
 		}
 	}
@@ -56,7 +56,7 @@ func (m *Manager) FetchRejectedPreview(ctx context.Context, rejectedID int64) ([
 	// 3) Stored image CDN URL fast path (works immediately for Twitter/X and unexpired Instagram images).
 	if rej.MediaType == store.MediaImage && rej.RemoteMediaURL != "" && !strings.HasPrefix(rej.RemoteMediaURL, "ytdl:") {
 		if data, ct, err := m.fetchPreviewImageBytes(ctx, rej.RemoteMediaURL, rej.SourceURL); err == nil {
-			m.putCachedPreview(rej.Platform, rej.SourceItemID, cachedPreview{
+			m.putCachedPreview(rej.SourceURL, rej.SourceItemID, cachedPreview{
 				ThumbURL:       rej.RemoteMediaURL,
 				RemoteMediaURL: rej.RemoteMediaURL,
 			})
@@ -68,7 +68,7 @@ func (m *Manager) FetchRejectedPreview(ctx context.Context, rejectedID int64) ([
 	if err := m.resolvePostPreviews(ctx, rej); err != nil {
 		return nil, "", err
 	}
-	if cached, ok := m.getCachedPreview(rej.Platform, rej.SourceItemID); ok && cached.ThumbURL != "" {
+	if cached, ok := m.getCachedPreview(rej.SourceURL, rej.SourceItemID); ok && cached.ThumbURL != "" {
 		return m.fetchPreviewImageBytes(ctx, cached.ThumbURL, rej.SourceURL)
 	}
 	return nil, "", errors.New("no preview image available for rejected source")
@@ -84,7 +84,7 @@ func (m *Manager) ApproveRejectedSource(ctx context.Context, rejectedID int64, c
 	}
 
 	freshRemote := rej.RemoteMediaURL
-	if cached, ok := m.getCachedPreview(rej.Platform, rej.SourceItemID); ok && cached.RemoteMediaURL != "" {
+	if cached, ok := m.getCachedPreview(rej.SourceURL, rej.SourceItemID); ok && cached.RemoteMediaURL != "" {
 		freshRemote = cached.RemoteMediaURL
 	}
 
@@ -144,7 +144,7 @@ func (m *Manager) resolvePostPreviews(ctx context.Context, rej store.RejectedSou
 	}()
 
 	// Re-check cache in case another goroutine just populated it.
-	if cached, ok := m.getCachedPreview(rej.Platform, rej.SourceItemID); ok && cached.ThumbURL != "" {
+	if cached, ok := m.getCachedPreview(rej.SourceURL, rej.SourceItemID); ok && cached.ThumbURL != "" {
 		return nil
 	}
 
@@ -182,15 +182,15 @@ func (m *Manager) resolvePostPreviews(ctx context.Context, rej store.RejectedSou
 		if thumb == "" {
 			continue
 		}
-		m.putCachedPreview(rej.Platform, e.SourceItemID, cachedPreview{
-			ThumbURL:       thumb,
-			RemoteMediaURL: e.RemoteMediaURL,
-			Width:          e.Width,
-			Height:         e.Height,
-		})
-		if e.SourceItemID == rej.SourceItemID {
-			matchedExact = true
+		for _, id := range []string{e.SourceItemID, e.oldID()} {
+			m.putCachedPreview(rej.SourceURL, id, cachedPreview{
+				ThumbURL:       thumb,
+				RemoteMediaURL: e.RemoteMediaURL,
+				Width:          e.Width,
+				Height:         e.Height,
+			})
 		}
+		matchedExact = matchedExact || e.is(rej.SourceItemID)
 	}
 
 	// The extractor or sift may have changed how it forms IDs. Of several files,
@@ -203,7 +203,7 @@ func (m *Manager) resolvePostPreviews(ctx context.Context, rej store.RejectedSou
 			thumb = strings.TrimPrefix(first.RemoteMediaURL, "ytdl:")
 		}
 		if thumb != "" {
-			m.putCachedPreview(rej.Platform, rej.SourceItemID, cachedPreview{
+			m.putCachedPreview(rej.SourceURL, rej.SourceItemID, cachedPreview{
 				ThumbURL:       thumb,
 				RemoteMediaURL: first.RemoteMediaURL,
 				Width:          first.Width,
@@ -257,21 +257,21 @@ func (m *Manager) fetchPreviewImageBytes(ctx context.Context, rawURL, referer st
 	return data, ct, nil
 }
 
-func previewCacheKey(platform, sourceItemID string) string {
-	return platform + ":" + sourceItemID
+func previewCacheKey(postURL, sourceItemID string) string {
+	return postURL + " " + sourceItemID
 }
 
-func (m *Manager) getCachedPreview(platform, sourceItemID string) (cachedPreview, bool) {
+func (m *Manager) getCachedPreview(postURL, sourceItemID string) (cachedPreview, bool) {
 	m.previewMu.Lock()
 	defer m.previewMu.Unlock()
-	v, ok := m.previewCache[previewCacheKey(platform, sourceItemID)]
+	v, ok := m.previewCache[previewCacheKey(postURL, sourceItemID)]
 	if !ok || time.Now().After(v.ExpiresAt) {
 		return cachedPreview{}, false
 	}
 	return v, true
 }
 
-func (m *Manager) putCachedPreview(platform, sourceItemID string, entry cachedPreview) {
+func (m *Manager) putCachedPreview(postURL, sourceItemID string, entry cachedPreview) {
 	if sourceItemID == "" {
 		return
 	}
@@ -289,7 +289,7 @@ func (m *Manager) putCachedPreview(platform, sourceItemID string, entry cachedPr
 			clear(m.previewCache)
 		}
 	}
-	m.previewCache[previewCacheKey(platform, sourceItemID)] = entry
+	m.previewCache[previewCacheKey(postURL, sourceItemID)] = entry
 }
 
 func stripAutoRejectPrefix(title string) string {

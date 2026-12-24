@@ -152,6 +152,9 @@ func TestUpgradeFrom0111(t *testing.T) {
 				t.Errorf("%s: saved is %v", entry.Title, isSaved)
 			}
 			want := key{entry.SourceItemID, entry.CanonicalURL}
+			if old := entry.oldID(); old != "" { // see TestUpgradeSites
+				want.id = old
+			}
 			if name == "old" { // 0.7.0 made other IDs, so those are only known by their address
 				want.id = got.id
 			}
@@ -457,5 +460,179 @@ func TestRejectWithoutSource(t *testing.T) {
 	}
 	if got := r.rejected()[""]; got.CreatorID != r.src.CreatorID || got.SourceID != 0 {
 		t.Errorf("rejected = %+v", got)
+	}
+}
+
+// upgradedSites opens the library of 0.11.2 with posts of several sites added.
+func upgradedSites(t *testing.T, edits ...string) *pullRig {
+	t.Helper()
+	sites, err := os.ReadFile(release0112 + "sites.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return upgraded(t, release0112, append([]string{string(sites)}, edits...)...)
+}
+
+// The IDs of 0.11.2 lacked the site. What it saved or rejected is recognized if
+// the post is from the same site, and keeps its ID, which its file is named after.
+func TestUpgradeSites(t *testing.T) {
+	feed := store.Source{ID: 2, CreatorID: 1, Platform: store.PlatformGeneric, InputURL: "https://a.test/feed"}
+	link := store.Source{CreatorID: 1, Platform: store.PlatformGeneric, InputURL: "https://vimeo.com/12345"} // pasted by hand
+	gallery := store.Source{ID: 3, CreatorID: 1, Platform: store.PlatformGeneric, InputURL: "https://gallery.test/gallery", Extractor: store.ExtractorGalleryDL}
+	gone := store.Source{CreatorID: 1, Platform: store.PlatformGeneric, InputURL: "https://gone.test/gone", Extractor: store.ExtractorGalleryDL}
+	other := store.Source{CreatorID: 1, Platform: store.PlatformGeneric, InputURL: "https://other.test/list", Extractor: store.ExtractorGalleryDL}
+	const noLinks = "UPDATE items SET source_url = '', canonical_url = ''; UPDATE rejected_sources SET source_url = '', canonical_url = '';"
+	const onlyRejected = "DELETE FROM items WHERE status = 'rejected';" // as with a deleted creator
+	const noSources = "DELETE FROM sources; UPDATE items SET source_id = NULL; UPDATE rejected_sources SET source_id = NULL;"
+
+	for _, c := range []struct {
+		name, edit string
+		src        store.Source
+		line       string
+		known      bool
+	}{
+		{"embedded player", "", feed, `{"id":"12345","extractor_key":"Vimeo","webpage_url":"https://vimeo.com/12345"}`, true},
+		{"short link", "", feed, `{"id":"x8abc","extractor_key":"Dailymotion","webpage_url":"https://www.dailymotion.com/video/x8abc"}`, true},
+		{"mobile page", "", feed, `{"id":"900","extractor_key":"TwitchVod","webpage_url":"https://www.twitch.tv/videos/900"}`, true},
+		{"no page", "", feed, `{"id":"7","extractor_key":"WSJ","webpage_url":"https://www.wsj.com/video/7"}`, true},
+		{"in the library", "", feed, `{"id":"321","extractor_key":"Vimeo","webpage_url":"https://vimeo.com/321"}`, true},
+		{"video on another site", "", feed, `{"id":"12345","extractor_key":"Other","webpage_url":"https://other.test/v/12345"}`, false},
+		{"rejected on another site", "", feed, `{"id":"7","extractor_key":"Vimeo","webpage_url":"https://vimeo.com/7"}`, false},
+		{"without its source", noSources, link, `{"id":"12345","extractor_key":"Vimeo","webpage_url":"https://vimeo.com/12345"}`, true},
+		{"video without a link", noLinks, store.Source{CreatorID: 1, Platform: store.PlatformGeneric, InputURL: "https://www.a.test/feed?page=2"},
+			`{"id":"12345","extractor_key":"Vimeo","webpage_url":"https://vimeo.com/12345"}`, true},
+		{"video without a link, elsewhere", noLinks, store.Source{CreatorID: 1, Platform: store.PlatformGeneric, InputURL: "https://b.test/feed"},
+			`{"id":"12345","extractor_key":"Vimeo","webpage_url":"https://vimeo.com/12345"}`, false},
+		{"rejected, without the item", onlyRejected, feed, `{"id":"x8abc","extractor_key":"Dailymotion","webpage_url":"https://www.dailymotion.com/video/x8abc"}`, true},
+		{"rejected on another site, without the item", onlyRejected, feed, `{"id":"7","extractor_key":"Vimeo","webpage_url":"https://vimeo.com/7"}`, false},
+		{"with only the canonical link", "UPDATE items SET source_url = ''; UPDATE rejected_sources SET source_url = '';", link,
+			`{"id":"12345","extractor_key":"Vimeo","webpage_url":"https://vimeo.com/12345"}`, true},
+		{"rejected, with only the canonical link", onlyRejected + "UPDATE rejected_sources SET source_url = '';", link,
+			`{"id":"x8abc","extractor_key":"Dailymotion","webpage_url":"https://www.dailymotion.com/video/x8abc"}`, true},
+		{"no telling where from", noLinks + noSources, link, `{"id":"12345","extractor_key":"Vimeo","webpage_url":"https://vimeo.com/12345"}`, false},
+
+		// Without the address of the post, its source says which site it is from.
+		{"file on another host", "", gallery, `[3, "https://new-cdn.test/9.jpg", {"category": "art", "id": 55, "num": 1, "extension": "jpg"}]`, true},
+		{"rejected file on another host", "", gallery, `[3, "https://new-cdn.test/9.jpg", {"category": "art", "id": 55, "num": 2, "extension": "jpg"}]`, true},
+		{"rejected file on another host, without the item", onlyRejected, gallery, `[3, "https://new-cdn.test/9.jpg", {"category": "art", "id": 55, "num": 2, "extension": "jpg"}]`, true},
+		{"another file of the post", "", gallery, `[3, "https://cdn1.files.test/t1/58.mp4", {"category": "art", "id": 55, "num": 3, "extension": "mp4"}]`, false},
+		{"post with another address", "", gallery, `[3, "https://new-cdn.test/9.mp4", {"category": "art", "post_url": "https://www.gallery.test/p/57", "id": 57, "num": 1, "extension": "mp4"}]`, true},
+		{"file on another site", "", other, `[3, "https://cdn1.files.test/other/1.mp4", {"category": "other", "id": 55, "num": 1, "extension": "mp4"}]`, false},
+		{"post on another site", "", other, `[3, "https://cdn.other.test/1.mp4", {"category": "other", "post_url": "https://other.test/57", "id": 57, "num": 1, "extension": "mp4"}]`, false},
+		{"file without a link", noLinks, gallery, `[3, "https://cdn1.files.test/t2/55.jpg", {"category": "art", "id": 55, "num": 1, "extension": "jpg"}]`, true},
+
+		// The source of these is deleted, and added again.
+		{"file on another server", "", gone, `[3, "https://s12.gone.test/b/70.jpg", {"category": "old", "id": 70, "extension": "jpg"}]`, true},
+		{"rejected file on another server", "", gone, `[3, "https://s12.gone.test/b/71.jpg", {"category": "old", "id": 71, "extension": "jpg"}]`, true},
+		{"file of another deleted source", "", other, `[3, "https://s1.other.test/a/70.mp4", {"category": "other", "id": 70, "extension": "mp4"}]`, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			r := upgradedSites(t, c.edit)
+			var entry DiscoveredEntry
+			var ok bool
+			if c.line[0] == '{' {
+				entry, ok = parseYTDLPLine([]byte(c.line), store.PlatformGeneric, PullTarget{URL: c.src.InputURL})
+			} else {
+				entry, ok = decodeGalleryDLEvent([]byte(c.line), store.PlatformGeneric, c.src.InputURL, "")
+			}
+			if !ok {
+				t.Fatalf("not read: %s", c.line)
+			}
+			if entry.MediaType == store.MediaImage && !c.known {
+				t.Fatal("this would download a picture")
+			}
+			for i, want := range []bool{c.known, true} {
+				if res, err := r.mgr.ingestDiscovered(t.Context(), c.src, entry); err != nil || res.alreadyTracked != want || res.added == want {
+					t.Errorf("pull %d: %+v (%v), want known = %v", i+1, res, err, want)
+				}
+			}
+		})
+	}
+
+	t.Run("pulls", func(t *testing.T) {
+		r := upgradedSites(t)
+		// The site moved these since. "Kept" has no ID but its address.
+		moved := filepath.Join(t.TempDir(), "listing")
+		if err := os.WriteFile(moved, []byte(`[3, "http://files.test/77.png", {"title": "Short", "category": "walks", "id": 77, "num": 1, "extension": "png", "post_url": "https://www.a.test/p/77"}]
+[3, "http://files.test/9.png", {"title": "Page", "category": "walks", "id": 9, "num": 1, "extension": "png"}]
+[3, "http://a.test/galleries/2026/pictures-of-the-first-walk-through-the-old-town/kept.png", {"title": "Kept", "category": "walks", "extension": "png"}]
+`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		for id, listing := range map[int64]string{1: moved, 2: release0112 + "feed.jsonl", 3: release0112 + "gallery.jsonl"} {
+			listing, err := filepath.Abs(listing)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("LISTING", listing)
+			r.src.ID = id
+			job, err := r.mgr.EnqueuePullSourceFull(t.Context(), id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if job, _ := r.finish(job); job.Discovered != 0 || job.Skipped < 3 || job.ErrorMessage != "" {
+				t.Errorf("pulling %s: %s (%s)", listing, job.Message, job.ErrorMessage)
+			}
+		}
+
+		// Files are named after the ID that the item has.
+		items, _, err := r.st.ListItems(t.Context(), store.ItemFilter{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		files := map[string]string{}
+		for _, item := range items {
+			if item.Title == "Short" {
+				if item, err = r.mgr.ApproveItem(t.Context(), item.ID, nil, false); err != nil {
+					t.Fatal(err)
+				}
+			}
+			files[item.Title] = item.LibraryPath
+		}
+		for title, want := range map[string]string{
+			"Short":      "library/demo/generic/image/undated_77_1_Short.png",
+			"In library": "library/demo/generic/video/undated_321_In_library.mp4",
+			"Kept":       "library/demo/generic/image/undated_http_a.test_galleries_2026_pictures-of-the-first-walk-through-th_Kept.png",
+		} {
+			if files[title] != want {
+				t.Errorf("%s is at %q, want %q", title, files[title], want)
+			}
+		}
+	})
+}
+
+// An item with an ID of 0.11.2 still finds its own file at the address of its
+// post, also when the site has a new link to it. Its preview is never one of
+// another site's post with the same number.
+func TestOldIDFindsItsFile(t *testing.T) {
+	r := upgradedSites(t, `UPDATE items SET source_url = 'https://gallery.test/post/55', canonical_url = 'https://gallery.test/post/55#2' WHERE title = 'Picture 2';
+		UPDATE rejected_sources SET source_url = 'https://gallery.test/post/55', canonical_url = 'https://gallery.test/post/55#2' WHERE title = 'Picture 2'`)
+	listing := filepath.Join(t.TempDir(), "listing")
+	if err := os.WriteFile(listing, []byte(`[3, "https://cdn9.files.test/1.jpg", {"category": "art", "id": 55, "num": 1, "extension": "jpg", "post_url": "https://gallery.test/post/55"}]
+[3, "https://cdn9.files.test/2.jpg", {"category": "art", "id": 55, "num": 2, "extension": "jpg", "post_url": "https://gallery.test/post/55"}]
+`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("LISTING", listing)
+	rej := r.rejected()["Picture 2"]
+	if err := r.mgr.resolvePostPreviews(t.Context(), rej); err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := r.mgr.getCachedPreview(rej.SourceURL, rej.SourceItemID); !ok || got.RemoteMediaURL != "https://cdn9.files.test/2.jpg" {
+		t.Errorf("preview = %+v", got)
+	}
+	if got, ok := r.mgr.getCachedPreview("https://other.test/post/55", rej.SourceItemID); ok {
+		t.Errorf("another site's post has the preview %+v", got)
+	}
+	src, err := r.st.GetSource(t.Context(), 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	item := store.Item{Platform: rej.Platform, SourceItemID: rej.SourceItemID, SourceURL: rej.SourceURL, CanonicalURL: rej.CanonicalURL}
+	for _, id := range []string{"55_2", "art 55_2"} {
+		item.SourceItemID = id
+		if got := r.mgr.freshMediaURL(t.Context(), src, item); got != "https://cdn9.files.test/2.jpg" {
+			t.Errorf("new link of %s = %q", id, got)
+		}
 	}
 }

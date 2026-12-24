@@ -595,6 +595,38 @@ func isRejectedOrTracked(ctx context.Context, db interface {
 	return false, false, nil
 }
 
+// Origin says where an item was found.
+type Origin struct {
+	Address string // of its post, or of the file if there was none
+	Source  string // the address of the source that found it, if it still exists
+}
+
+// Origins returns where the items with this ID were found, rejected or not.
+func (s *Store) Origins(ctx context.Context, platform, sourceItemID string) ([]Origin, error) {
+	rows, err := s.read.QueryContext(ctx, `
+		SELECT COALESCE(NULLIF(i.source_url, ''), i.canonical_url), COALESCE(s.input_url, '')
+		FROM items i
+		LEFT JOIN sources s ON s.id = i.source_id
+		WHERE i.platform = ? AND i.source_item_id = ?
+		UNION
+		SELECT COALESCE(NULLIF(r.source_url, ''), r.canonical_url), COALESCE(s.input_url, '')`+rejectedFromSQL+`
+		LEFT JOIN sources s ON s.id = COALESCE(i.source_id, r.source_id)
+		WHERE r.platform = ? AND r.source_item_id = ?`, platform, sourceItemID, platform, sourceItemID)
+	if err != nil {
+		return nil, fmt.Errorf("find items by ID: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var out []Origin
+	for rows.Next() {
+		var o Origin
+		if err := rows.Scan(&o.Address, &o.Source); err != nil {
+			return nil, err
+		}
+		out = append(out, o)
+	}
+	return out, rows.Err()
+}
+
 // InsertPendingItem inserts a newly discovered item into the approval queue and
 // attaches the creator's default categories. Returns (item, created, err); if the
 // item already exists or was rejected, created is false.

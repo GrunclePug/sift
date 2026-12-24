@@ -3,6 +3,7 @@
 package ingest
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"net/url"
@@ -174,6 +175,106 @@ func CanonicalizeURL(platform, raw string) string {
 		u.Path = strings.TrimRight(u.Path, "/")
 	}
 	return u.String()
+}
+
+// siteName names the site of a video for its ID: what yt-dlp calls it, on
+// whichever of its host names the video was found.
+func siteName(extractorKey, address string) string {
+	name := strings.ToLower(extractorKey)
+	switch name {
+	case "antennagrwatch", "dplay", "gedidigital", "nbcstations", "twentythreevideo", "txxx", "vgtv", "vidflex":
+		// These serve several sites, which number their videos themselves or may do so.
+		return cmp.Or(siteHost(address), name)
+	}
+	return name
+}
+
+// siteHost returns the host name of an address, or "" if it has none. A site's
+// www and mobile host names, and those of short links, count as one.
+func siteHost(address string) string {
+	u, err := url.Parse(CanonicalizeURL(store.PlatformGeneric, address))
+	if err != nil {
+		return ""
+	}
+	host := strings.ToLower(u.Host)
+	for _, prefix := range []string{"www.", "m.", "mobile."} {
+		if rest, ok := strings.CutPrefix(host, prefix); ok && strings.Contains(rest, ".") {
+			host = rest
+			break
+		}
+	}
+	switch {
+	case u.Opaque != "":
+		return u.Scheme // yt-dlp has addresses of its own, such as wsj:123
+	case host == "dai.ly":
+		return "dailymotion.com"
+	case host == "vkvideo.ru":
+		return "vk.com"
+	}
+	return host
+}
+
+// sameSite reports whether an item that has the old ID of an entry (see
+// DiscoveredEntry.oldID) is from the same site. source is the address of the
+// source that found the entry. If there is no telling, it isn't: a post that
+// comes up twice can be rejected, but nobody would miss one that never came up.
+func sameSite(saved store.Origin, entry DiscoveredEntry, source string) bool {
+	site, part, _ := strings.Cut(entry.Site, "/")
+	if saved.Source != source && !strings.Contains(strings.ToLower(saved.Address+" "+saved.Source), part) {
+		return false
+	}
+	address := entry.SourceURL
+	if saved.Address == "" {
+		address = "" // only the sources can be compared
+	}
+	host := pageHost(saved.Address, saved.Source)
+	if host == "" {
+		return false
+	}
+	if host == pageHost(address, source) || isNamed(host, site) || isNamed(siteHost(saved.Address), site) {
+		return true
+	}
+	return saved.Source == "" && isFileURL(saved.Address) && isFileURL(entry.SourceURL) &&
+		fileServer(saved.Address) == fileServer(entry.SourceURL)
+}
+
+// isNamed reports whether a host belongs to the site that yt-dlp or gallery-dl
+// has this name for: clips.twitch.tv is TwitchClips, xhamster2.com XHamster.
+func isNamed(host, site string) bool {
+	labels := strings.Split(host, ".")
+	labels = labels[:len(labels)-1]
+	for len(labels) > 1 && slices.Contains([]string{"co", "com", "net", "org"}, labels[len(labels)-1]) {
+		labels = labels[:len(labels)-1] // as in example.co.uk
+	}
+	if len(labels) == 0 {
+		return host == site
+	}
+	name, site := strings.ReplaceAll(labels[len(labels)-1], "-", ""), strings.ReplaceAll(site, "-", "")
+	if min(len(name), len(site)) < 4 || strings.Contains(site, ".") {
+		return name == site
+	}
+	return strings.HasPrefix(name, site) || strings.HasPrefix(site, name)
+}
+
+// pageHost returns the host of the site that has a post. If gallery-dl gave no
+// address of the post, address is the file, which can be on any host. The site
+// then is the one of the source.
+func pageHost(address, source string) string {
+	if source != "" && (address == "" || isFileURL(address)) {
+		return siteHost(source)
+	}
+	return siteHost(address)
+}
+
+// fileServer returns the host of a file without the number of the server, as in
+// cdn5.example.com.
+func fileServer(address string) string {
+	host := siteHost(address)
+	server, domain, _ := strings.Cut(host, ".")
+	if !strings.Contains(domain, ".") {
+		return host
+	}
+	return strings.TrimRight(server, "0123456789") + "." + domain
 }
 
 // BuildPullTargets expands a source into the exact URLs to query.

@@ -210,6 +210,13 @@ func TestGalleryFilter(t *testing.T) {
 		{"clip_2", page + "#2", "'id': 'clip_2', 'num': 2", "False"}, // another post
 		{"C-a_r_1", page, "'post_shortcode': 'C-a_r', 'post_id': 7, 'num': 1", "True"},
 		{"'+exit()+'_1", page, "'num': 1", "True"},
+		{"art 100_1", page, "'id': 100, 'num': 1", "True"},
+		{"art 100_1", page, "'id': 200, 'num': 1", "False"},
+		{"art 100_1", page, "'id': 0, 'post_id': '00', 'num': 1", "False"},
+		{"kemono/patreon 100", page, "'id': 100", "True"},
+		{"my pic_2", page + "#2", "'id': 'my pic', 'num': 2", "True"}, // of 0.11.2, without a site
+		{"art my pic_2", page + "#2", "'id': 'my pic', 'num': 2", "True"},
+		{"https://cdn.test/a.jpg_1", page, "'num': 1", "True"}, // a post without an ID
 		{"1001", story + "1001/", "'post_shortcode': 'USER', 'media_id': '1001', 'num': 1", "True"},
 		{"1001", story + "1001/", "'post_shortcode': 'USER', 'media_id': '1001p', 'num': 1", "False"}, // its preview
 		{"1001p", story + "1001p/", "'post_shortcode': 'USER', 'media_id': '1001', 'num': 1", "False"},
@@ -287,7 +294,7 @@ func TestRejectedPreviewOfGoneFile(t *testing.T) {
 		if err := mgr.resolvePostPreviews(t.Context(), rej); err != nil {
 			t.Fatal(err)
 		}
-		if _, ok := mgr.getCachedPreview(rej.Platform, rej.SourceItemID); ok != c.want {
+		if _, ok := mgr.getCachedPreview(rej.SourceURL, rej.SourceItemID); ok != c.want {
 			t.Errorf("%s: takes the file for the rejected one: %v, want %v", c.name, ok, c.want)
 		}
 	}

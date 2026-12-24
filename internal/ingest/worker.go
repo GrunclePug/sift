@@ -11,6 +11,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -818,7 +819,15 @@ func (m *Manager) ingestDiscovered(ctx context.Context, src store.Source, entry 
 	if err != nil {
 		return ingestResult{}, err
 	}
-	if rejected || exists {
+	known := rejected || exists
+	if old := entry.oldID(); old != "" && !known {
+		origins, err := m.store.Origins(ctx, entry.Platform, old)
+		if err != nil {
+			return ingestResult{}, err
+		}
+		known = slices.ContainsFunc(origins, func(saved store.Origin) bool { return sameSite(saved, entry, src.InputURL) })
+	}
+	if known {
 		return ingestResult{skipped: true, alreadyTracked: true}, nil
 	}
 
@@ -1078,7 +1087,7 @@ func (m *Manager) freshMediaURL(ctx context.Context, src store.Source, item stor
 	}
 	entries, _ := DiscoverGalleryDL(ctx, m.cfg, src, PullTarget{URL: item.SourceURL})
 	for _, e := range entries {
-		if e.SourceItemID == item.SourceItemID && !strings.HasPrefix(e.RemoteMediaURL, "ytdl:") {
+		if e.is(item.SourceItemID) && !strings.HasPrefix(e.RemoteMediaURL, "ytdl:") {
 			return e.RemoteMediaURL
 		}
 	}
@@ -1391,6 +1400,12 @@ func isDirectVideoURL(remoteURL, sourceURL string) bool {
 		return false
 	}
 	return media.IsSupportedVideoExt(path.Ext(u.Path))
+}
+
+// isFileURL reports whether an address is that of a picture or video itself.
+func isFileURL(address string) bool {
+	ext := extFromURLOrDefault(address, "")
+	return media.IsSupportedImageExt(ext) || media.IsSupportedVideoExt(ext)
 }
 
 func extFromURLOrDefault(rawURL, fallback string) string {
