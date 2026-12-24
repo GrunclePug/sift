@@ -599,18 +599,21 @@ func isRejectedOrTracked(ctx context.Context, db interface {
 type Origin struct {
 	Address string // of its post, or of the file if there was none
 	IsFile  bool   // whether Address is known to be that of the file
+	File    string // the address of the file, as far as it is known
 	Source  string // the address of the source that found it, if it still exists
 }
 
 // Origins returns where the items with this ID were found, rejected or not.
 func (s *Store) Origins(ctx context.Context, platform, sourceItemID string) ([]Origin, error) {
 	rows, err := s.read.QueryContext(ctx, `
-		SELECT COALESCE(NULLIF(i.source_url, ''), i.canonical_url), i.media_type = 'image' AND i.source_url = i.remote_media_url, COALESCE(s.input_url, '')
+		SELECT COALESCE(NULLIF(i.source_url, ''), i.canonical_url), i.media_type = 'image' AND i.source_url = i.remote_media_url,
+			COALESCE(NULLIF(i.remote_media_url, ''), i.source_url), COALESCE(s.input_url, '')
 		FROM items i
 		LEFT JOIN sources s ON s.id = i.source_id
 		WHERE i.platform = ? AND i.source_item_id = ?
 		UNION
-		SELECT COALESCE(NULLIF(r.source_url, ''), r.canonical_url), r.media_type = 'image' AND r.source_url = r.remote_media_url, COALESCE(s.input_url, '')`+rejectedFromSQL+`
+		SELECT COALESCE(NULLIF(r.source_url, ''), r.canonical_url), r.media_type = 'image' AND r.source_url = r.remote_media_url,
+			COALESCE(NULLIF(r.remote_media_url, ''), r.source_url), COALESCE(s.input_url, '')`+rejectedFromSQL+`
 		LEFT JOIN sources s ON s.id = COALESCE(i.source_id, r.source_id)
 		WHERE r.platform = ? AND r.source_item_id = ?`, platform, sourceItemID, platform, sourceItemID)
 	if err != nil {
@@ -620,7 +623,7 @@ func (s *Store) Origins(ctx context.Context, platform, sourceItemID string) ([]O
 	var out []Origin
 	for rows.Next() {
 		var o Origin
-		if err := rows.Scan(&o.Address, &o.IsFile, &o.Source); err != nil {
+		if err := rows.Scan(&o.Address, &o.IsFile, &o.File, &o.Source); err != nil {
 			return nil, err
 		}
 		out = append(out, o)

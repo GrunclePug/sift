@@ -828,7 +828,10 @@ func (m *Manager) ingestDiscovered(ctx context.Context, src store.Source, entry 
 		if err != nil {
 			return ingestResult{}, err
 		}
-		known = slices.ContainsFunc(origins, func(saved store.Origin) bool { return sameSite(saved, entry, src.InputURL) })
+		hasSite := strings.HasPrefix(old, entry.Site+" ")
+		known = slices.ContainsFunc(origins, func(saved store.Origin) bool {
+			return entry.hasFile(saved.File) && (hasSite || sameSite(saved, entry, src.InputURL))
+		})
 	}
 	if known {
 		return ingestResult{skipped: true, alreadyTracked: true}, nil
@@ -1024,13 +1027,25 @@ func (m *Manager) itemSource(ctx context.Context, item store.Item) store.Source 
 	return store.Source{Platform: item.Platform, CreatorID: item.CreatorID, CreatorSlug: item.CreatorSlug}
 }
 
-// fileNumber returns which file of its post an item is, counting from 1.
-func fileNumber(item store.Item) int {
-	fragment, _ := strings.CutPrefix(item.CanonicalURL, CanonicalizeURL(item.Platform, item.SourceURL)+"#")
-	if n, err := strconv.Atoi(fragment); err == nil && n > 1 {
-		return n
+// fileInPost returns what tells an item apart from other files at the address of
+// its post: its number, or DiscoveredEntry.File. The first file has nothing.
+func fileInPost(item store.Item) string {
+	file, ok := strings.CutPrefix(item.CanonicalURL, CanonicalizeURL(item.Platform, item.SourceURL)+"#")
+	if !ok {
+		return ""
 	}
-	return 1
+	return file
+}
+
+// fileNumber returns which file of its post an item is, counting from 1. It
+// returns 0 if the site doesn't say.
+func fileNumber(item store.Item) int {
+	file := fileInPost(item)
+	if file == "" {
+		return 1
+	}
+	n, _ := strconv.Atoi(file)
+	return n
 }
 
 // videoPage returns the address yt-dlp takes for a video, and which of the
@@ -1053,8 +1068,8 @@ func videoPage(item store.Item) (page string, number int, ok bool) {
 		if CanonicalizeURL(item.Platform, linked) != CanonicalizeURL(item.Platform, item.SourceURL) {
 			number = 1 // the file, or a video on another site
 		}
-		return linked, number, true
-	case number > 1:
+		return linked, number, number > 0
+	case number != 1:
 		return "", 0, false
 	default:
 		return firstNonEmpty(item.SourceURL, item.RemoteMediaURL), 1, true
@@ -1093,7 +1108,7 @@ func (m *Manager) freshMediaURL(ctx context.Context, src store.Source, item stor
 	}
 	entries, _ := DiscoverGalleryDL(ctx, m.cfg, src, PullTarget{URL: item.SourceURL})
 	for _, e := range entries {
-		if e.is(item.SourceItemID) && !strings.HasPrefix(e.RemoteMediaURL, "ytdl:") {
+		if e.is(item.SourceItemID, item.RemoteMediaURL) && !strings.HasPrefix(e.RemoteMediaURL, "ytdl:") {
 			return e.RemoteMediaURL
 		}
 	}

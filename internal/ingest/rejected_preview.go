@@ -182,7 +182,14 @@ func (m *Manager) resolvePostPreviews(ctx context.Context, rej store.RejectedSou
 		if thumb == "" {
 			continue
 		}
-		for _, id := range append(e.oldIDs(), e.SourceItemID) {
+		isRejected := e.is(rej.SourceItemID, rej.RemoteMediaURL)
+		ids := []string{e.SourceItemID}
+		if e.File == "" {
+			ids = append(ids, e.oldIDs()...)
+		} else if isRejected {
+			ids = append(ids, rej.SourceItemID) // which its other files may have had too
+		}
+		for _, id := range ids {
 			m.putCachedPreview(rej.SourceURL, id, cachedPreview{
 				ThumbURL:       thumb,
 				RemoteMediaURL: e.RemoteMediaURL,
@@ -190,13 +197,13 @@ func (m *Manager) resolvePostPreviews(ctx context.Context, rej store.RejectedSou
 				Height:         e.Height,
 			})
 		}
-		matchedExact = matchedExact || e.is(rej.SourceItemID)
+		matchedExact = matchedExact || isRejected
 	}
 
 	// The extractor or sift may have changed how it forms IDs. Of several files,
 	// or stories, there is no telling which one it was.
 	rejected := store.Item{Platform: rej.Platform, SourceURL: rej.SourceURL, CanonicalURL: rej.CanonicalURL}
-	if !matchedExact && len(entries) == 1 && fileNumber(entries[0].item()) == fileNumber(rejected) && !isStory(rejected) {
+	if !matchedExact && len(entries) == 1 && fileInPost(entries[0].item()) == fileInPost(rejected) && !isStory(rejected) {
 		first := entries[0]
 		thumb := first.ThumbURL
 		if thumb == "" && first.MediaType == store.MediaImage {

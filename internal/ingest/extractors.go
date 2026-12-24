@@ -74,6 +74,7 @@ type DiscoveredEntry struct {
 	Site            string // what SourceItemID starts with, if it needs one
 	Extractor       string // the one of yt-dlp that knows the site, such as TwitchVod
 	SourceItemID    string
+	File            string // what SourceItemID ends with, if other files of the post would have the same
 	PostKey         string
 	SourceURL       string
 	CanonicalURL    string
@@ -112,25 +113,65 @@ func (e DiscoveredEntry) withSite(site string) DiscoveredEntry {
 	return e
 }
 
-// oldIDs returns the IDs that older versions gave the entry: 0.11.2 had none with
-// a site, and 0.11.4 named some sites in another way.
+// withFile makes the ID differ from those of the post's other files, by the
+// address of the file. If the post has an address, the entry's ends the same way
+// instead of with a number.
+func (e DiscoveredEntry) withFile() DiscoveredEntry {
+	e.File = fileKey(e.RemoteMediaURL)
+	e.SourceItemID += "#" + e.File
+	if fileKey(e.SourceURL) != e.File {
+		e.CanonicalURL = CanonicalizeURL(e.Platform, e.SourceURL) + "#" + e.File
+	}
+	return e
+}
+
+// fileKey names a file by its address. The server and the parameters don't
+// count, as sites change them from one listing to the next.
+func fileKey(address string) string {
+	if u, err := url.Parse(strings.TrimPrefix(address, "ytdl:")); err == nil {
+		address = u.Path
+	}
+	sum := sha256.Sum256([]byte(address))
+	return hex.EncodeToString(sum[:6])
+}
+
+// oldIDs returns the other IDs that the entry can be saved with. 0.11.2 had none
+// with a site, and 0.11.4 named some sites in another way. All files that a site
+// doesn't number had the ID of their post until 0.11.5, and a post's only file
+// still has. The post may have had more of them before.
 func (e DiscoveredEntry) oldIDs() []string {
 	if e.Site == "" {
 		return nil
 	}
-	ids := []string{strings.TrimPrefix(e.SourceItemID, e.Site+" ")}
+	shared := e.SourceItemID
+	if e.File != "" {
+		shared = strings.TrimSuffix(shared, "#"+e.File)
+	}
+	ids := []string{strings.TrimPrefix(shared, e.Site+" ")}
 	if site, _, ok := strings.Cut(e.Site, "/"); ok {
 		ids = append(ids, site+" "+ids[0])
 	}
 	if e.Extractor == "Txxx" { // see siteName
 		ids = append(ids, siteHost(e.SourceURL)+" "+ids[0])
 	}
+	if e.File != "" {
+		ids = append(ids, shared)
+	} else if e.Extractor == "" {
+		ids = append(ids, e.withFile().SourceItemID)
+	}
 	return ids
 }
 
-// is reports whether an item found at the same address is this entry.
-func (e DiscoveredEntry) is(itemID string) bool {
-	return itemID == e.SourceItemID || slices.Contains(e.oldIDs(), itemID)
+// is reports whether an item found at the same address is this entry. file is
+// the address of the item's own file.
+func (e DiscoveredEntry) is(itemID, file string) bool {
+	return itemID == e.SourceItemID || slices.Contains(e.oldIDs(), itemID) && e.hasFile(file)
+}
+
+// hasFile reports whether an item with an old ID can be this entry, and not
+// another file of its post.
+func (e DiscoveredEntry) hasFile(file string) bool {
+	return e.File == "" || e.File == fileKey(file)
 }
 
 // isFile reports whether SourceURL is the address of the file, as gallery-dl gave
@@ -373,6 +414,58 @@ func DiscoverGalleryDL(ctx context.Context, cfg config.Config, src store.Source,
 // resolve probe surfaces silent DataJob errors such as AuthRequired. A listing
 // that broke off returns an error after its entries.
 func StreamGalleryDL(ctx context.Context, cfg config.Config, src store.Source, target PullTarget, onEntry func(DiscoveredEntry) error) error {
+	files := postFiles{onEntry: onEntry}
+	err := streamGalleryDL(ctx, cfg, src, target, files.add)
+	if flushErr := files.flush(); flushErr != nil && !errors.Is(flushErr, ErrStopDiscovery) {
+		return flushErr
+	}
+	return err
+}
+
+// postFiles passes entries on, after telling those in a row apart that have the
+// same ID. gallery-dl doesn't number the files of a post on every site, such as
+// Pixiv Sketch, or gives two the same number, such as a picture and its video on
+// Bilibili.
+type postFiles struct {
+	onEntry func(DiscoveredEntry) error
+	held    []DiscoveredEntry // those with the latest ID so far
+}
+
+func (p *postFiles) add(entry DiscoveredEntry) error {
+	if entry.Platform != store.PlatformGeneric {
+		return p.onEntry(entry) // these sites number their files
+	}
+	if len(p.held) > 0 && p.held[0].SourceItemID != entry.SourceItemID {
+		if err := p.flush(); err != nil {
+			return err
+		}
+	}
+	p.held = append(p.held, entry)
+	return nil
+}
+
+func (p *postFiles) flush() error {
+	files := p.held
+	p.held = nil
+	several := slices.ContainsFunc(files, func(e DiscoveredEntry) bool {
+		// These IDs are of videos, and the same one can have another link each time.
+		// TikTok's only comes with other files, such as its cover, if gallery-dl is
+		// set to get those.
+		isVideo := e.Extractor != "" || e.Site == "tiktok"
+		return !isVideo && fileKey(e.RemoteMediaURL) != fileKey(files[0].RemoteMediaURL)
+	})
+	for _, entry := range files {
+		if several {
+			entry = entry.withFile()
+		}
+		if err := p.onEntry(entry); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func streamGalleryDL(ctx context.Context, cfg config.Config, src store.Source, target PullTarget, onEntry func(DiscoveredEntry) error) error {
 	if _, err := exec.LookPath(cfg.GalleryDLBin); err != nil {
 		return fmt.Errorf("gallery-dl binary %q not found on PATH: %w", cfg.GalleryDLBin, err)
 	}
@@ -866,7 +959,7 @@ func decodeGalleryDLEvent(raw json.RawMessage, platform, fallbackURL, mediaTypeH
 		thumbURL = cleanAssetURL
 	}
 
-	return DiscoveredEntry{
+	entry := DiscoveredEntry{
 		Platform:        platform,
 		SourceItemID:    itemID,
 		PostKey:         postKey,
@@ -884,7 +977,12 @@ func decodeGalleryDLEvent(raw json.RawMessage, platform, fallbackURL, mediaTypeH
 		DurationSeconds: floatField(meta, "duration"),
 		Pinned:          boolField(meta, "pinned"),
 		Extractor:       key,
-	}.withSite(site), true
+	}.withSite(site)
+	if site == "pholder" && stringField(meta, "gallery_id") != "" {
+		// Its lists are of pictures, so those of a gallery may not be in a row.
+		entry = entry.withFile()
+	}
+	return entry, true
 }
 
 // gallerySite names the site of a post that gallery-dl found at listing.
