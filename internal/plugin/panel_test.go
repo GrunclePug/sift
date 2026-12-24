@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -32,6 +33,25 @@ func (h *fakeHost) press(page, do string, values form) panelView {
 		h.t.Fatalf("%s on %s: status %d", do, page, status)
 	}
 	return view
+}
+
+// expect presses a button, or opens the page without one, and checks where that
+// leads.
+func (h *fakeHost) expect(page, do string, values form, wantPage, wantText string) panelView {
+	h.t.Helper()
+	view := h.press(page, do, values)
+	if text := says(view); view.Failed || view.Page != wantPage || !strings.Contains(text, wantText) {
+		h.t.Fatalf("%s on %s led to %s (%q, failed: %v):\n%s\nwant %s with %q", do, page, view.Page, view.Notice, view.Failed, text, wantPage, wantText)
+	}
+	return view
+}
+
+// refuse presses a button that must fail.
+func (h *fakeHost) refuse(page, do string, values form, want string) {
+	h.t.Helper()
+	if view := h.press(page, do, values); !view.Failed || view.Saved || view.Page != page || !strings.Contains(view.Notice, want) {
+		h.t.Errorf("%s on %s = %q on %s, saved: %v; want an error with %q", do, page, view.Notice, view.Page, view.Saved, want)
+	}
 }
 
 // flat lists widgets with those in rows and cards.
@@ -85,21 +105,7 @@ func TestManageCreators(t *testing.T) {
 	l := newLibrary(t)
 	h := startPlugin(t, l.cfg)
 
-	press := func(page, do string, values form, wantPage, wantText string) panelView {
-		t.Helper()
-		view := h.press(page, do, values)
-		if text := says(view); view.Failed || view.Page != wantPage || !strings.Contains(text, wantText) {
-			t.Fatalf("%s on %s led to %s (%q, failed: %v):\n%s\nwant %s with %q", do, page, view.Page, view.Notice, view.Failed, text, wantPage, wantText)
-		}
-		return view
-	}
-	refuse := func(page, do string, values form, want string) {
-		t.Helper()
-		if view := h.press(page, do, values); !view.Failed || view.Saved || view.Page != page || !strings.Contains(view.Notice, want) {
-			t.Errorf("%s on %s = %q on %s, saved: %v; want an error with %q", do, page, view.Notice, view.Page, view.Saved, want)
-		}
-	}
-
+	press, refuse := h.expect, h.refuse
 	press(pageReview, "", nil, pageReview, "Save one link")
 	refuse(pageCreators, "add-creator", form{"name": " "}, "name is required")
 	if view := press(pageCreators, "add-creator", form{"name": "Bob"}, "add-source/2", "Bob"); !view.Saved {
@@ -170,6 +176,19 @@ func TestPanelLeadsEverywhere(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
+		var items []store.Item
+		for i := range shownRejected + 3 {
+			name := strconv.Itoa(i)
+			items = append(items, l.add(ctx, st, store.UpsertItemInput{SourceItemID: name, SourceURL: "https://example.test/" + name, MediaType: store.MediaVideo}))
+		}
+		if _, err := st.UpsertDuplicatePair(ctx, items[0].ID, items[1].ID, 0, 90, "Looks similar", store.DupMatchSimilar); err != nil {
+			t.Fatal(err)
+		}
+		for _, item := range items[2:] {
+			if _, err := st.RejectItem(ctx, item.ID); err != nil {
+				t.Fatal(err)
+			}
+		}
 	})
 	h := startPlugin(t, l.cfg)
 
@@ -177,7 +196,7 @@ func TestPanelLeadsEverywhere(t *testing.T) {
 	buttons := map[string]string{} // the page each is on
 	for next := []string{pageReview}; len(next) > 0; next = next[1:] {
 		view := h.press(next[0], "", nil)
-		if view.Page != next[0] {
+		if !strings.HasPrefix(view.Page, next[0]) { // the duplicates page adds which pair it shows
 			t.Errorf("%s leads to %s", next[0], view.Page)
 		}
 		names := map[string]bool{}
@@ -198,7 +217,7 @@ func TestPanelLeadsEverywhere(t *testing.T) {
 			}
 		}
 	}
-	for _, page := range []string{"creators/1", "creator/1/1", "edit/1", "add-source/1", "source/7", "source-site/7"} {
+	for _, page := range []string{"creators/1", "creator/1/1", "edit/1", "add-source/1", "source/7", "source-site/7", "duplicates/1", "all-duplicates/1", "rejected/copies", "rejected-kind/1/twitter/video", "rejected-kind/1/twitter/video/copies"} {
 		if !seen[page] {
 			t.Errorf("nothing leads to %s", page)
 		}

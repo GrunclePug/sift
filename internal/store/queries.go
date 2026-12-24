@@ -1088,6 +1088,7 @@ func (s *Store) ListRejected(ctx context.Context, query string, limit int) ([]Re
 // Unreject removes a tombstone from rejected_sources and deletes any matching
 // rejected item row so future pulls can discover the link again.
 func (s *Store) Unreject(ctx context.Context, rejectedID int64) error {
+	defer s.itemsChanged()
 	tx, err := s.write.BeginTx(ctx, nil)
 	if err != nil {
 		return err

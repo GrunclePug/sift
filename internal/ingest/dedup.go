@@ -281,6 +281,66 @@ func (m *Manager) ResolveDuplicatePair(ctx context.Context, pairID int64, action
 	}
 }
 
+// IncomingDuplicates lists the open pairs of a queued item and what is in the
+// library or was rejected before, one for each queued item, and what to do to
+// keep the other copy. It leaves out pairs that are only similar, or whose copy
+// in the library has lost its file. creatorID 0 stands for all.
+func (m *Manager) IncomingDuplicates(ctx context.Context, creatorID int64) ([]IncomingDuplicate, error) {
+	pairs, _, err := m.store.ListDuplicatePairs(ctx, store.DuplicatePairFilter{
+		Status: store.DupStatusOpen, MatchKind: store.DupMatchDuplicate, Scope: "queue", CreatorID: creatorID, Limit: 1000,
+	})
+	if err != nil {
+		return nil, err
+	}
+	var out []IncomingDuplicate
+	seen := make(map[int64]bool)
+	saved := func(item *store.Item) bool {
+		return item != nil && item.Status == store.StatusApproved && !m.FileMissing(*item)
+	}
+	for _, pair := range pairs {
+		left, right := pair.LeftItem, pair.RightItem
+		var in IncomingDuplicate
+		switch {
+		case left == nil:
+			continue
+		case left.Undecided() && (pair.RightRejected != nil || saved(right)):
+			in = IncomingDuplicate{left.ID, pair, "keep_right"}
+		case saved(left) && right != nil && right.Undecided():
+			in = IncomingDuplicate{right.ID, pair, "keep_left"}
+		default:
+			continue
+		}
+		if !seen[in.ItemID] {
+			seen[in.ItemID] = true
+			out = append(out, in)
+		}
+	}
+	return out, nil
+}
+
+// IncomingDuplicate is a queued item that is a copy of another one.
+type IncomingDuplicate struct {
+	ItemID int64
+	pair   store.DuplicatePair
+	action string
+}
+
+// RejectIncomingDuplicates rejects the queued items that IncomingDuplicates
+// lists, and returns how many.
+func (m *Manager) RejectIncomingDuplicates(ctx context.Context, creatorID int64) (int, error) {
+	incoming, err := m.IncomingDuplicates(ctx, creatorID)
+	if err != nil {
+		return 0, err
+	}
+	rejected := 0
+	for _, in := range incoming {
+		if _, err := m.ResolveDuplicatePair(ctx, in.pair.ID, in.action, in.pair.State()); err == nil {
+			rejected++
+		}
+	}
+	return rejected, nil
+}
+
 func (m *Manager) resolveKeepOne(
 	ctx context.Context, pair store.DuplicatePair, keep, drop *store.Item,
 	othersShow func(items ...*store.Item) bool,
@@ -291,6 +351,9 @@ func (m *Manager) resolveKeepOne(
 
 	// Already approved: immediately merge categories and retire the dropped copy.
 	if keep.Status == store.StatusApproved {
+		if m.FileMissing(*keep) {
+			return ResolveResult{}, errors.New("the file of the copy to keep is missing, and the other one would be deleted")
+		}
 		if len(mergedCats) > len(keep.Categories) {
 			if err := m.store.SetItemCategories(ctx, keep.ID, mergedCats); err != nil {
 				return ResolveResult{}, err

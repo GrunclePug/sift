@@ -5,10 +5,12 @@ mod panel;
 
 use std::collections::BTreeSet;
 
-use spatial_viewer_sdk::types::{HttpMethod, InitInfo, LogLevel, NodeId, PanelAnchor, ViewerEvent};
+use spatial_viewer_sdk::types::{
+    HttpMethod, InitInfo, LogLevel, NodeId, PanelAnchor, Vec3, ViewerEvent,
+};
 use spatial_viewer_sdk::{export_viewer_plugin, host, json, ui, PanelSpecBuilder, ViewerPlugin};
 
-use panel::{Command, Panel};
+use panel::{Command, Panel, Scene};
 
 #[derive(Default)]
 struct SiftPlugin {
@@ -35,6 +37,11 @@ impl SiftPlugin {
                         }
                         self.panel.ask_failed(error);
                     }
+                }
+            }
+            Command::Look([x, y, z], radius) => {
+                if let Err(error) = host::request_camera_focus(Vec3 { x, y, z }, radius) {
+                    host::toast(&error, true);
                 }
             }
             Command::Act(action) => {
@@ -80,13 +87,19 @@ impl ViewerPlugin for SiftPlugin {
                 }
             }
             ViewerEvent::SceneChanged(scene) => {
-                let selected = scene
-                    .selected_points
-                    .into_iter()
-                    .map(|p| p.point_key)
-                    .collect();
-                self.panel
-                    .scene(scene.total_points, scene.selected_count, selected);
+                self.panel.scene(Scene {
+                    total: scene.total_points,
+                    bounds: scene
+                        .bounds_cube
+                        .map(|(from, to)| ([from.x, from.y, from.z], [to.x, to.y, to.z])),
+                    axes: scene.axis_labels.into_iter().flatten().collect(),
+                    selected: scene
+                        .selected_points
+                        .into_iter()
+                        .map(|p| p.point_key)
+                        .collect(),
+                    selected_count: scene.selected_count,
+                });
             }
             ViewerEvent::UiClick(node) => {
                 if let Some(command) = self.panel.clicked(node) {

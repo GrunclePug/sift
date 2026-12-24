@@ -16,8 +16,14 @@ import (
 // time. It draws the widgets it gets, and sends back which button was pressed
 // with what the page's form says.
 type panel struct {
-	lib *app.App
-	cfg config.Config
+	lib   *app.App
+	cfg   config.Config
+	scene *scene
+
+	// A page can set these.
+	front []ref  // the items it wants in front in the viewer
+	at    string // its name, if not the one it was asked by
+	busy  bool   // it changes soon
 }
 
 type panelRequest struct {
@@ -70,6 +76,10 @@ type widget struct {
 
 	// Items are the widgets in a row or in the card about the selection.
 	Items []widget `json:"items,omitempty"`
+	// Look is a place in the scene: how far right, how far below the top of
+	// the scene, how deep, and how far to see around it. The button is there
+	// while an axis is called Value; otherwise Hint is.
+	Look *[4]float32 `json:"look,omitempty"`
 }
 
 type option struct {
@@ -133,44 +143,74 @@ func (p *panel) answer(ctx context.Context, in panelRequest) (panelView, error) 
 	view.Widgets, err = p.page(ctx, view.Page)
 	if errors.Is(err, store.ErrNotFound) {
 		// It was deleted, or the panel is from another version.
-		view.Page = pageCreators
+		view.Page, p.front, p.at = tabOf(view.Page), nil, ""
 		view.Widgets, err = p.page(ctx, view.Page)
 	}
 	if err != nil {
 		return panelView{}, err
 	}
-	view.Widgets = append([]widget{tabs(view.Page)}, view.Widgets...)
+	if p.at != "" {
+		view.Page = p.at
+	}
+	p.scene.show(p.lib, p.front)
+	pairs, err := p.lib.Store.DuplicatePairCounts(ctx)
+	if err != nil {
+		return panelView{}, err
+	}
+	view.Widgets = append([]widget{tabs(view.Page, pairs.Total)}, view.Widgets...)
 	counts, err := p.lib.Store.Counts(ctx)
 	if err != nil {
 		return panelView{}, err
 	}
 	jobs, err := p.lib.Store.ListActiveJobs(ctx)
-	view.Busy = counts.Downloading > 0 || len(jobs) > 0
+	view.Busy = p.busy || counts.Downloading > 0 || len(jobs) > 0
 	return view, err
 }
 
 const (
-	pageReview     = "review"
-	pageCreators   = "creators"    // creators/PART
-	pageCreator    = "creator"     // creator/ID/PART
-	pageEdit       = "edit"        // edit/ID of a creator
-	pageAddSource  = "add-source"  // add-source/ID of a creator
-	pageLink       = "link"        // link/ID of a creator
-	pageSource     = "source"      // source/ID
-	pageSourceSite = "source-site" // source-site/ID
+	pageReview        = "review"
+	pageDuplicates    = "duplicates"     // duplicates/ID of a pair
+	pageAllDuplicates = "all-duplicates" // all-duplicates/ID of a pair
+	pageRejected      = "rejected"       // rejected/copies has copies of others too
+	pageRejectedKind  = "rejected-kind"  // rejected-kind/PART/PLATFORM/TYPE/copies
+	pageCreators      = "creators"       // creators/PART
+	pageCreator       = "creator"        // creator/ID/PART
+	pageEdit          = "edit"           // edit/ID of a creator
+	pageAddSource     = "add-source"     // add-source/ID of a creator
+	pageLink          = "link"           // link/ID of a creator
+	pageSource        = "source"         // source/ID
+	pageSourceSite    = "source-site"    // source-site/ID
 )
 
 // split takes apart a page's or button's name, such as "creator/3" or
 // "creator/3/1". Numbers it does not have are 0.
 func split(name string) (kind string, id int64, part int) {
-	parts := append(strings.Split(name, "/"), "", "")
-	id, _ = strconv.ParseInt(parts[1], 10, 64)
-	part, _ = strconv.Atoi(parts[2])
-	return parts[0], id, part
+	id, _ = strconv.ParseInt(word(name, 1), 10, 64)
+	part, _ = strconv.Atoi(word(name, 2))
+	return word(name, 0), id, part
+}
+
+// word returns one part of a name, "" if it does not have that many.
+func word(name string, i int) string {
+	if parts := strings.Split(name, "/"); i < len(parts) {
+		return parts[i]
+	}
+	return ""
 }
 
 func join(kind string, id int64) string {
 	return kind + "/" + strconv.FormatInt(id, 10)
+}
+
+// look is a button that shows the user the n items in front.
+func look(n int) widget {
+	if n == 0 {
+		return text("The viewer has nothing to show here.")
+	}
+	return widget{
+		Kind: "look", Text: "Go to them", Value: axisWall, Look: new(wallLook(n)),
+		Hint: `To see them in front, open Catalog and choose the layout "sift".`,
+	}
 }
 
 // heading names the page and leads back to the one above it.
@@ -178,12 +218,31 @@ func heading(above, text string) widget {
 	return row(open("<", above), widget{Kind: "title", Text: short(text, maxTitleText)})
 }
 
-func tabs(page string) widget {
-	kind, _, _ := split(page)
-	review, creators := open("Review", pageReview), open("Creators", pageCreators)
-	review.On = kind == pageReview
-	creators.On = !review.On
-	return row(review, creators)
+// tabs leads to the main pages. pairs is how many duplicates wait.
+func tabs(page string, pairs int) widget {
+	duplicates := "Duplicates"
+	if pairs > 0 {
+		duplicates += " " + strconv.Itoa(pairs)
+	}
+	tabs := row(open("Review", pageReview), open(duplicates, pageDuplicates), open("Rejected", pageRejected), open("Creators", pageCreators))
+	for i, tab := range tabs.Items {
+		tabs.Items[i].On = tab.Open == tabOf(page)
+	}
+	return tabs
+}
+
+// tabOf returns the main page that a page belongs to.
+func tabOf(page string) string {
+	switch kind := word(page, 0); kind {
+	case pageReview, pageDuplicates, pageRejected:
+		return kind
+	case pageAllDuplicates:
+		return pageDuplicates
+	case pageRejectedKind:
+		return pageRejected
+	default:
+		return pageCreators
+	}
 }
 
 func (p *panel) page(ctx context.Context, name string) ([]widget, error) {
@@ -191,6 +250,14 @@ func (p *panel) page(ctx context.Context, name string) ([]widget, error) {
 	switch kind {
 	case pageReview:
 		return p.reviewPage(ctx)
+	case pageDuplicates:
+		return p.duplicatesPage(ctx, id)
+	case pageAllDuplicates:
+		return p.allDuplicatesPage(ctx, id)
+	case pageRejected:
+		return p.rejectedPage(ctx, word(name, 1))
+	case pageRejectedKind:
+		return p.rejectedKindPage(ctx, int(id), word(name, 2), word(name, 3), word(name, 4))
 	case pageCreators:
 		return p.creatorsPage(ctx, int(id))
 	case pageCreator:
@@ -217,6 +284,14 @@ func (p *panel) press(ctx context.Context, in panelRequest) (outcome, error) {
 		return p.pullAll(ctx)
 	case "pull-link":
 		return p.pullLink(ctx, id, in.Form)
+	case "keep_left", "keep_right", "keep_both", "reject_both":
+		return p.resolvePair(ctx, id, do, in.Form)
+	case "scan-duplicates":
+		return p.scanDuplicates(ctx, in.Form)
+	case "reject-copies":
+		return p.rejectCopies(ctx, in.Form)
+	case "clear-similar":
+		return p.clearSimilar(ctx)
 	case "add-creator":
 		return p.addCreator(ctx, in.Form)
 	case "edit-creator":
@@ -249,20 +324,20 @@ func part[T any](all []T, at, size int) ([]T, int) {
 	return all[at*size : min((at+1)*size, len(all))], at
 }
 
-// pager leads to the other parts of a long list. It returns nothing when the
-// page shows all of it.
-func pager(page string, at, size, total int) []widget {
+// pager leads to the other parts of a long list, whose pages have the given
+// names. It returns nothing when the page shows all of it.
+func pager(name func(part int) string, at, size, total int) []widget {
 	last := (total - 1) / size
 	if last <= 0 {
 		return nil
 	}
 	line := row()
 	if at > 0 {
-		line.Items = append(line.Items, open("<", join(page, int64(at-1))))
+		line.Items = append(line.Items, open("<", name(at-1)))
 	}
 	line.Items = append(line.Items, text(fmt.Sprintf("%d of %d", at+1, last+1)))
 	if at < last {
-		line.Items = append(line.Items, open(">", join(page, int64(at+1))))
+		line.Items = append(line.Items, open(">", name(at+1)))
 	}
 	return []widget{line}
 }

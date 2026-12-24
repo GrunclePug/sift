@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -120,7 +121,7 @@ func (p *Plugin) ingest(appCtx context.Context) sp.SourceHandler {
 			logger: p.logger,
 			seq:    seq,
 			items: func(ctx context.Context) ([]sp.SourceItem, int, error) {
-				return libraryItems(ctx, lib, c.Alias(), queue)
+				return p.items(ctx, lib, c.Alias(), queue)
 			},
 			send: func(ctx context.Context, batch sp.SourceItemsBatchParams) error {
 				batch.IngestID = in.IngestID
@@ -226,9 +227,23 @@ func (f *feed) update(ctx context.Context, first bool) error {
 	return nil
 }
 
-// libraryItems lists the approved library and, with queue, what waits for
-// review. It counts the items left out because they have nothing to show.
-func libraryItems(ctx context.Context, lib *app.App, alias string, queue bool) (items []sp.SourceItem, missing int, err error) {
+// items lists the approved library, with queue also what waits for review, and
+// what the panel's page puts in front. It counts the items left out because
+// they have nothing to show.
+func (p *Plugin) items(ctx context.Context, lib *app.App, alias string, queue bool) (items []sp.SourceItem, missing int, err error) {
+	front, previews := p.scene.now()
+	places := make(map[ref]int, len(front))
+	for i, at := range front {
+		places[at] = i + 1
+	}
+	add := func(at ref, item sp.SourceItem) {
+		if place := places[at]; place > 0 {
+			item.Facets[facetPlace] = strconv.Itoa(place)
+			delete(places, at)
+		}
+		items = append(items, item)
+	}
+
 	filter := store.ItemFilter{Statuses: []string{store.StatusApproved}, Sort: "id", Limit: readPage}
 	if queue {
 		filter.Statuses = append(filter.Statuses, store.StatusPending, store.StatusDownloading, store.StatusFailed)
@@ -240,16 +255,42 @@ func libraryItems(ctx context.Context, lib *app.App, alias string, queue bool) (
 		}
 		for _, item := range page {
 			if out, ok := sourceItem(lib.Manager, alias, item); ok {
-				items = append(items, out)
+				add(ref{item: item.ID}, out)
 			} else {
 				missing++
 			}
 		}
 		if len(page) < readPage {
-			return items, missing, nil
+			break
 		}
 		filter.AfterID = page[len(page)-1].ID
 	}
+
+	// What is left are rejected items, and queued ones without queue.
+	for _, at := range front {
+		if places[at] == 0 {
+			continue
+		}
+		if at.rejected > 0 {
+			rej, err := lib.Store.GetRejectedSource(ctx, at.rejected)
+			if err == nil {
+				add(at, rejectedItem(alias, rej, previews[at.rejected]))
+			} else if !errors.Is(err, store.ErrNotFound) {
+				return nil, 0, err
+			}
+			continue
+		}
+		item, err := lib.Store.GetItem(ctx, at.item)
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
+			return nil, 0, err
+		}
+		if err == nil && item.Status != store.StatusRejected {
+			if out, ok := sourceItem(lib.Manager, alias, item); ok {
+				add(at, out)
+			}
+		}
+	}
+	return items, missing, nil
 }
 
 func (p *Plugin) resolveStream(ctx context.Context, _ *sp.Context, in *sp.MediaResolveStreamParams) (*sp.MediaStream, error) {
@@ -257,8 +298,8 @@ func (p *Plugin) resolveStream(ctx context.Context, _ *sp.Context, in *sp.MediaR
 	if err != nil {
 		return nil, err
 	}
-	itemID, ok := itemID(in.ItemKey)
-	if !ok {
+	itemID, err := strconv.ParseInt(in.Handle, 10, 64)
+	if err != nil {
 		return nil, errors.New("not a sift item")
 	}
 	stream, err := lib.Manager.ResolveStream(ctx, itemID)

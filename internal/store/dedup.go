@@ -344,6 +344,11 @@ func (s *Store) GetDuplicatePair(ctx context.Context, id int64) (DuplicatePair, 
 	return slice[0], nil
 }
 
+// pairOrderSQL puts the surest matches first.
+const pairOrderSQL = `
+	ORDER BY CASE dp.match_kind WHEN 'exact' THEN 0 WHEN 'duplicate' THEN 1 ELSE 2 END ASC,
+	         dp.score DESC, dp.id ASC`
+
 // ListDuplicatePairs queries duplicate_pairs matching f, hydrated with full items and categories.
 func (s *Store) ListDuplicatePairs(ctx context.Context, f DuplicatePairFilter) ([]DuplicatePair, int, error) {
 	status := f.Status
@@ -388,9 +393,7 @@ func (s *Store) ListDuplicatePairs(ctx context.Context, f DuplicatePairFilter) (
 	qSQL := `
 		SELECT dp.id, dp.left_item_id, COALESCE(dp.right_item_id, 0), COALESCE(dp.right_rejected_id, 0),
 		       dp.score, dp.reason, dp.match_kind, dp.status, dp.created_at, dp.updated_at ` +
-		fromSQL + whereSQL + `
-		ORDER BY CASE dp.match_kind WHEN 'exact' THEN 0 WHEN 'duplicate' THEN 1 ELSE 2 END ASC,
-		         dp.score DESC, dp.id ASC`
+		fromSQL + whereSQL + pairOrderSQL
 
 	qArgs := slices.Clone(args)
 	if f.Limit > 0 {
@@ -422,6 +425,28 @@ func (s *Store) ListDuplicatePairs(ctx context.Context, f DuplicatePairFilter) (
 		}
 	}
 	return pairs, total, nil
+}
+
+// OpenPairs returns the IDs of the pairs that wait for a decision, in the order
+// of ListDuplicatePairs.
+func (s *Store) OpenPairs(ctx context.Context) ([]int64, error) {
+	rows, err := s.read.QueryContext(ctx, `
+		SELECT dp.id FROM duplicate_pairs dp
+		JOIN items li ON li.id = dp.left_item_id
+		WHERE dp.status = ?`+pairOrderSQL, DupStatusOpen)
+	if err != nil {
+		return nil, fmt.Errorf("list open pairs: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
 }
 
 // DuplicatePairCounts returns open pair counts split by kind and scope for filter tabs.

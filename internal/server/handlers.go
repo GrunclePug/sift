@@ -217,36 +217,10 @@ func (s *Server) handleReplaceItem(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleRejectDuplicates(w http.ResponseWriter, r *http.Request) {
 	_ = r.ParseForm()
 	retURL := safeReturnPath(r.FormValue("return_to"), "/duplicates")
-	pairs, _, err := s.store.ListDuplicatePairs(r.Context(), store.DuplicatePairFilter{
-		Status:    store.DupStatusOpen,
-		MatchKind: store.DupMatchDuplicate,
-		Scope:     "queue",
-		CreatorID: parseInt64(r.FormValue("creator")),
-		Limit:     1000,
-	})
+	rejected, err := s.manager.RejectIncomingDuplicates(r.Context(), parseInt64(r.FormValue("creator")))
 	if err != nil {
 		redirectWith(w, r, retURL, "", err.Error())
 		return
-	}
-	rejected := 0
-	for _, p := range pairs {
-		if p.LeftItem == nil {
-			continue
-		}
-		action := ""
-		switch {
-		case p.RightRejected != nil && p.LeftItem.Undecided():
-			action = "keep_right"
-		case p.RightItem != nil && p.LeftItem.Status == store.StatusApproved && p.RightItem.Undecided():
-			action = "keep_left"
-		case p.RightItem != nil && p.RightItem.Status == store.StatusApproved && p.LeftItem.Undecided():
-			action = "keep_right"
-		default:
-			continue
-		}
-		if _, err := s.manager.ResolveDuplicatePair(r.Context(), p.ID, action, p.State()); err == nil {
-			rejected++
-		}
 	}
 	redirectWith(w, r, retURL, fmt.Sprintf("Rejected %d incoming duplicate(s) already matched in your library/rejected list", rejected), "")
 }

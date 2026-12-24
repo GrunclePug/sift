@@ -24,8 +24,15 @@ const IDLE_REFRESH: f32 = 10.;
 const CHANGED_REFRESH: f32 = 0.5;
 
 /// A second click confirms from the first of these seconds, so that a
-/// double-click does not, until the second.
+/// double-click does not, until the second. A new page takes no decisions
+/// before the first either.
 const CONFIRM_FROM: f32 = 0.5;
+
+/// Seconds after which the items have moved for a new page.
+const ARRANGED: f32 = 1.5;
+
+/// The first tick after something includes at most this much time from before.
+const TICK: f32 = 0.2;
 const CONFIRM_UNTIL: f32 = 6.;
 
 /// Seconds after which buttons show that sift is still busy with the last one.
@@ -46,6 +53,14 @@ struct View {
     saved: bool,
 }
 
+impl View {
+    /// The hidden values, which tell sift what the user saw.
+    fn facts(&self) -> Vec<&str> {
+        let hidden = self.widgets.iter().filter(|w| w.kind == "hidden");
+        hidden.map(|w| w.value.as_str()).collect()
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(crate = "spatial_viewer_sdk::json::serde", default)]
 struct Widget {
@@ -63,6 +78,7 @@ struct Widget {
     action: String,
     confirm: String,
     items: Vec<Widget>,
+    look: [f32; 4],
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
@@ -88,12 +104,25 @@ pub enum Command {
     Ask(String),
     /// Run this action on the selected items.
     Act(String),
+    /// Move the camera to see this far around a point.
+    Look([f32; 3], f32),
 }
 
 #[derive(Debug, PartialEq)]
 pub struct Notice {
     pub text: String,
     pub is_error: bool,
+}
+
+/// What the viewer shows next to the panel.
+#[derive(Clone, Debug, Default)]
+pub struct Scene {
+    pub total: u32,
+    /// The corners of the space that the items take up.
+    pub bounds: Option<([f32; 3], [f32; 3])>,
+    pub axes: Vec<String>,
+    pub selected: Vec<String>,
+    pub selected_count: u32,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -112,11 +141,13 @@ pub struct Panel {
     /// The last request came from a click, and others wait for its answer.
     working: bool,
     since_request: f32,
+    /// Seconds since another page came up.
+    since_moved: f32,
+    /// The items have moved since then.
+    arranged: bool,
     action: Option<u64>,
     stale: bool,
-    total_points: u32,
-    selected: Vec<String>,
-    selected_count: u32,
+    scene: Scene,
 }
 
 /// The body of a reply from sift, or why there is none.
@@ -130,12 +161,13 @@ pub fn reply(status: u16, body: String) -> Result<String, String> {
 
 impl Panel {
     pub fn selected(&self) -> &[String] {
-        &self.selected
+        &self.scene.selected
     }
 
     /// Passes time and returns the request to send, if it is time for one.
     pub fn tick(&mut self, seconds: f32) -> Option<Command> {
         self.since_request += seconds;
+        self.since_moved += seconds;
         if let Some((_, waited)) = &mut self.armed {
             let so_far = waited.map_or(0., |waited| waited + seconds);
             *waited = Some(so_far);
@@ -214,8 +246,14 @@ impl Panel {
         match result.and_then(|body| json::parse::<View>(&body)) {
             Ok(mut view) => {
                 let moved = self.page() != view.page;
-                if moved {
+                // What a second click confirms is what the page said at the first.
+                let old = self.view.as_ref();
+                if moved || old.is_none_or(|old| old.facts() != view.facts()) {
                     self.armed = None;
+                }
+                if moved {
+                    self.since_moved = -TICK;
+                    self.arranged = false;
                     self.edits.clear();
                 } else if view.saved {
                     let sent = &self.sent;
@@ -242,15 +280,21 @@ impl Panel {
         }
     }
 
-    pub fn scene(&mut self, total: u32, selected_count: u32, selected: Vec<String>) {
-        self.stale |= self.total_points != total;
-        self.total_points = total;
-        self.selected_count = selected_count;
-        self.selected = selected;
+    pub fn scene(&mut self, scene: Scene) {
+        let arranged = self.scene.bounds != scene.bounds;
+        self.arranged |= arranged;
+        self.stale |= arranged || self.scene.total != scene.total;
+        self.scene = scene;
     }
 
     fn can_act(&self) -> bool {
-        self.action.is_none() && (1..=MAX_SELECTED).contains(&self.selected_count)
+        self.action.is_none() && (1..=MAX_SELECTED).contains(&self.scene.selected_count)
+    }
+
+    /// Whether the items stand where the page wants them. If they did not have
+    /// to move, only time tells.
+    fn can_look(&self) -> bool {
+        self.scene.bounds.is_some() && (self.arranged || self.since_moved >= ARRANGED)
     }
 
     /// What clicking a button does. The first click on one that asks for a
@@ -262,6 +306,10 @@ impl Panel {
         }
         let widget = self.find(node)?;
         if !widget.action.is_empty() && !self.can_act() {
+            return None;
+        }
+        // The second half of a double-click is not meant for this page.
+        if !widget.work.is_empty() && self.since_moved < CONFIRM_FROM {
             return None;
         }
         if !widget.confirm.is_empty() {
@@ -276,6 +324,14 @@ impl Panel {
                     return None;
                 }
             }
+        }
+        if widget.kind == "look" {
+            if !self.can_look() {
+                return None;
+            }
+            let [x, down, z, radius] = widget.look;
+            let (_, [_, top, _]) = self.scene.bounds?;
+            return Some(Command::Look([x, top - down, z], radius));
         }
         if !widget.action.is_empty() {
             Some(Command::Act(widget.action))
@@ -342,7 +398,9 @@ impl Panel {
             && self.edits == other.edits
             && self.armed.map(|(id, _)| id) == other.armed.map(|(id, _)| id)
             && self.slow() == other.slow()
-            && self.selected_count == other.selected_count
+            && self.scene.selected_count == other.scene.selected_count
+            && self.scene.axes == other.scene.axes
+            && self.can_look() == other.can_look()
             && self.action.is_some() == other.action.is_some()
     }
 
@@ -433,7 +491,7 @@ impl<'a> Page<'a> {
                 self.add_all(id, &widget.items);
             }
             "selection" => {
-                let count = self.panel.selected_count;
+                let count = self.panel.scene.selected_count;
                 let about = match count {
                     0 => text.clone(),
                     1 => "1 item selected".to_owned(),
@@ -452,6 +510,19 @@ impl<'a> Page<'a> {
                 self.add_all(buttons, &widget.items);
             }
             "button" => self.button(id, within, widget),
+            // Only the layout that names its axis like this has that place.
+            "look" if self.panel.scene.axes.contains(&widget.value) => {
+                self.button(id, within, widget);
+            }
+            "look" => {
+                self.ui.text(
+                    id,
+                    within,
+                    &widget.hint,
+                    UiTextRole::Body,
+                    UiTone::Secondary,
+                );
+            }
             "toggle" => {
                 self.shown.insert(id, widget);
                 let on = !self.panel.value(widget).is_empty();
@@ -489,7 +560,9 @@ impl<'a> Page<'a> {
         self.shown.insert(id, widget);
         let armed = self.panel.armed.is_some_and(|(armed, _)| armed == id);
         let label = if armed { &widget.confirm } else { &widget.text };
-        let enabled = !self.panel.slow() && (widget.action.is_empty() || self.panel.can_act());
+        let enabled = !self.panel.slow()
+            && (widget.action.is_empty() || self.panel.can_act())
+            && (widget.kind != "look" || self.panel.can_look());
         self.ui.button(
             id,
             within,
@@ -517,6 +590,7 @@ mod tests {
         let mut panel = Panel::default();
         let view = json!({"page": page, "widgets": widgets});
         assert_eq!(answer(&mut panel, false, &view), None);
+        panel.since_moved = CONFIRM_FROM;
         panel
     }
 
@@ -548,10 +622,20 @@ mod tests {
         *found.unwrap_or_else(|| panic!("no {name}")).0
     }
 
+    fn selection(count: u32) -> Scene {
+        Scene {
+            total: 100,
+            selected: vec![String::new(); count.min(MAX_SELECTED) as usize],
+            selected_count: count,
+            ..Scene::default()
+        }
+    }
+
     fn click(panel: &mut Panel, name: &str) -> Option<Value> {
         match panel.clicked(node(panel, name))? {
             Command::Ask(body) => Some(json::parse(&body).unwrap()),
             Command::Act(action) => Some(action.into()),
+            Command::Look(at, radius) => Some(json!([at, radius])),
         }
     }
 
@@ -684,6 +768,29 @@ mod tests {
     }
 
     #[test]
+    fn asks_again_when_the_pair_changed() {
+        let page = |seen: &str| {
+            json!({"page": "duplicates/1", "widgets": [
+                {"kind": "hidden", "name": "seen", "value": seen},
+                {"kind": "button", "text": "Keep left", "do": "keep_left/1", "confirm": "Delete right?"},
+            ]})
+        };
+        let mut panel = Panel::default();
+        answer(&mut panel, false, &page("pending"));
+        assert_eq!(click(&mut panel, "Keep left"), None);
+        assert_eq!(texts(&panel), ["Keep left"], "a double-click decides");
+        panel.tick(CONFIRM_FROM);
+        assert_eq!(click(&mut panel, "Keep left"), None);
+        assert_eq!(texts(&panel), ["Keep left"], "time from before counts");
+        panel.tick(TICK);
+        for (seen, armed) in [("pending", true), ("approved", false)] {
+            assert_eq!(click(&mut panel, "Keep left"), None);
+            answer(&mut panel, false, &page(seen));
+            assert_eq!(texts(&panel) == ["*Delete right?*"], armed, "{seen}");
+        }
+    }
+
+    #[test]
     fn waits_for_the_answer_to_a_click() {
         let button = json!([{"kind": "button", "text": "Pull", "do": "pull"}]);
         let mut panel = showing("review", button);
@@ -710,7 +817,7 @@ mod tests {
         );
         assert_eq!(texts(&panel), ["Select items.", "-Approve"]);
         assert_eq!(click(&mut panel, "Approve"), None);
-        panel.scene(10, 2, vec!["pt:1".into(), "pt:2".into()]);
+        panel.scene(selection(2));
         assert_eq!(texts(&panel), ["2 items selected", "Approve"]);
         assert_eq!(
             click(&mut panel, "Approve"),
@@ -722,8 +829,33 @@ mod tests {
         assert_eq!(click(&mut panel, "Approve"), None, "another one finished");
         panel.action_finished(7);
         assert!(click(&mut panel, "Approve").is_some());
-        panel.scene(100, 65, vec![String::new(); 64]);
+        panel.scene(selection(65));
         assert_eq!(click(&mut panel, "Approve"), None);
+    }
+
+    #[test]
+    fn leads_to_a_place_in_the_scene() {
+        let mut panel = showing(
+            "duplicates",
+            json!([{"kind": "look", "text": "Go to them", "value": "To decide",
+                "hint": "Choose the layout.", "look": [1.5, 0.5, 0., 2.]}]),
+        );
+        assert_eq!(texts(&panel), ["Choose the layout."]);
+        panel.scene(Scene {
+            axes: vec!["To decide".into()],
+            bounds: Some(([0.; 3], [4.; 3])),
+            ..Scene::default()
+        });
+        assert_eq!(texts(&panel), ["Go to them"]);
+        panel.arranged = false;
+        assert_eq!(texts(&panel), ["-Go to them"], "it leads to the old place");
+        assert_eq!(click(&mut panel, "Go to them"), None);
+        panel.tick(ARRANGED);
+        assert_eq!(
+            click(&mut panel, "Go to them"),
+            Some(json!([[1.5, 3.5, 0.], 2.]))
+        );
+        assert!(panel.tick(CHANGED_REFRESH).is_some(), "items moved");
     }
 
     #[test]
@@ -743,10 +875,16 @@ mod tests {
         assert!(panel.tick(BUSY_REFRESH).is_some());
 
         answer(&mut panel, false, &quiet);
-        panel.scene(5, 0, vec![]);
+        panel.scene(Scene {
+            total: 5,
+            ..Scene::default()
+        });
         assert!(panel.tick(CHANGED_REFRESH).is_some(), "items came or went");
         answer(&mut panel, false, &quiet);
-        panel.scene(5, 0, vec![]);
+        panel.scene(Scene {
+            total: 5,
+            ..Scene::default()
+        });
         assert_eq!(panel.tick(CHANGED_REFRESH), None);
     }
 

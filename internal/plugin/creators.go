@@ -42,7 +42,7 @@ func (p *panel) creatorsPage(ctx context.Context, at int) ([]widget, error) {
 		}
 		page = append(page, row(open(short(creator.Name, maxNameText), join(pageCreator, creator.ID)), text(about)))
 	}
-	page = append(page, pager(pageCreators, at, shownCreators, len(creators))...)
+	page = append(page, pager(func(at int) string { return join(pageCreators, int64(at)) }, at, shownCreators, len(creators))...)
 	name := field("name", "New creator", "", "Name")
 	name.Do = "add-creator"
 	return append(page, divider(), name, button("Add creator", "add-creator")), nil
@@ -77,7 +77,7 @@ func (p *panel) creatorPage(ctx context.Context, id int64, at int) ([]widget, er
 		}
 		page = append(page, line)
 	}
-	return append(page, pager(join(pageCreator, id), at, shownSources, len(creator.Sources))...), nil
+	return append(page, pager(func(at int) string { return join(join(pageCreator, id), int64(at)) }, at, shownSources, len(creator.Sources))...), nil
 }
 
 func (p *panel) linkPage(ctx context.Context, creatorID int64) ([]widget, error) {

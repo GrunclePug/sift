@@ -47,6 +47,8 @@ type Plugin struct {
 	opened chan struct{} // closed once lib is set
 	lib    *app.App
 
+	scene *scene
+
 	mu      sync.Mutex
 	openErr error
 	webErr  error
@@ -67,7 +69,7 @@ func serve(ctx context.Context, conn net.Conn, cfg config.Config, version string
 	defer cancel()
 	defer context.AfterFunc(ctx, func() { _ = conn.Close() })()
 
-	p := &Plugin{cfg: cfg, version: version, logger: logger, opened: make(chan struct{})}
+	p := &Plugin{cfg: cfg, version: version, logger: logger, opened: make(chan struct{}), scene: newScene(ctx, cfg.MediaDir, logger)}
 	var opening sync.WaitGroup
 	opening.Go(func() { p.open(ctx) })
 
@@ -80,7 +82,7 @@ func serve(ctx context.Context, conn net.Conn, cfg config.Config, version string
 	if p.lib != nil {
 		closeCtx, done := context.WithTimeout(context.Background(), closeGrace)
 		defer done()
-		err = errors.Join(err, p.lib.Close(closeCtx))
+		err = errors.Join(err, p.scene.close(), p.lib.Close(closeCtx))
 	}
 	return err
 }
@@ -93,6 +95,7 @@ func (p *Plugin) register(ctx context.Context) *sp.Plugin {
 	plug.HandleSourceSchema(p.sourceSchema)
 	plug.HandleSourceValidate(p.sourceValidate)
 	plug.HandleMediaResolveStream(p.resolveStream)
+	plug.HandleLayout(layoutID, "sift", p.arrange)
 	plug.HandleMethod("http.handle", p.handleHTTP)
 	plug.HandleHealth(p.health)
 	for _, action := range p.actions() {
