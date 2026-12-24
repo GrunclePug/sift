@@ -462,6 +462,7 @@ func (s *Store) CreateCategory(ctx context.Context, name, color string) (Categor
 
 // UpdateCategory renames or recolors a category.
 func (s *Store) UpdateCategory(ctx context.Context, id int64, name, color string) error {
+	defer s.itemsChanged()
 	name = strings.TrimSpace(name)
 	if name == "" {
 		return errors.New("category name is required")

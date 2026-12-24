@@ -78,6 +78,9 @@ type Manager struct {
 	previewInflight map[string]chan struct{}
 }
 
+// ErrDecided reports an item that no longer waits for review.
+var ErrDecided = errors.New("item was already decided")
+
 // NewManager creates a Manager ready to be started with Start(ctx).
 func NewManager(st *store.Store, cfg config.Config, logger *slog.Logger) *Manager {
 	return &Manager{
@@ -237,9 +240,25 @@ func (m *Manager) EnqueueSingleURL(ctx context.Context, creatorID int64, rawURL 
 // Otherwise (hybrid deferred video), it marks the item downloading and dispatches
 // a background download job.
 func (m *Manager) ApproveItem(ctx context.Context, itemID int64, categoryIDs []int64, replaceCats bool) (store.Item, error) {
+	claimed, err := m.claimItem(itemID)
+	if err != nil {
+		return store.Item{}, err
+	}
+	if !claimed {
+		return m.store.GetItem(ctx, itemID)
+	}
+	downloading := false
+	defer func() {
+		if !downloading {
+			m.clearActiveItem(itemID)
+		}
+	}()
 	item, err := m.store.GetItem(ctx, itemID)
 	if err != nil {
 		return store.Item{}, err
+	}
+	if item.Status == store.StatusRejected {
+		return store.Item{}, ErrDecided
 	}
 	if item.Status == store.StatusApproved {
 		if replaceCats {
@@ -261,34 +280,20 @@ func (m *Manager) ApproveItem(ctx context.Context, itemID int64, categoryIDs []i
 	}
 
 	// Deferred download path (hybrid videos or retry after failure).
-	m.mu.Lock()
-	if m.closed {
-		m.mu.Unlock()
-		return store.Item{}, errors.New("worker pool is stopping")
-	}
-	if m.activeItems[itemID] {
-		m.mu.Unlock()
-		return m.store.GetItem(ctx, itemID)
-	}
-	m.activeItems[itemID] = true
-	m.mu.Unlock()
-
 	if err := m.store.MarkItemDownloading(ctx, itemID, categoryIDs, replaceCats); err != nil {
-		m.clearActiveItem(itemID)
 		return store.Item{}, err
 	}
 	jobID, err := m.store.CreateJob(ctx, store.JobKindDownload, item.CreatorID, item.SourceID, item.ID, fmt.Sprintf("Download %s", item.Title))
 	if err != nil {
-		m.clearActiveItem(itemID)
 		_ = m.store.MarkItemFailed(ctx, itemID, err.Error())
 		return store.Item{}, err
 	}
 	if err := m.enqueue(workerTask{kind: taskDownloadItem, jobID: jobID, itemID: itemID}); err != nil {
-		m.clearActiveItem(itemID)
 		_ = m.store.MarkItemFailed(ctx, itemID, err.Error())
 		_ = m.store.FinishJob(ctx, jobID, store.JobFailed, 0, 0, 0, "Failed to enqueue download", err.Error())
 		return store.Item{}, err
 	}
+	downloading = true
 	return m.store.GetItem(ctx, itemID)
 }
 
@@ -330,6 +335,26 @@ func (m *Manager) ReplaceDuplicateItem(ctx context.Context, itemID int64, catego
 		return m.ApproveItem(ctx, itemID, categoryIDs, replaceCats)
 	}
 
+	claimed, err := m.claimItem(itemID)
+	if err != nil {
+		return store.Item{}, err
+	}
+	if !claimed {
+		return m.store.GetItem(ctx, itemID)
+	}
+	downloading := false
+	defer func() {
+		if !downloading {
+			m.clearActiveItem(itemID)
+		}
+	}()
+	if item, err = m.store.GetItem(ctx, itemID); err != nil {
+		return store.Item{}, err
+	}
+	if item.Status == store.StatusApproved || item.Status == store.StatusRejected {
+		return store.Item{}, ErrDecided
+	}
+
 	mergedCats := categoryIDs
 	if !replaceCats {
 		seen := make(map[int64]bool)
@@ -363,34 +388,20 @@ func (m *Manager) ReplaceDuplicateItem(ctx context.Context, itemID int64, catego
 	}
 
 	// Deferred download path: retire oldItem only once download succeeds.
-	m.mu.Lock()
-	if m.closed {
-		m.mu.Unlock()
-		return store.Item{}, errors.New("worker pool is stopping")
-	}
-	if m.activeItems[itemID] {
-		m.mu.Unlock()
-		return m.store.GetItem(ctx, itemID)
-	}
-	m.activeItems[itemID] = true
-	m.mu.Unlock()
-
 	if err := m.store.MarkItemDownloading(ctx, itemID, mergedCats, replaceCats); err != nil {
-		m.clearActiveItem(itemID)
 		return store.Item{}, err
 	}
 	jobID, err := m.store.CreateJob(ctx, store.JobKindDownload, item.CreatorID, item.SourceID, item.ID, fmt.Sprintf("Download replacement %s", item.Title))
 	if err != nil {
-		m.clearActiveItem(itemID)
 		_ = m.store.MarkItemFailed(ctx, itemID, err.Error())
 		return store.Item{}, err
 	}
 	if err := m.enqueue(workerTask{kind: taskDownloadItem, jobID: jobID, itemID: itemID, replaceItemID: oldItem.ID}); err != nil {
-		m.clearActiveItem(itemID)
 		_ = m.store.MarkItemFailed(ctx, itemID, err.Error())
 		_ = m.store.FinishJob(ctx, jobID, store.JobFailed, 0, 0, 0, "Failed to enqueue replacement download", err.Error())
 		return store.Item{}, err
 	}
+	downloading = true
 	return m.store.GetItem(ctx, itemID)
 }
 
@@ -411,6 +422,28 @@ func (m *Manager) retireReplacedItem(ctx context.Context, oldItem store.Item, re
 	if cleanup, err := m.store.DeleteItem(ctx, oldItem.ID); err == nil {
 		m.cleanupFiles(cleanup)
 	}
+}
+
+// RejectQueued rejects an item that waits for review. Unlike RejectItem, it
+// leaves alone an item that was approved, or is being approved, in the
+// meantime, and returns ErrDecided.
+func (m *Manager) RejectQueued(ctx context.Context, itemID int64) error {
+	claimed, err := m.claimItem(itemID)
+	if err != nil {
+		return err
+	}
+	if !claimed {
+		return ErrDecided
+	}
+	defer m.clearActiveItem(itemID)
+	item, err := m.store.GetItem(ctx, itemID)
+	if err != nil {
+		return err
+	}
+	if item.Status != store.StatusPending && item.Status != store.StatusFailed {
+		return ErrDecided
+	}
+	return m.RejectItem(ctx, itemID)
 }
 
 // RejectItem tombstones the item in rejected_sources and deletes any local files.
@@ -467,6 +500,21 @@ func (m *Manager) clearActiveSource(id int64) {
 	m.mu.Lock()
 	delete(m.activeSources, id)
 	m.mu.Unlock()
+}
+
+// claimItem reserves an item for one decision at a time. It reports false when
+// another decision or a download has it. clearActiveItem releases it.
+func (m *Manager) claimItem(id int64) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.closed {
+		return false, errors.New("worker pool is stopping")
+	}
+	if m.activeItems[id] {
+		return false, nil
+	}
+	m.activeItems[id] = true
+	return true, nil
 }
 
 func (m *Manager) clearActiveItem(id int64) {

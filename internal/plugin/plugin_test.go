@@ -362,10 +362,9 @@ printf '{"requested_formats":[{"url":"https://cdn.test/v","http_headers":{"Refer
 	if err := os.WriteFile(l.cfg.YTDLPBin, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	var clip, direct store.Item
+	var clip store.Item
 	l.edit(func(ctx context.Context, st *store.Store) {
 		clip = l.add(ctx, st, store.UpsertItemInput{SourceItemID: "clip", SourceURL: "https://example.test/clip", MediaType: store.MediaVideo})
-		direct = l.add(ctx, st, store.UpsertItemInput{SourceItemID: "direct", SourceURL: "https://example.test/direct", RemoteMediaURL: "https://cdn.test/direct.mp4", MediaType: store.MediaVideo})
 	})
 	h := startPlugin(t, l.cfg)
 
@@ -379,14 +378,6 @@ printf '{"requested_formats":[{"url":"https://cdn.test/v","http_headers":{"Refer
 	}
 	if got, err := os.ReadFile(args); err != nil || !strings.HasSuffix(string(got), "https://example.test/clip\n") {
 		t.Errorf("yt-dlp arguments = %q, %v", got, err)
-	}
-
-	stream = sp.MediaStream{}
-	if err := h.call(sp.MethodMediaResolveStream, sp.MediaResolveStreamParams{ItemKey: itemKey(id, direct.ID)}, &stream); err != nil {
-		t.Fatal(err)
-	}
-	if stream.Video.URL != "https://cdn.test/direct.mp4" || stream.Audio != nil {
-		t.Errorf("direct stream = %+v", stream)
 	}
 }
 

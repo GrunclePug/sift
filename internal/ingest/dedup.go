@@ -266,6 +266,14 @@ func (m *Manager) resolveKeepOne(ctx context.Context, pair store.DuplicatePair, 
 	if keep.StagedPath != "" {
 		if stagedAbs, err := media.ResolveContained(m.cfg.MediaDir, keep.StagedPath); err == nil {
 			if _, stErr := os.Stat(stagedAbs); stErr == nil {
+				claimed, err := m.claimItem(keep.ID)
+				if err != nil {
+					return ResolveResult{}, err
+				}
+				if !claimed {
+					return ResolveResult{}, ErrDecided
+				}
+				defer m.clearActiveItem(keep.ID)
 				approved, err := m.finalizeLocalFile(ctx, *keep, stagedAbs, "", mergedCats, len(mergedCats) > 0)
 				if err != nil {
 					return ResolveResult{}, err

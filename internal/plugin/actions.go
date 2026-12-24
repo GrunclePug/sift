@@ -9,6 +9,7 @@ import (
 	sp "github.com/poipoi300/Mixed-Media-Spatial-Renderer/viewer/sdk/go"
 
 	"github.com/grunclepug/sift/internal/app"
+	"github.com/grunclepug/sift/internal/ingest"
 	"github.com/grunclepug/sift/internal/store"
 )
 
@@ -56,7 +57,7 @@ func (p *Plugin) approve(ctx context.Context, _ *sp.Context, in *sp.ActionExecut
 
 func (p *Plugin) reject(ctx context.Context, _ *sp.Context, in *sp.ActionExecuteParams) (*sp.ActionExecuteResult, error) {
 	return p.review(ctx, in.ItemKeys, func(ctx context.Context, lib *app.App, id int64) (string, error) {
-		return "rejected", lib.Manager.RejectItem(ctx, id)
+		return "rejected", lib.Manager.RejectQueued(ctx, id)
 	})
 }
 
@@ -102,6 +103,9 @@ func (p *Plugin) review(ctx context.Context, keys []string, decide func(context.
 		}
 		// Stopping halfway would leave a moved file the database does not know.
 		outcome, err := decide(context.WithoutCancel(ctx), lib, id)
+		if errors.Is(err, ingest.ErrDecided) {
+			outcome, err = "already decided", nil
+		}
 		if err != nil {
 			p.logger.Warn("review item", "item", id, "err", err)
 			failure = err

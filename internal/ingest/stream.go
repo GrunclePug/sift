@@ -6,8 +6,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"os/exec"
+	"time"
 
 	"github.com/grunclepug/sift/internal/config"
 	"github.com/grunclepug/sift/internal/media"
@@ -41,12 +43,33 @@ func (m *Manager) ResolveStream(ctx context.Context, itemID int64) (Stream, erro
 		return Stream{}, errors.New("item is not a video")
 	}
 	if isDirectVideoURL(item.RemoteMediaURL, item.SourceURL) {
-		return Stream{Video: StreamInput{
-			URL:     item.RemoteMediaURL,
-			Headers: map[string]string{"Referer": item.SourceURL},
-		}}, nil
+		direct := StreamInput{URL: item.RemoteMediaURL, Headers: map[string]string{"Referer": item.SourceURL}}
+		if m.playable(ctx, direct) {
+			return Stream{Video: direct}, nil
+		}
+		// Such links expire while an item waits. Its page has a fresh one.
 	}
 	return resolveStreamYTDLP(ctx, m.cfg, m.itemSource(ctx, item), videoPageURL(item))
+}
+
+// playable reports whether in's server still serves it.
+func (m *Manager) playable(ctx context.Context, in StreamInput) bool {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, in.URL, nil)
+	if err != nil {
+		return false
+	}
+	req.Header.Set("Range", "bytes=0-0")
+	for name, value := range in.Headers {
+		req.Header.Set(name, value)
+	}
+	resp, err := m.httpClient.Do(req)
+	if err != nil {
+		return false
+	}
+	_ = resp.Body.Close()
+	return resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusPartialContent
 }
 
 // LocalFile returns the path of an item's media file, or "" if there is none.
@@ -75,9 +98,10 @@ func (m *Manager) existingFile(rels ...string) string {
 func resolveStreamYTDLP(ctx context.Context, cfg config.Config, src store.Source, targetURL string) (Stream, error) {
 	args := []string{"--dump-json", "--no-playlist", "--no-warnings", "-f", streamFormat(effectiveMaxHeight(cfg.MaxVideoHeight, src.MaxVideoHeight))}
 	args = appendCookieArgs(args, cfg, src, true)
-	args = append(args, targetURL)
+	args = append(args, "--", targetURL)
 
 	cmd := exec.CommandContext(ctx, cfg.YTDLPBin, args...)
+	cmd.WaitDelay = 3 * time.Second
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr

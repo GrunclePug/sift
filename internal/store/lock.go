@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"path/filepath"
 
 	"github.com/grunclepug/rig/flock"
 )
@@ -23,6 +24,10 @@ func Lock(path string) (*flock.Lock, error) {
 		if file, err = url.PathUnescape(dsn.Opaque); err != nil {
 			return nil, fmt.Errorf("decode sqlite URI path: %w", err)
 		}
+	}
+	// One database has one lock, whatever link it is opened through.
+	if resolved, err := filepath.EvalSymlinks(file); err == nil {
+		file = resolved
 	}
 	lock, err := flock.Acquire(file + ".lock")
 	if errors.Is(err, flock.ErrBusy) {

@@ -643,6 +643,11 @@ func TestSubscribeAndPaging(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	category, err := st.CreateCategory(ctx, "Old", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+
 	changes, unsubscribe := st.Subscribe()
 	changed := func() bool {
 		select {
@@ -673,6 +678,7 @@ func TestSubscribeAndPaging(t *testing.T) {
 		{"download", func() error { return st.MarkItemDownloading(ctx, ids[0], nil, false) }},
 		{"failure", func() error { return st.MarkItemFailed(ctx, ids[0], "gone") }},
 		{"reject", func() error { _, err := st.RejectItem(ctx, ids[0]); return err }},
+		{"category", func() error { return st.UpdateCategory(ctx, category.ID, "New", "") }},
 	} {
 		if err := step.change(); err != nil {
 			t.Fatalf("%s: %v", step.name, err)
@@ -703,6 +709,16 @@ func TestLock(t *testing.T) {
 	}
 	if _, err := Lock("file:" + path); !errors.Is(err, ErrInUse) {
 		t.Errorf("second lock = %v, want ErrInUse", err)
+	}
+	link := filepath.Join(t.TempDir(), "link.db")
+	if err := os.WriteFile(path, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(path, link); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Lock(link); !errors.Is(err, ErrInUse) {
+		t.Errorf("lock through a link = %v, want ErrInUse", err)
 	}
 	if err := lock.Close(); err != nil {
 		t.Fatal(err)

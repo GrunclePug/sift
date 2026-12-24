@@ -30,7 +30,7 @@ func sourceItem(mgr *ingest.Manager, alias string, item store.Item) (sp.SourceIt
 		Caps:        []string{capItem},
 		Facets: map[string]any{
 			"std.source":    "Sift",
-			"std.hierarchy": []string{item.CreatorName, platformLabel(item.Platform), views.MediaTypeLabel(item.MediaType)},
+			"std.hierarchy": []string{folderName(item.CreatorName), platformLabel(item.Platform), views.MediaTypeLabel(item.MediaType)},
 			"sift.creator":  item.CreatorName,
 			"sift.platform": platformLabel(item.Platform),
 			"sift.type":     views.MediaTypeLabel(item.MediaType),
@@ -110,9 +110,13 @@ func itemID(key string) (int64, bool) {
 	return id, err == nil && id > 0
 }
 
-// platformLabel avoids " / ", which the viewer's layouts read as a separator.
 func platformLabel(platform string) string {
-	return strings.ReplaceAll(views.PlatformLabel(platform), " / ", "/")
+	return folderName(views.PlatformLabel(platform))
+}
+
+// folderName avoids " / ", which the viewer's layouts read as a separator.
+func folderName(name string) string {
+	return strings.ReplaceAll(name, " / ", "/")
 }
 
 func statusLabel(status string) string {

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -116,7 +117,8 @@ func (p *Plugin) ingest(appCtx context.Context) sp.SourceHandler {
 		}
 
 		f := &feed{
-			seq: seq,
+			logger: p.logger,
+			seq:    seq,
 			items: func(ctx context.Context) ([]sp.SourceItem, int, error) {
 				return libraryItems(ctx, lib, c.Alias(), queue)
 			},
@@ -144,9 +146,10 @@ func (p *Plugin) ingest(appCtx context.Context) sp.SourceHandler {
 
 // feed keeps one of the host's copies of the library current.
 type feed struct {
-	items func(context.Context) (items []sp.SourceItem, missing int, err error)
-	send  func(context.Context, sp.SourceItemsBatchParams) error
-	seq   uint64
+	logger *slog.Logger
+	items  func(context.Context) (items []sp.SourceItem, missing int, err error)
+	send   func(context.Context, sp.SourceItemsBatchParams) error
+	seq    uint64
 	// sent holds a digest of each item as the host last got it, by key.
 	sent map[string][sha256.Size]byte
 }
@@ -176,6 +179,10 @@ func (f *feed) follow(ctx context.Context, changes <-chan struct{}) error {
 // the source as completely listed.
 func (f *feed) update(ctx context.Context, first bool) error {
 	items, missing, err := f.items(ctx)
+	if err != nil && !first && ctx.Err() == nil {
+		f.logger.Warn("read the library; trying again at the next change", "err", err)
+		return nil
+	}
 	if err != nil {
 		return err
 	}
