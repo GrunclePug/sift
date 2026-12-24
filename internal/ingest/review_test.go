@@ -155,8 +155,8 @@ for arg; do case $arg in */tmp/*) echo first > "$(dirname "$arg")/first.mp4";; e
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			t.Fatal(err)
 		}
-		file, _, fileErr := mgr.downloadApprovedMedia(t.Context(), mgr.itemSource(t.Context(), item), item, dir)
-		content, _ := os.ReadFile(file)
+		file, fileErr := mgr.downloadApprovedMedia(t.Context(), mgr.itemSource(t.Context(), item), item, dir)
+		content, _ := os.ReadFile(file.Path)
 		return stream.Video.URL, string(content), streamErr, fileErr
 	}
 

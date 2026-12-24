@@ -129,6 +129,19 @@ func (c Config) WebURL() string {
 	return "http://" + net.JoinHostPort(host, port)
 }
 
+// IsLoopback reports whether the web UI can only be reached from this machine.
+func (c Config) IsLoopback() bool {
+	host, _, err := net.SplitHostPort(c.Addr)
+	return err == nil && IsLoopbackHost(host)
+}
+
+// IsLoopbackHost reports whether host is a name or address that always means
+// the machine itself.
+func IsLoopbackHost(host string) bool {
+	ip := net.ParseIP(host)
+	return strings.EqualFold(host, "localhost") || ip != nil && ip.IsLoopback()
+}
+
 func envOr(key, fallback string) string {
 	if v := strings.TrimSpace(os.Getenv(key)); v != "" {
 		return v

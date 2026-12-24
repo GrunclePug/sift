@@ -563,6 +563,12 @@ func (m *Manager) runPullSource(ctx context.Context, jobID, sourceID int64, full
 		return
 	}
 
+	if err := ResolveCookies(m.cfg, src).missingProfile(); err != nil {
+		_ = m.store.MarkSourcePulled(ctx, src, err.Error())
+		_ = m.store.FinishJob(ctx, jobID, store.JobFailed, 0, 0, 0, "No cookies", err.Error())
+		return
+	}
+
 	incremental := !fullRescan && src.LastPulledAt != "" && src.LastError == ""
 	modeLabel := "full"
 	if incremental {
@@ -727,6 +733,11 @@ func (m *Manager) runPullSingleURL(ctx context.Context, task workerTask) {
 		Enabled:       true,
 	}
 
+	if err := ResolveCookies(m.cfg, syntheticSrc).missingProfile(); err != nil {
+		_ = m.store.FinishJob(ctx, task.jobID, store.JobFailed, 0, 0, 0, "No cookies", err.Error())
+		return
+	}
+
 	_ = m.store.StartJob(ctx, task.jobID, fmt.Sprintf("Pulling %s", norm))
 	extractor := ResolveExtractor(syntheticSrc)
 	targets := BuildPullTargets(syntheticSrc)
@@ -874,12 +885,14 @@ func (m *Manager) ingestDiscovered(ctx context.Context, src store.Source, entry 
 
 	case src.StageVideos:
 		// Per-source override: download full video upfront into staging.
-		stagedRel, thumbRel, probeRes, dlErr := m.stageVideo(ctx, src, entry)
+		staged, probeRes, dlErr := m.stageVideo(ctx, src, entry)
 		if dlErr != nil {
 			return ingestResult{}, dlErr
 		}
+		stagedRel := staged.Path
 		in.StagedPath = stagedRel
-		in.ThumbPath = thumbRel
+		in.ThumbPath = staged.Thumb
+		in.PublishedAt = publishedAt(entry.Platform, entry.PublishedAt, staged.PublishedAt)
 		applyProbeToInput(&in, probeRes)
 		if abs, rErr := media.ResolveContained(m.cfg.MediaDir, stagedRel); rErr == nil {
 			in.ContentSHA256, in.PHash, _ = media.ComputeFingerprint(ctx, m.cfg.FFmpegBin, abs, entry.MediaType, in.DurationSeconds)
@@ -888,15 +901,13 @@ func (m *Manager) ingestDiscovered(ctx context.Context, src store.Source, entry 
 
 	default:
 		// Hybrid default for videos/shorts: cache thumbnail only; defer full video download until Approve.
-		if entry.ThumbURL != "" {
-			if thumbRel, tErr := m.cacheThumb(ctx, src.CreatorSlug, entry); tErr == nil {
-				in.ThumbPath = thumbRel
-				if abs, rErr := media.ResolveContained(m.cfg.MediaDir, thumbRel); rErr == nil {
-					in.PHash, _ = media.ThumbPHash(ctx, m.cfg.FFmpegBin, abs)
-				}
-			} else {
-				m.logger.Debug("thumbnail cache skipped", "item", entry.SourceItemID, "err", tErr)
+		if thumbRel, tErr := m.cacheThumb(ctx, src.CreatorSlug, entry); tErr == nil {
+			in.ThumbPath = thumbRel
+			if abs, rErr := media.ResolveContained(m.cfg.MediaDir, thumbRel); rErr == nil {
+				in.PHash, _ = media.ThumbPHash(ctx, m.cfg.FFmpegBin, abs)
 			}
+		} else {
+			m.logger.Debug("thumbnail cache skipped", "item", entry.SourceItemID, "err", tErr)
 		}
 	}
 
@@ -978,14 +989,21 @@ func (m *Manager) runDownloadItem(ctx context.Context, jobID, itemID, replaceIte
 	}
 	defer func() { _ = os.RemoveAll(tmpDir) }()
 
-	downloadedPath, downloadedThumb, dlErr := m.downloadApprovedMedia(ctx, src, item, tmpDir)
+	file, dlErr := m.downloadApprovedMedia(ctx, src, item, tmpDir)
 	if dlErr != nil {
 		_ = m.store.MarkItemFailed(ctx, itemID, dlErr.Error())
 		_ = m.store.FinishJob(ctx, jobID, store.JobFailed, 0, 0, 0, "Download failed", dlErr.Error())
 		return
 	}
 
-	if _, err := m.finalizeLocalFile(ctx, item, downloadedPath, downloadedThumb, nil, false); err != nil {
+	if date := publishedAt(item.Platform, item.PublishedAt, file.PublishedAt); date != item.PublishedAt {
+		item.PublishedAt = date
+		err = m.store.SetPublishedAt(ctx, item.ID, date)
+	}
+	if err == nil {
+		_, err = m.finalizeLocalFile(ctx, item, file.Path, file.Thumb, nil, false)
+	}
+	if err != nil {
 		_ = m.store.MarkItemFailed(ctx, itemID, err.Error())
 		_ = m.store.FinishJob(ctx, jobID, store.JobFailed, 0, 0, 0, "Finalize failed", err.Error())
 		return
@@ -993,6 +1011,16 @@ func (m *Manager) runDownloadItem(ctx context.Context, jobID, itemID, replaceIte
 	ctx = context.WithoutCancel(ctx) // the item is approved, so its copy has to go
 	m.retireReplaced(ctx, replaceItemID, itemID)
 	_ = m.store.FinishJob(ctx, jobID, store.JobCompleted, 0, 0, 1, fmt.Sprintf("Approved and downloaded %s", item.Title), "")
+}
+
+// publishedAt picks between the date in a listing and the one that came with the
+// download. Only YouTube's listings are estimates. Elsewhere the download can be
+// a video that the post links to, or a file with just the date of its upload.
+func publishedAt(platform, listed, downloaded string) string {
+	if platform == store.PlatformYouTube {
+		return firstNonEmpty(downloaded, listed)
+	}
+	return firstNonEmpty(listed, downloaded)
 }
 
 // itemSource returns the source an item came from, or what is known of it when
@@ -1022,6 +1050,8 @@ func videoPage(item store.Item) (page string, number int, ok bool) {
 	number = fileNumber(item)
 	linked, isLinked := strings.CutPrefix(item.RemoteMediaURL, "ytdl:")
 	switch {
+	case item.Platform == store.PlatformGeneric && item.RemoteMediaURL == item.SourceURL:
+		return item.SourceURL, number, true // found by yt-dlp
 	case namelessStory(item), strings.Contains(item.SourceURL, "instagram.com/s/"):
 		return "", 0, false // yt-dlp can't pick one story of a highlight
 	case item.Platform == store.PlatformInstagram:
@@ -1036,7 +1066,8 @@ func videoPage(item store.Item) (page string, number int, ok bool) {
 }
 
 func isStory(item store.Item) bool {
-	return strings.Contains(item.SourceURL, "instagram.com/stories/") || strings.Contains(item.SourceURL, "instagram.com/s/")
+	return item.Platform == store.PlatformInstagram &&
+		(strings.Contains(item.SourceURL, "instagram.com/stories/") || strings.Contains(item.SourceURL, "instagram.com/s/"))
 }
 
 // namelessStory reports whether an item is an Instagram story that sift 0.7.0 or
@@ -1073,16 +1104,16 @@ func (m *Manager) freshMediaURL(ctx context.Context, src store.Source, item stor
 	return ""
 }
 
-func (m *Manager) downloadApprovedMedia(ctx context.Context, src store.Source, item store.Item, tmpDir string) (string, string, error) {
+func (m *Manager) downloadApprovedMedia(ctx context.Context, src store.Source, item store.Item, tmpDir string) (Downloaded, error) {
 	isImage := item.MediaType == store.MediaImage
 	if isImage || isDirectVideoURL(item.RemoteMediaURL, item.SourceURL) {
 		// The file's own address needs no request to the site, which could count
 		// against its limits.
 		if p, err := downloadOwnFile(ctx, item, item.RemoteMediaURL, tmpDir); err == nil {
-			return p, "", nil
+			return Downloaded{Path: p}, nil
 		}
 		if p, err := downloadOwnFile(ctx, item, m.freshMediaURL(ctx, src, item), tmpDir); err == nil {
-			return p, "", nil
+			return Downloaded{Path: p}, nil
 		}
 	}
 	return m.downloadFromPost(ctx, src, item, tmpDir)
@@ -1101,25 +1132,25 @@ func downloadOwnFile(ctx context.Context, item store.Item, link, dir string) (st
 
 // downloadFromPost has yt-dlp or gallery-dl download an item from the address of
 // its post, which may hold other files too.
-func (m *Manager) downloadFromPost(ctx context.Context, src store.Source, item store.Item, tmpDir string) (string, string, error) {
+func (m *Manager) downloadFromPost(ctx context.Context, src store.Source, item store.Item, tmpDir string) (Downloaded, error) {
 	if namelessStory(item) {
-		return "", "", errLinkExpired
+		return Downloaded{}, errLinkExpired
 	}
 	var ytdlpErr error
 	if item.MediaType != store.MediaImage {
 		if page, number, ok := videoPage(item); ok {
-			p, t, err := DownloadVideoYTDLP(ctx, m.cfg, src, page, number, filepath.Join(tmpDir, "yt-dlp"))
+			file, err := DownloadVideoYTDLP(ctx, m.cfg, src, page, number, filepath.Join(tmpDir, "yt-dlp"))
 			if err == nil || ResolveExtractor(src) != store.ExtractorGalleryDL {
-				return p, t, linkExpired(err)
+				return file, linkExpired(err)
 			}
 			ytdlpErr = err
 		}
 	}
-	p, t, err := DownloadMediaGalleryDL(ctx, m.cfg, src, item, filepath.Join(tmpDir, "gallery-dl"))
+	file, err := DownloadMediaGalleryDL(ctx, m.cfg, src, item, filepath.Join(tmpDir, "gallery-dl"))
 	if err != nil && !errors.Is(err, errNoMedia) && !errors.Is(ytdlpErr, errNoMedia) {
 		err = cmp.Or(ytdlpErr, err)
 	}
-	return p, t, linkExpired(err)
+	return file, linkExpired(err)
 }
 
 // finalizeLocalFile moves an item's file into the library and marks the item
@@ -1218,11 +1249,11 @@ func (m *Manager) stageImage(ctx context.Context, src store.Source, entry Discov
 	}
 	defer func() { _ = os.RemoveAll(tmpDir) }()
 
-	p, _, err := m.downloadFromPost(ctx, src, entry.item(), tmpDir)
+	file, err := m.downloadFromPost(ctx, src, entry.item(), tmpDir)
 	if err != nil {
 		return "", media.ProbeResult{}, err
 	}
-	realExt := strings.TrimPrefix(filepath.Ext(p), ".")
+	realExt := strings.TrimPrefix(filepath.Ext(file.Path), ".")
 	if realExt != "" {
 		rel = media.StagedRelPath(src.CreatorSlug, entry.Platform, entry.SourceItemID, realExt)
 		abs, err = media.ResolveContained(m.cfg.MediaDir, rel)
@@ -1230,47 +1261,54 @@ func (m *Manager) stageImage(ctx context.Context, src store.Source, entry Discov
 			return "", media.ProbeResult{}, err
 		}
 	}
-	if err := media.MoveFile(p, abs); err != nil {
+	if err := media.MoveFile(file.Path, abs); err != nil {
 		return "", media.ProbeResult{}, err
 	}
 	return rel, media.Probe(ctx, m.cfg.FFprobeBin, abs), nil
 }
 
-func (m *Manager) stageVideo(ctx context.Context, src store.Source, entry DiscoveredEntry) (string, string, media.ProbeResult, error) {
+// stageVideo downloads a video into staging/. The paths it returns are relative
+// to the media folder.
+func (m *Manager) stageVideo(ctx context.Context, src store.Source, entry DiscoveredEntry) (Downloaded, media.ProbeResult, error) {
 	tmpDir, err := os.MkdirTemp(filepath.Join(m.cfg.MediaDir, "tmp"), "sift-vid-*")
 	if err != nil {
-		return "", "", media.ProbeResult{}, err
+		return Downloaded{}, media.ProbeResult{}, err
 	}
 	defer func() { _ = os.RemoveAll(tmpDir) }()
 
-	var p, t string
+	var file Downloaded
 	if isDirectVideoURL(entry.RemoteMediaURL, entry.SourceURL) {
 		if own, err := downloadOwnFile(ctx, entry.item(), entry.RemoteMediaURL, tmpDir); err == nil {
-			p = own
+			file.Path = own
 		}
 	}
-	if p == "" {
-		if p, t, err = m.downloadFromPost(ctx, src, entry.item(), tmpDir); err != nil {
-			return "", "", media.ProbeResult{}, err
+	if file.Path == "" {
+		if file, err = m.downloadFromPost(ctx, src, entry.item(), tmpDir); err != nil {
+			return Downloaded{}, media.ProbeResult{}, err
 		}
 	}
 
-	ext := strings.TrimPrefix(filepath.Ext(p), ".")
+	ext := strings.TrimPrefix(filepath.Ext(file.Path), ".")
 	stagedRel := media.StagedRelPath(src.CreatorSlug, entry.Platform, entry.SourceItemID, ext)
 	stagedAbs, err := media.ResolveContained(m.cfg.MediaDir, stagedRel)
 	if err != nil {
-		return "", "", media.ProbeResult{}, err
+		return Downloaded{}, media.ProbeResult{}, err
 	}
-	if err := media.MoveFile(p, stagedAbs); err != nil {
-		return "", "", media.ProbeResult{}, err
+	if err := media.MoveFile(file.Path, stagedAbs); err != nil {
+		return Downloaded{}, media.ProbeResult{}, err
 	}
 
 	item := entry.item()
 	item.CreatorSlug = src.CreatorSlug
-	thumbRel := m.videoThumb(ctx, item, stagedAbs, t)
-	return stagedRel, thumbRel, media.Probe(ctx, m.cfg.FFprobeBin, stagedAbs), nil
+	file.Path, file.Thumb = stagedRel, m.videoThumb(ctx, item, stagedAbs, file.Thumb)
+	return file, media.Probe(ctx, m.cfg.FFprobeBin, stagedAbs), nil
 }
 
+// posterTimeout limits making a thumbnail from a video that is still remote.
+const posterTimeout = 30 * time.Second
+
+// cacheThumb saves an entry's thumbnail under thumbs/, or a frame of its video
+// if the site gave none, as with videos on X.
 func (m *Manager) cacheThumb(ctx context.Context, creatorSlug string, entry DiscoveredEntry) (string, error) {
 	ext := extFromURLOrDefault(entry.ThumbURL, "jpg")
 	if !media.IsSupportedImageExt(ext) {
@@ -1281,7 +1319,23 @@ func (m *Manager) cacheThumb(ctx context.Context, creatorSlug string, entry Disc
 	if err != nil {
 		return "", err
 	}
-	if _, err := DownloadDirect(ctx, entry.ThumbURL, abs, entry.SourceURL, maxThumbBytes); err != nil {
+	video := webAddress(firstNonEmpty(entry.VideoURL, entry.RemoteMediaURL))
+	switch {
+	case entry.ThumbURL != "":
+		_, err = DownloadDirect(ctx, entry.ThumbURL, abs, entry.SourceURL, maxThumbBytes)
+	case isDirectVideoURL(video, ""), video != "" && entry.VideoURL != "" && media.IsSupportedVideoExt(entry.Ext):
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, posterTimeout)
+		defer cancel()
+		args := []string{"-protocol_whitelist", "http,https,tls,tcp", "-user_agent", userAgent}
+		if page := webAddress(entry.SourceURL); page != "" {
+			args = append(args, "-referer", page)
+		}
+		err = media.MakeVideoThumb(ctx, m.cfg.FFmpegBin, video, abs, args...)
+	default:
+		err = errors.New("the site gave no thumbnail")
+	}
+	if err != nil {
 		return "", err
 	}
 	return rel, nil
@@ -1327,6 +1381,18 @@ func applyProbeToInput(in *store.UpsertItemInput, pr media.ProbeResult) {
 	if pr.MimeType != "" {
 		in.MimeType = pr.MimeType
 	}
+}
+
+// webAddress returns a site's address without its fragment, or nothing if it
+// isn't valid. ffmpeg sends addresses as they are, so a line break in one would
+// let a site add requests of its own.
+func webAddress(raw string) string {
+	raw, _, _ = strings.Cut(raw, "#") // parsing doesn't refuse line breaks there
+	u, err := url.Parse(raw)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") {
+		return ""
+	}
+	return raw
 }
 
 func isDirectVideoURL(remoteURL, sourceURL string) bool {

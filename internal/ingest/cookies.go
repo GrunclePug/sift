@@ -1,6 +1,7 @@
 package ingest
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -36,6 +37,21 @@ func (r CookieResolution) Args(isYTDLP bool) []string {
 // Active reports whether any cookie file or browser profile will be passed.
 func (r CookieResolution) Active() bool {
 	return r.File != "" || r.GalleryArg != "" || r.YTDLPArg != ""
+}
+
+// missingProfile returns an error if the Zen profile that was asked for has no
+// cookies. gallery-dl only warns about that and goes on without an account.
+func (r CookieResolution) missingProfile() error {
+	dir, named := strings.CutPrefix(r.GalleryArg, "zen:")
+	if !named || dir == "" {
+		return nil
+	}
+	dir, _, _ = strings.Cut(dir, "::") // a container of the profile
+	// Both tools also take the folder that the profiles are in.
+	if !hasCookiesDB(dir) && findMostRecentCookieProfile([]string{dir}) == "" {
+		return fmt.Errorf("there is no Zen profile with cookies in %s", dir)
+	}
+	return nil
 }
 
 // ResolveCookies computes the effective cookies configuration for a source,
@@ -96,10 +112,15 @@ func resolveBrowserSpec(spec string) CookieResolution {
 		if idx := strings.IndexByte(s, ':'); idx >= 0 {
 			profilePart = strings.TrimSpace(s[idx+1:])
 		}
-		if dir := resolveZenProfile(profilePart); dir != "" {
+		name, container, _ := strings.Cut(profilePart, "::")
+		if dir := resolveZenProfile(name); dir != "" {
+			arg := dir
+			if container != "" {
+				arg += "::" + container
+			}
 			return CookieResolution{
-				GalleryArg: "zen:" + dir,
-				YTDLPArg:   "firefox:" + dir,
+				GalleryArg: "zen:" + arg,
+				YTDLPArg:   "firefox:" + arg,
 				Display:    "zen (" + filepath.Base(dir) + ")",
 			}
 		}
@@ -117,20 +138,44 @@ func resolveBrowserSpec(spec string) CookieResolution {
 	}
 }
 
-func resolveZenProfile(profilePart string) string {
+// resolveZenProfile returns the folder of the profile called name, which is
+// what the browser shows or the name of its folder, or of the default one if
+// name is empty. A name that is unknown, or fits several apart from its case,
+// gives a folder that doesn't exist, so that another account is never used (see
+// missingProfile).
+func resolveZenProfile(name string) string {
 	roots := zenProfileRoots()
-	if profilePart != "" {
-		if filepath.IsAbs(profilePart) {
-			return profilePart
+	if name == "" {
+		return defaultProfileInRoots(roots)
+	}
+	if filepath.IsAbs(name) {
+		return name
+	}
+	named := map[string][]string{} // the case of a name only matters if it tells two apart
+	for _, root := range roots {
+		if dir := filepath.Join(root, name); isDir(dir) {
+			named[name] = append(named[name], dir)
+			continue
 		}
-		for _, r := range roots {
-			cand := filepath.Join(r, profilePart)
-			if st, err := os.Stat(cand); err == nil && st.IsDir() {
-				return cand
+		for _, sec := range readProfilesINI(root) {
+			n, path := sec.values["Name"], sec.values["Path"]
+			if strings.HasPrefix(sec.name, "Profile") && strings.EqualFold(n, name) && path != "" {
+				named[n] = append(named[n], profileDir(root, path))
 			}
 		}
 	}
-	return defaultProfileInRoots(roots)
+	dirs := named[name]
+	if len(named) == 1 {
+		for _, dirs = range named {
+		}
+	}
+	if len(dirs) == 0 {
+		if len(roots) == 0 {
+			return ""
+		}
+		return filepath.Join(roots[0], name)
+	}
+	return firstNonEmpty(lastUsedProfile(dirs), dirs[0])
 }
 
 func defaultZenProfileDir() string {
@@ -175,39 +220,42 @@ func firefoxProfileRoots() []string {
 // [Install...] Default= over [Profile...] Default=1) and falls back to the most
 // recently modified cookies.sqlite directory.
 func defaultProfileInRoots(roots []string) string {
+	var dirs []string
 	for _, root := range roots {
-		data, err := os.ReadFile(filepath.Join(root, "profiles.ini"))
-		if err != nil {
-			continue
-		}
-		if rel := parseDefaultProfilePath(string(data)); rel != "" {
-			cand := rel
-			if !filepath.IsAbs(cand) {
-				cand = filepath.Join(root, cand)
-			}
-			if hasCookiesDB(cand) {
-				return cand
-			}
+		if path := defaultProfilePath(readProfilesINI(root)); path != "" {
+			dirs = append(dirs, profileDir(root, path))
 		}
 	}
-	return findMostRecentCookieProfile(roots)
+	return firstNonEmpty(lastUsedProfile(dirs), findMostRecentCookieProfile(roots))
 }
 
-// parseDefaultProfilePath mirrors Firefox/Zen profile selection: an [Install*]
-// section's Default= takes precedence over a [Profile*] section's Default=1.
-func parseDefaultProfilePath(contents string) string {
-	type section struct {
-		name   string
-		values map[string]string
+// profileDir returns the folder of a profile from the Path in profiles.ini.
+func profileDir(root, path string) string {
+	if filepath.IsAbs(path) {
+		return path
 	}
-	var sections []section
-	for rawLine := range strings.SplitSeq(contents, "\n") {
+	return filepath.Join(root, path)
+}
+
+type iniSection struct {
+	name   string
+	values map[string]string
+}
+
+// readProfilesINI returns the sections of profiles.ini in root, if it is there.
+func readProfilesINI(root string) []iniSection {
+	data, err := os.ReadFile(filepath.Join(root, "profiles.ini"))
+	if err != nil {
+		return nil
+	}
+	var sections []iniSection
+	for rawLine := range strings.SplitSeq(string(data), "\n") {
 		line := strings.TrimSpace(rawLine)
 		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, ";") {
 			continue
 		}
 		if strings.HasPrefix(line, "[") && strings.HasSuffix(line, "]") {
-			sections = append(sections, section{
+			sections = append(sections, iniSection{
 				name:   line[1 : len(line)-1],
 				values: make(map[string]string),
 			})
@@ -220,7 +268,12 @@ func parseDefaultProfilePath(contents string) string {
 			sections[len(sections)-1].values[strings.TrimSpace(k)] = strings.TrimSpace(v)
 		}
 	}
+	return sections
+}
 
+// defaultProfilePath mirrors Firefox/Zen profile selection: an [Install*]
+// section's Default= takes precedence over a [Profile*] section's Default=1.
+func defaultProfilePath(sections []iniSection) string {
 	for _, sec := range sections {
 		if strings.HasPrefix(sec.name, "Install") {
 			if p := sec.values["Default"]; p != "" {
@@ -238,31 +291,37 @@ func parseDefaultProfilePath(contents string) string {
 	return ""
 }
 
+func isDir(path string) bool {
+	st, err := os.Stat(path)
+	return err == nil && st.IsDir()
+}
+
 func hasCookiesDB(profileDir string) bool {
 	st, err := os.Stat(filepath.Join(profileDir, "cookies.sqlite"))
 	return err == nil && !st.IsDir()
 }
 
 func findMostRecentCookieProfile(roots []string) string {
-	var bestDir string
-	var bestMod time.Time
+	var dirs []string
 	for _, root := range roots {
-		entries, err := os.ReadDir(root)
-		if err != nil {
-			continue
-		}
+		entries, _ := os.ReadDir(root)
 		for _, e := range entries {
-			if !e.IsDir() {
-				continue
-			}
-			dbPath := filepath.Join(root, e.Name(), "cookies.sqlite")
-			if st, err := os.Stat(dbPath); err == nil && !st.IsDir() {
-				if bestDir == "" || st.ModTime().After(bestMod) {
-					bestDir = filepath.Join(root, e.Name())
-					bestMod = st.ModTime()
-				}
-			}
+			dirs = append(dirs, filepath.Join(root, e.Name()))
 		}
 	}
-	return bestDir
+	return lastUsedProfile(dirs)
+}
+
+// lastUsedProfile returns the folder whose cookies changed last, or nothing if
+// none has any. A browser can have an old folder besides the one it uses.
+func lastUsedProfile(dirs []string) string {
+	var last string
+	var changed time.Time
+	for _, dir := range dirs {
+		st, err := os.Stat(filepath.Join(dir, "cookies.sqlite"))
+		if err == nil && !st.IsDir() && (last == "" || st.ModTime().After(changed)) {
+			last, changed = dir, st.ModTime()
+		}
+	}
+	return last
 }

@@ -265,7 +265,8 @@ func Probe(ctx context.Context, ffprobeBin, absPath string) ProbeResult {
 }
 
 // MakeVideoThumb extracts a JPEG poster frame from videoPath to thumbPath using ffmpeg.
-func MakeVideoThumb(ctx context.Context, ffmpegBin, videoPath, thumbPath string) error {
+// The path can also be a URL. inputArgs are ffmpeg options for reading it.
+func MakeVideoThumb(ctx context.Context, ffmpegBin, videoPath, thumbPath string, inputArgs ...string) error {
 	if strings.TrimSpace(ffmpegBin) == "" {
 		return errors.New("ffmpeg binary not configured")
 	}
@@ -275,26 +276,14 @@ func MakeVideoThumb(ctx context.Context, ffmpegBin, videoPath, thumbPath string)
 	if err := os.MkdirAll(filepath.Dir(thumbPath), 0o755); err != nil {
 		return fmt.Errorf("mkdir thumb dir: %w", err)
 	}
-	cmd := exec.CommandContext(ctx, ffmpegBin,
-		"-y",
-		"-v", "error",
-		"-ss", "00:00:01",
-		"-i", videoPath,
-		"-frames:v", "1",
-		"-vf", "scale=480:-2",
-		thumbPath,
-	)
-	if out, err := cmd.CombinedOutput(); err != nil {
+	frame := func(start string) *exec.Cmd {
+		args := append([]string{"-y", "-v", "error", "-ss", start}, inputArgs...)
+		return exec.CommandContext(ctx, ffmpegBin, append(args, "-i", videoPath, "-frames:v", "1", "-vf", "scale=480:-2", thumbPath)...)
+	}
+	if out, err := frame("1").CombinedOutput(); err != nil {
 		// Retry at t=0 for clips shorter than 1 second.
-		cmd2 := exec.CommandContext(ctx, ffmpegBin,
-			"-y",
-			"-v", "error",
-			"-i", videoPath,
-			"-frames:v", "1",
-			"-vf", "scale=480:-2",
-			thumbPath,
-		)
-		if out2, err2 := cmd2.CombinedOutput(); err2 != nil {
+		if out2, err2 := frame("0").CombinedOutput(); err2 != nil {
+			_ = os.Remove(thumbPath)
 			return fmt.Errorf("ffmpeg thumb: %w (%s / %s)", err2, strings.TrimSpace(string(out)), strings.TrimSpace(string(out2)))
 		}
 	}

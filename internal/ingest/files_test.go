@@ -74,6 +74,7 @@ exit 0
 		{"X video 2", store.PlatformTwitter, store.MediaVideo, tweet, "#2", site.URL + "/2.mp4", "gallery-dl 2", ""},
 		{"X link to YouTube", store.PlatformTwitter, store.MediaVideo, tweet + "2", "#2", "ytdl:" + tube, "yt-dlp 1", "https://cdn.test/yt-1.mp4"},
 		{"YouTube", store.PlatformYouTube, store.MediaVideo, tube, "", tube, "yt-dlp 1", "https://cdn.test/yt-1.mp4"},
+		{"video 2 of a page", store.PlatformGeneric, store.MediaVideo, "https://site.test/clips#top", "#2", "https://site.test/clips#top", "yt-dlp 2", "https://cdn.test/yt-2.mp4"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			if c.mediaType == store.MediaImage {
@@ -95,16 +96,16 @@ exit 0
 				}
 			}
 
-			path, _, err := mgr.downloadApprovedMedia(t.Context(), src, entry.item(), t.TempDir())
-			check("approving", path, err)
+			file, err := mgr.downloadApprovedMedia(t.Context(), src, entry.item(), t.TempDir())
+			check("approving", file.Path, err)
 
-			var staged string
+			var staged Downloaded
 			if c.mediaType == store.MediaImage {
-				staged, _, err = mgr.stageImage(t.Context(), src, entry)
+				staged.Path, _, err = mgr.stageImage(t.Context(), src, entry)
 			} else {
-				staged, _, _, err = mgr.stageVideo(t.Context(), src, entry)
+				staged, _, err = mgr.stageVideo(t.Context(), src, entry)
 			}
-			path, _ = media.ResolveContained(mgr.cfg.MediaDir, staged)
+			path, _ := media.ResolveContained(mgr.cfg.MediaDir, staged.Path)
 			check("staging", path, err)
 		})
 		if c.mediaType == store.MediaImage {
@@ -160,8 +161,8 @@ func TestStoriesKeepTheirIdentity(t *testing.T) {
 	if stream, err := mgr.ResolveStream(t.Context(), old.ID); !errors.Is(err, errLinkExpired) {
 		t.Errorf("an old story plays %q (%v)", stream.Video.URL, err)
 	}
-	if file, _, err := mgr.downloadApprovedMedia(t.Context(), store.Source{}, old, t.TempDir()); !errors.Is(err, errLinkExpired) {
-		t.Errorf("an old story downloads %q (%v)", file, err)
+	if file, err := mgr.downloadApprovedMedia(t.Context(), store.Source{}, old, t.TempDir()); !errors.Is(err, errLinkExpired) {
+		t.Errorf("an old story downloads %q (%v)", file.Path, err)
 	}
 }
 
@@ -189,6 +190,7 @@ done
 // that are no plain word, must not get through.
 func TestGalleryFilter(t *testing.T) {
 	const page, story = "https://x.com/demo/status/100", "https://www.instagram.com/stories/demo/"
+	const highlight = "https://www.instagram.com/s/aGlnaGxpZ2h0OjE3?story_media_id=1001"
 	python, err := exec.LookPath("python3")
 	if err != nil {
 		t.Skip("python3 not installed on PATH")
@@ -209,10 +211,14 @@ func TestGalleryFilter(t *testing.T) {
 		{"1001", story + "1001/", "'post_shortcode': 'USER', 'media_id': '1001', 'num': 1", "True"},
 		{"1001", story + "1001/", "'post_shortcode': 'USER', 'media_id': '1001p', 'num': 1", "False"}, // its preview
 		{"1001p", story + "1001p/", "'post_shortcode': 'USER', 'media_id': '1001', 'num': 1", "False"},
+		{"1001", highlight, "'post_shortcode': '17', 'media_id': '1001', 'num': 1", "True"},
+		{"1001", highlight, "'post_shortcode': '17', 'media_id': '1001p', 'num': 1", "False"},
 	} {
 		// yt-dlp's items have the address of their page as the link.
 		address, _, _ := strings.Cut(c.canonical, "#")
-		filter := galleryFilter(store.Item{SourceItemID: c.id, SourceURL: address, CanonicalURL: c.canonical, RemoteMediaURL: address})
+		filter := galleryFilter(store.Item{
+			Platform: DetectPlatform(address), SourceItemID: c.id, SourceURL: address, CanonicalURL: c.canonical, RemoteMediaURL: address,
+		})
 		out, err := exec.CommandContext(t.Context(), python, "-c", "import sys; print(eval(sys.argv[1], {}, {"+c.file+"}))", filter).CombinedOutput()
 		if got := strings.TrimSpace(string(out)); err != nil || got != c.want {
 			t.Errorf("%s for %s = %s (%v), want %s", filter, c.file, got, err, c.want)
@@ -232,7 +238,7 @@ func TestFileGoneFromPost(t *testing.T) {
 		t.Errorf("playing = %v, want errLinkExpired", err)
 	}
 	for _, extractor := range []string{store.ExtractorYTDLP, store.ExtractorGalleryDL} {
-		if _, _, err := mgr.downloadApprovedMedia(t.Context(), store.Source{Extractor: extractor}, item, t.TempDir()); !errors.Is(err, errLinkExpired) {
+		if _, err := mgr.downloadApprovedMedia(t.Context(), store.Source{Extractor: extractor}, item, t.TempDir()); !errors.Is(err, errLinkExpired) {
 			t.Errorf("downloading with %s = %v, want errLinkExpired", extractor, err)
 		}
 	}
@@ -247,7 +253,7 @@ func TestFileGoneFromPost(t *testing.T) {
 		mgr.cfg.YTDLPBin, mgr.cfg.GalleryDLBin = filepath.Join(dir, "yt-dlp"), filepath.Join(dir, "gallery-dl")
 		writeTool(t, mgr.cfg.YTDLPBin, c.ytdlp)
 		writeTool(t, mgr.cfg.GalleryDLBin, c.gallery)
-		_, _, err := mgr.downloadApprovedMedia(t.Context(), store.Source{Extractor: store.ExtractorGalleryDL}, item, t.TempDir())
+		_, err := mgr.downloadApprovedMedia(t.Context(), store.Source{Extractor: store.ExtractorGalleryDL}, item, t.TempDir())
 		if err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("yt-dlp %q, gallery-dl %q: %v, want %q", c.ytdlp, c.gallery, err, c.want)
 		}

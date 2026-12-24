@@ -36,6 +36,12 @@ func TestNormalizeAndBuildPullTargets(t *testing.T) {
 		{"twitter handle", store.PlatformTwitter, "@artist", "https://x.com/artist"},
 		{"twitter domain", store.PlatformTwitter, "https://twitter.com/artist/status/42?s=20&t=abc", "https://x.com/artist/status/42"},
 		{"instagram handle", store.PlatformInstagram, "@photo", "https://www.instagram.com/photo/"},
+		{"instagram handle with a dot", store.PlatformInstagram, "john.doe", "https://www.instagram.com/john.doe/"},
+		{"instagram address", store.PlatformInstagram, "instagram.com/john.doe", "https://www.instagram.com/john.doe"},
+		{"instagram itself", store.PlatformInstagram, "instagram.com", "https://www.instagram.com"},
+		{"yt handle with a dot", store.PlatformYouTube, "john.doe", "https://www.youtube.com/@john.doe"},
+		{"twitter bare handle", store.PlatformTwitter, "artist", "https://x.com/artist"},
+		{"other site", store.PlatformGeneric, "clips.example", "https://clips.example"},
 	}
 
 	for _, tc := range cases {
@@ -414,7 +420,9 @@ func TestZenProfileCookieResolution(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(realProfile, "cookies.sqlite"), []byte("sqlite"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	profilesINI := "[Profile0]\nName=Default (release)\nPath=abc123.Default (release)\n\n[InstallABCD]\nDefault=abc123.Default (release)\n\n[Profile1]\nName=Default Profile\nPath=old999.Default Profile\nDefault=1\n"
+	profilesINI := "[Profile0]\nName=Default (release)\nPath=abc123.Default (release)\n\n[InstallABCD]\nDefault=abc123.Default (release)\n\n[Profile1]\nName=Default Profile\nPath=old999.Default Profile\nDefault=1\n" +
+		"\n[Profile2]\nName=Work\nPath=1.big\n\n[Profile3]\nName=work\nPath=2.small\n" +
+		"\n[Profile4]\nName=Moved\nPath=3.gone\n\n[Profile5]\nName=Moved\nPath=abc123.Default (release)\n\n[Profile6]\nName=Moved\nPath=4.gone\n"
 	if err := os.WriteFile(filepath.Join(zenDir, "profiles.ini"), []byte(profilesINI), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -430,6 +438,110 @@ func TestZenProfileCookieResolution(t *testing.T) {
 	noneRes := ResolveCookies(config.Config{CookiesFromBrowser: "auto"}, store.Source{CookiesFromBrowser: "none"})
 	if noneRes.Active() {
 		t.Errorf("per-source none override should disable cookies, got %+v", noneRes)
+	}
+
+	// A named profile is never replaced by another one, whose account would be
+	// used without a word.
+	for spec, want := range map[string]string{
+		"zen":                        realProfile,
+		"zen:default profile":        emptyProfile,
+		"zen:old999.Default Profile": emptyProfile,
+		"zen:" + emptyProfile:        emptyProfile,
+		"zen:typo":                   filepath.Join(zenDir, "typo"),
+		"zen:Work":                   filepath.Join(zenDir, "1.big"),
+		"zen:work":                   filepath.Join(zenDir, "2.small"),
+		"zen:WORK":                   filepath.Join(zenDir, "WORK"), // could be either
+		"zen:moved":                  realProfile,
+	} {
+		got := ResolveCookies(config.Config{}, store.Source{CookiesFromBrowser: spec})
+		if got.GalleryArg != "zen:"+want || got.YTDLPArg != "firefox:"+want {
+			t.Errorf("%s = %+v, want the profile in %s", spec, got, want)
+		}
+	}
+	for dir, missing := range map[string]bool{realProfile: false, realProfile + "::Work": false, zenDir: false, emptyProfile: true} {
+		if err := ResolveCookies(config.Config{CookiesFromBrowser: "zen:" + dir}, store.Source{}).missingProfile(); (err != nil) != missing {
+			t.Errorf("cookies from %s: %v", dir, err)
+		}
+	}
+}
+
+// Zen moved its profiles, and other programs create the old folder too.
+func TestZenProfileInBothFolders(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	now := time.Now()
+	folders := []string{filepath.Join(home, ".zen"), filepath.Join(home, ".config", "zen")}
+	for i, root := range folders {
+		for _, name := range []string{"main", "work"} {
+			dir := filepath.Join(root, name)
+			if err := os.MkdirAll(dir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, "cookies.sqlite"), nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		ini := "[Profile0]\nName=Main\nPath=main\nDefault=1\n\n[Profile1]\nName=At work\nPath=work\n"
+		if err := os.WriteFile(filepath.Join(root, "profiles.ini"), []byte(ini), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		// This one was used last, but the default counts.
+		if err := os.Chtimes(filepath.Join(root, "work", "cookies.sqlite"), now, now.Add(time.Duration(i-3)*time.Minute)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, used := range folders {
+		for _, root := range folders {
+			changed := now.Add(-2 * time.Hour)
+			if root == used {
+				changed = now.Add(-time.Hour)
+			}
+			if err := os.Chtimes(filepath.Join(root, "main", "cookies.sqlite"), changed, changed); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for spec, want := range map[string]string{
+			"auto":        filepath.Join(used, "main"),
+			"zen":         filepath.Join(used, "main"),
+			"zen:main":    filepath.Join(used, "main"),
+			"zen:Main":    filepath.Join(used, "main"),
+			"zen:At work": filepath.Join(folders[1], "work"),
+		} {
+			if got := ResolveCookies(config.Config{CookiesFromBrowser: spec}, store.Source{}); got.GalleryArg != "zen:"+want {
+				t.Errorf("%s = %s, want the profile in %s", spec, got.GalleryArg, want)
+			}
+		}
+	}
+
+	// One folder can have the name for its own and the other as what Zen shows.
+	side := filepath.Join(folders[0], "At work")
+	if err := os.Mkdir(side, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(side, "cookies.sqlite"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for age, want := range map[time.Duration]string{0: side, time.Hour: filepath.Join(folders[1], "work")} {
+		if err := os.Chtimes(filepath.Join(side, "cookies.sqlite"), now, now.Add(-age)); err != nil {
+			t.Fatal(err)
+		}
+		got := ResolveCookies(config.Config{CookiesFromBrowser: "zen:At work::Personal"}, store.Source{})
+		if got.GalleryArg != "zen:"+want+"::Personal" || got.YTDLPArg != "firefox:"+want+"::Personal" || got.missingProfile() != nil {
+			t.Errorf("last used %v ago: %+v, want the profile in %s", age, got, want)
+		}
+	}
+
+	for _, root := range folders {
+		if err := os.Remove(filepath.Join(root, "profiles.ini")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.RemoveAll(side); err != nil {
+		t.Fatal(err)
+	}
+	if got := ResolveCookies(config.Config{CookiesFromBrowser: "auto"}, store.Source{}); got.GalleryArg != "zen:"+filepath.Join(folders[1], "work") {
+		t.Errorf("without a list of profiles, auto = %s", got.GalleryArg)
 	}
 }
 

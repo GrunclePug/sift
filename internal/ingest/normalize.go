@@ -4,6 +4,7 @@ package ingest
 
 import (
 	"net/url"
+	"slices"
 	"strings"
 
 	"github.com/grunclepug/sift/internal/store"
@@ -17,17 +18,35 @@ type PullTarget struct {
 
 // DetectPlatform guesses the platform constant from a URL or handle.
 func DetectPlatform(raw string) string {
-	s := strings.ToLower(strings.TrimSpace(raw))
+	u, err := url.Parse(withScheme(strings.TrimSpace(raw)))
+	if err != nil {
+		return store.PlatformGeneric
+	}
+	host := strings.ToLower(u.Hostname())
+	on := func(domains ...string) bool {
+		return slices.ContainsFunc(domains, func(d string) bool {
+			return host == d || strings.HasSuffix(host, "."+d)
+		})
+	}
 	switch {
-	case strings.Contains(s, "youtube.com") || strings.Contains(s, "youtu.be"):
+	case on("youtube.com", "youtu.be"):
 		return store.PlatformYouTube
-	case strings.Contains(s, "twitter.com") || strings.Contains(s, "x.com"):
+	case on("twitter.com", "x.com"):
 		return store.PlatformTwitter
-	case strings.Contains(s, "instagram.com"):
+	case on("instagram.com"):
 		return store.PlatformInstagram
 	default:
 		return store.PlatformGeneric
 	}
+}
+
+// withScheme adds https to a link without a scheme. Its query can hold another
+// link, which has one.
+func withScheme(link string) string {
+	if before, _, ok := strings.Cut(link, "://"); ok && !strings.ContainsAny(before, "/?#") {
+		return link
+	}
+	return "https://" + strings.TrimPrefix(link, "//")
 }
 
 // NormalizeSourceInput turns a handle (e.g. "@creator") or bare host URL into a
@@ -48,18 +67,20 @@ func NormalizeSourceInput(platform, raw string) string {
 			return "https://www.instagram.com/" + handle + "/"
 		}
 	}
-	if !strings.Contains(s, "://") {
-		if !strings.Contains(s, ".") && !strings.Contains(s, "/") {
+	if link := withScheme(s); link != s {
+		if !strings.Contains(s, "/") && DetectPlatform(s) != platform {
 			switch platform {
 			case store.PlatformYouTube:
 				return "https://www.youtube.com/@" + s
-			case store.PlatformTwitter:
-				return "https://x.com/" + s
 			case store.PlatformInstagram:
 				return "https://www.instagram.com/" + s + "/"
+			case store.PlatformTwitter:
+				if !strings.Contains(s, ".") { // handles on X have no dots
+					return "https://x.com/" + s
+				}
 			}
 		}
-		s = "https://" + s
+		s = link
 	}
 	return CanonicalizeURL(platform, s)
 }
@@ -189,10 +210,19 @@ func twitterTargetURL(norm string) string {
 		return norm
 	}
 	// Bare profile (e.g. x.com/handle) -> target /media for photos & videos.
-	if !strings.Contains(p, "/") {
+	if !strings.Contains(p, "/") && !isTwitterReservedSegment(p) {
 		return u.Scheme + "://" + u.Host + "/" + p + "/media"
 	}
 	return norm
+}
+
+func isTwitterReservedSegment(seg string) bool {
+	switch strings.ToLower(seg) {
+	case "search", "home", "explore", "notifications", "i":
+		return true
+	default:
+		return false
+	}
 }
 
 func instagramTargets(norm string, includeVideos, includeShorts, includeImages bool) []PullTarget {
