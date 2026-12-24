@@ -375,7 +375,7 @@ func TestDuplicateQueueRoutes(t *testing.T) {
 		t.Fatalf("did not find pair for dup1 in %+v", pairs)
 	}
 
-	resReq := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/duplicates/%d/resolve", pair1.ID), strings.NewReader("action=keep_right"))
+	resReq := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/duplicates/%d/resolve", pair1.ID), strings.NewReader(url.Values{"action": {"keep_right"}, "seen": {pair1.State()}}.Encode()))
 	resReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	resReq.Header.Set("HX-Request", "true")
 	rec = httptest.NewRecorder()
@@ -443,7 +443,7 @@ func TestDuplicateQueueRoutes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := st.MarkSourcePulled(ctx, src.ID, ""); err != nil {
+	if err := st.MarkSourcePulled(ctx, src, ""); err != nil {
 		t.Fatal(err)
 	}
 	rec = httptest.NewRecorder()

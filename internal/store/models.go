@@ -1,5 +1,7 @@
 package store
 
+import "fmt"
+
 // Platform identifiers for creator sources.
 const (
 	PlatformYouTube   = "youtube"
@@ -161,6 +163,11 @@ type Item struct {
 	Categories      []Category
 }
 
+// Undecided reports whether the item waits to be approved or rejected.
+func (i Item) Undecided() bool {
+	return i.Status == StatusPending || i.Status == StatusFailed
+}
+
 // RejectedSource records a rejected item so future pulls skip it permanently
 // unless explicitly restored.
 type RejectedSource struct {
@@ -249,6 +256,18 @@ type DuplicatePair struct {
 	LeftItem        *Item
 	RightItem       *Item
 	RightRejected   *RejectedSource
+}
+
+// State describes the pair and its items, so that a decision made on an old page
+// is not applied to something else.
+func (p DuplicatePair) State() string {
+	state := p.Status
+	for _, item := range []*Item{p.LeftItem, p.RightItem} {
+		if item != nil {
+			state += fmt.Sprintf(" %d:%s", item.ID, item.Status)
+		}
+	}
+	return state
 }
 
 // DuplicatePairFilter filters /duplicates listings.

@@ -39,6 +39,23 @@ func EnsureLayout(mediaDir string) error {
 	return nil
 }
 
+// ClearTemp removes the work folders that a killed sift left in mediaDir. The
+// caller must be the only one using mediaDir.
+func ClearTemp(mediaDir string) error {
+	tmp := filepath.Join(mediaDir, "tmp")
+	entries, err := os.ReadDir(tmp)
+	if err != nil {
+		return err
+	}
+	var errs []error
+	for _, entry := range entries {
+		if entry.IsDir() && strings.HasPrefix(entry.Name(), "sift-") {
+			errs = append(errs, os.RemoveAll(filepath.Join(tmp, entry.Name())))
+		}
+	}
+	return errors.Join(errs...)
+}
+
 // ResolveContained resolves a relative path inside mediaDir and rejects any
 // path traversal escaping mediaDir.
 func ResolveContained(mediaDir, rel string) (string, error) {

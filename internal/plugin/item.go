@@ -70,7 +70,7 @@ func sourceItem(mgr *ingest.Manager, alias string, item store.Item) (sp.SourceIt
 		}
 	}
 
-	if item.Status == store.StatusPending || item.Status == store.StatusFailed {
+	if item.Undecided() {
 		out.Caps = append(out.Caps, capQueued)
 	}
 	if isWebPage(item.SourceURL) {

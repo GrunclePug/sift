@@ -764,3 +764,60 @@ func TestLockNewDatabaseThroughLinks(t *testing.T) {
 		t.Errorf("second lock through the link = %v, want ErrInUse", err)
 	}
 }
+
+// Posts of a newly enabled type can lie behind known ones, where an incremental
+// pull stops. A pull that was already running didn't look for them.
+func TestUpdateSourceAsksForFullPull(t *testing.T) {
+	ctx := t.Context()
+	st, err := Open(ctx, filepath.Join(t.TempDir(), "sift.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = st.Close() }()
+	creator, err := st.CreateCreator(ctx, "Demo", "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	src, err := st.CreateSource(ctx, Source{
+		CreatorID: creator.ID, Platform: PlatformTwitter, InputURL: "https://x.com/demo", IncludeImages: true, IncludeShorts: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		name   string
+		change func(*Source)
+		full   bool
+	}{
+		{"a new label", func(s *Source) { s.Label = "@demo" }, false},
+		{"fewer types", func(s *Source) { s.IncludeShorts = false }, false},
+		{"one more type", func(s *Source) { s.IncludeVideos = true }, true},
+		{"another link", func(s *Source) { s.InputURL = "https://x.com/other" }, true},
+	} {
+		pulled := src
+		finishPull := func() {
+			t.Helper()
+			if err := st.MarkSourcePulled(ctx, pulled, ""); err != nil {
+				t.Fatal(err)
+			}
+		}
+		check := func(when string) {
+			t.Helper()
+			got, err := st.GetSource(ctx, src.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if full := got.LastPulledAt == ""; full != c.full {
+				t.Errorf("after %s %s, the next pull is a full one: %v, want %v", c.name, when, full, c.full)
+			}
+		}
+		finishPull()
+		c.change(&src)
+		if err := st.UpdateSource(ctx, src); err != nil {
+			t.Fatal(err)
+		}
+		check("between pulls")
+		finishPull()
+		check("during a pull")
+	}
+}

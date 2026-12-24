@@ -5,11 +5,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 
+	"github.com/grunclepug/sift/internal/store"
 	sp "github.com/poipoi300/Mixed-Media-Spatial-Renderer/viewer/sdk/go"
 )
 
-// shownJobs is how many running jobs the panel has room for.
+// shownJobs is how many lines about pulls and downloads the panel has room for.
 const shownJobs = 3
 
 type httpBody struct {
@@ -89,7 +91,38 @@ func (p *Plugin) status(ctx context.Context) (panelStatus, error) {
 	for _, job := range jobs[:min(shownJobs, len(jobs))] {
 		out.JobLines = append(out.JobLines, job.Message)
 	}
+	if len(jobs) < shownJobs {
+		sources, err := lib.Store.ListEnabledSources(ctx)
+		if err != nil {
+			return panelStatus{}, err
+		}
+		if line := pullErrors(sources, jobs); line != "" {
+			out.JobLines = append(out.JobLines, line)
+		}
+	}
 	return out, nil
+}
+
+// pullErrors tells which sources had errors in their last pull, unless they
+// are being pulled again.
+func pullErrors(sources []store.Source, jobs []store.Job) string {
+	var failed []string
+	for _, src := range sources {
+		pulling := slices.ContainsFunc(jobs, func(job store.Job) bool {
+			return job.Kind == store.JobKindPull && job.SourceID == src.ID
+		})
+		if src.LastError != "" && !pulling {
+			failed = append(failed, src.CreatorName+" "+src.Label)
+		}
+	}
+	switch len(failed) {
+	case 0:
+		return ""
+	case 1:
+		return "The last pull of " + failed[0] + " had errors. Open sift for details."
+	default:
+		return fmt.Sprintf("The last pulls of %d sources had errors. Open sift for details.", len(failed))
+	}
 }
 
 func (p *Plugin) pullAll(ctx context.Context) (map[string]string, error) {

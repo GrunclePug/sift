@@ -316,14 +316,21 @@ func (s *Store) UpdateSource(ctx context.Context, src Source) error {
 	if src.Extractor == "" {
 		src.Extractor = ExtractorAuto
 	}
+	// Pulls stop at posts sift already has, so posts that the new settings let in
+	// need a pull like the first one.
 	res, err := s.write.ExecContext(ctx, `
 		UPDATE sources SET
+			last_pulled_at = CASE
+				WHEN input_url <> ? OR include_videos < ? OR include_shorts < ? OR include_images < ? THEN ''
+				ELSE last_pulled_at
+			END,
 			platform = ?, label = ?, input_url = ?,
 			include_videos = ?, include_shorts = ?, include_images = ?,
 			stage_videos = ?, max_video_height = ?,
 			cookies_from_browser = ?, cookies_file = ?, extractor = ?, enabled = ?,
 			updated_at = ?
 		WHERE id = ?`,
+		src.InputURL, boolToInt(src.IncludeVideos), boolToInt(src.IncludeShorts), boolToInt(src.IncludeImages),
 		src.Platform, strings.TrimSpace(src.Label), src.InputURL,
 		boolToInt(src.IncludeVideos), boolToInt(src.IncludeShorts), boolToInt(src.IncludeImages),
 		boolToInt(src.StageVideos), src.MaxVideoHeight,
@@ -423,13 +430,33 @@ func (s *Store) ListEnabledSources(ctx context.Context) ([]Source, error) {
 	return out, rows.Err()
 }
 
-// MarkSourcePulled records the outcome of a pull against a source.
-func (s *Store) MarkSourcePulled(ctx context.Context, sourceID int64, errMsg string) error {
-	_, err := s.write.ExecContext(ctx,
-		`UPDATE sources SET last_pulled_at = ?, last_error = ?, updated_at = ? WHERE id = ?`,
-		nowUTC(), strings.TrimSpace(errMsg), nowUTC(), sourceID,
+// MarkSourcePulled records the outcome of a pull of a source, given as it was
+// when the pull started. If it asks for more by now, the next pull is a full one.
+func (s *Store) MarkSourcePulled(ctx context.Context, pulled Source, errMsg string) error {
+	_, err := s.write.ExecContext(ctx, `
+		UPDATE sources SET
+			last_pulled_at = CASE
+				WHEN input_url <> ? OR include_videos > ? OR include_shorts > ? OR include_images > ? THEN ''
+				ELSE ?
+			END,
+			last_error = ?, updated_at = ?
+		WHERE id = ?`,
+		pulled.InputURL, boolToInt(pulled.IncludeVideos), boolToInt(pulled.IncludeShorts), boolToInt(pulled.IncludeImages),
+		nowUTC(), strings.TrimSpace(errMsg), nowUTC(), pulled.ID,
 	)
 	return err
+}
+
+// RecordFailedPost remembers that a pull could not save a post of a source, and
+// reports whether that is the first time.
+func (s *Store) RecordFailedPost(ctx context.Context, sourceID int64, sourceItemID string) (bool, error) {
+	res, err := s.write.ExecContext(ctx,
+		`INSERT OR IGNORE INTO failed_posts (source_id, source_item_id) VALUES (?, ?)`, sourceID, sourceItemID)
+	if err != nil {
+		return false, fmt.Errorf("record failed post: %w", err)
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
 }
 
 // --- Categories ---

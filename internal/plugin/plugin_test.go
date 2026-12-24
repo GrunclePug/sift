@@ -427,6 +427,14 @@ func TestPanelRoutes(t *testing.T) {
 	l := newLibrary(t)
 	l.edit(func(ctx context.Context, st *store.Store) {
 		l.add(ctx, st, store.UpsertItemInput{SourceItemID: "clip", SourceURL: "https://example.test/clip", MediaType: store.MediaVideo})
+		// Turned off, so its error is of no interest.
+		src, err := st.CreateSource(ctx, store.Source{CreatorID: l.creator.ID, Platform: store.PlatformTwitter, Label: "@off", InputURL: "https://x.com/off"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := st.MarkSourcePulled(ctx, src, "login required"); err != nil {
+			t.Fatal(err)
+		}
 	})
 	h := startPlugin(t, l.cfg)
 
@@ -449,6 +457,27 @@ func TestPanelRoutes(t *testing.T) {
 	}
 	if status, _ := request("POST", "/sift/status"); status != 404 {
 		t.Errorf("unknown route = %d", status)
+	}
+}
+
+func TestPullErrorsInPanel(t *testing.T) {
+	broken := store.Source{ID: 1, CreatorName: "Alice", Label: "@alice", LastError: "login required"}
+	other := store.Source{ID: 2, CreatorName: "Bob", Label: "@bob", LastError: "timed out"}
+	fine := store.Source{ID: 3, CreatorName: "Cleo", Label: "@cleo"}
+	pulling := []store.Job{{Kind: store.JobKindPull, SourceID: 1}}
+	for _, c := range []struct {
+		sources []store.Source
+		jobs    []store.Job
+		want    string
+	}{
+		{[]store.Source{fine}, nil, ""},
+		{[]store.Source{broken, fine}, nil, "The last pull of Alice @alice had errors. Open sift for details."},
+		{[]store.Source{broken, fine}, pulling, ""},
+		{[]store.Source{broken, other, fine}, nil, "The last pulls of 2 sources had errors. Open sift for details."},
+	} {
+		if got := pullErrors(c.sources, c.jobs); got != c.want {
+			t.Errorf("pullErrors(%d sources, %d jobs) = %q, want %q", len(c.sources), len(c.jobs), got, c.want)
+		}
 	}
 }
 

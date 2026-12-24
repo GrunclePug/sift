@@ -166,10 +166,10 @@ func (m *Manager) resolvePostPreviews(ctx context.Context, rej store.RejectedSou
 	} else {
 		entries, err = DiscoverYTDLP(ctx, m.cfg, src, target)
 	}
-	if err != nil {
-		return err
-	}
 	if len(entries) == 0 {
+		if err != nil {
+			return err
+		}
 		return errors.New("extractor returned no preview metadata")
 	}
 

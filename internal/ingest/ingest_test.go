@@ -1025,7 +1025,7 @@ func TestLibraryDuplicateAndSimilarityScanAndResolution(t *testing.T) {
 	}
 
 	// 2) Keep Right (highRes) -> deletes lowRes, merges CatA into highRes, tombstones lowRes URL without visual hash.
-	if _, err := mgr.ResolveDuplicatePair(ctx, pairs[0].ID, "keep_right"); err != nil {
+	if _, err := mgr.ResolveDuplicatePair(ctx, pairs[0].ID, "keep_right", pairs[0].State()); err != nil {
 		t.Fatalf("ResolveDuplicatePair(keep_right): %v", err)
 	}
 	if _, err := st.GetItem(ctx, lowRes.ID); err != store.ErrNotFound {
@@ -1056,7 +1056,7 @@ func TestLibraryDuplicateAndSimilarityScanAndResolution(t *testing.T) {
 	}
 
 	// 4) Keep Both dismisses (simA, simB) permanently — re-running similar scan must NOT reopen it!
-	if _, err := mgr.ResolveDuplicatePair(ctx, simPairs[0].ID, "keep_both"); err != nil {
+	if _, err := mgr.ResolveDuplicatePair(ctx, simPairs[0].ID, "keep_both", simPairs[0].State()); err != nil {
 		t.Fatalf("ResolveDuplicatePair(keep_both): %v", err)
 	}
 	j3, err := mgr.EnqueueScanDuplicates(ctx, true)

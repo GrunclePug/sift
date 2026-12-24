@@ -240,61 +240,65 @@ func (m *Manager) EnqueueSingleURL(ctx context.Context, creatorID int64, rawURL 
 // Otherwise (hybrid deferred video), it marks the item downloading and dispatches
 // a background download job.
 func (m *Manager) ApproveItem(ctx context.Context, itemID int64, categoryIDs []int64, replaceCats bool) (store.Item, error) {
-	claimed, err := m.claimItem(itemID)
-	if err != nil {
+	return m.approve(ctx, itemID, 0, categoryIDs, replaceCats)
+}
+
+// approve approves an item that waits for review, and then removes the item it
+// replaces, if any.
+func (m *Manager) approve(ctx context.Context, itemID, replaces int64, categoryIDs []int64, replaceCats bool) (store.Item, error) {
+	if err := m.claimItems(itemID); err != nil {
 		return store.Item{}, err
 	}
-	if !claimed {
-		return m.store.GetItem(ctx, itemID)
+	item, err := m.store.GetItem(ctx, itemID)
+	if err == nil && (item.Status == store.StatusApproved || item.Status == store.StatusRejected) {
+		err = ErrDecided
 	}
+	if err != nil {
+		m.releaseItems(itemID)
+		return store.Item{}, err
+	}
+	return m.approveClaimed(ctx, item, replaces, categoryIDs, replaceCats)
+}
+
+// approveClaimed is approve for an item the caller has claimed. It releases the
+// item, unless that is left to a download.
+func (m *Manager) approveClaimed(ctx context.Context, item store.Item, replaces int64, categoryIDs []int64, replaceCats bool) (store.Item, error) {
 	downloading := false
 	defer func() {
 		if !downloading {
-			m.clearActiveItem(itemID)
+			m.releaseItems(item.ID)
 		}
 	}()
-	item, err := m.store.GetItem(ctx, itemID)
-	if err != nil {
-		return store.Item{}, err
-	}
-	if item.Status == store.StatusRejected {
-		return store.Item{}, ErrDecided
-	}
-	if item.Status == store.StatusApproved {
-		if replaceCats {
-			if err := m.store.SetItemCategories(ctx, itemID, categoryIDs); err != nil {
-				return store.Item{}, err
-			}
-		}
-		return m.store.GetItem(ctx, itemID)
-	}
 
 	// Fast path: media is already staged locally.
 	if item.StagedPath != "" {
-		stagedAbs, err := media.ResolveContained(m.cfg.MediaDir, item.StagedPath)
-		if err == nil {
-			if _, stErr := os.Stat(stagedAbs); stErr == nil {
-				return m.finalizeLocalFile(ctx, item, stagedAbs, "", categoryIDs, replaceCats)
+		if staged, err := media.ResolveContained(m.cfg.MediaDir, item.StagedPath); err == nil {
+			if _, err := os.Stat(staged); err == nil {
+				approved, err := m.finalizeLocalFile(ctx, item, staged, "", categoryIDs, replaceCats)
+				if err == nil {
+					m.retireReplaced(ctx, replaces, item.ID)
+				}
+				return approved, err
 			}
 		}
 	}
 
 	// Deferred download path (hybrid videos or retry after failure).
-	if err := m.store.MarkItemDownloading(ctx, itemID, categoryIDs, replaceCats); err != nil {
+	if err := m.store.MarkItemDownloading(ctx, item.ID, categoryIDs, replaceCats); err != nil {
 		return store.Item{}, err
 	}
 	jobID, err := m.store.CreateJob(ctx, store.JobKindDownload, item.CreatorID, item.SourceID, item.ID, fmt.Sprintf("Download %s", item.Title))
 	if err != nil {
-		_ = m.store.MarkItemFailed(ctx, itemID, err.Error())
+		_ = m.store.MarkItemFailed(ctx, item.ID, err.Error())
 		return store.Item{}, err
 	}
-	if err := m.enqueue(workerTask{kind: taskDownloadItem, jobID: jobID, itemID: itemID}); err != nil {
-		_ = m.store.MarkItemFailed(ctx, itemID, err.Error())
+	if err := m.enqueue(workerTask{kind: taskDownloadItem, jobID: jobID, itemID: item.ID, replaceItemID: replaces}); err != nil {
+		_ = m.store.MarkItemFailed(ctx, item.ID, err.Error())
 		_ = m.store.FinishJob(ctx, jobID, store.JobFailed, 0, 0, 0, "Failed to enqueue download", err.Error())
 		return store.Item{}, err
 	}
 	downloading = true
-	return m.store.GetItem(ctx, itemID)
+	return m.store.GetItem(ctx, item.ID)
 }
 
 // ResumeDownloads queues the downloads a previous run did not finish. One that
@@ -335,26 +339,6 @@ func (m *Manager) ReplaceDuplicateItem(ctx context.Context, itemID int64, catego
 		return m.ApproveItem(ctx, itemID, categoryIDs, replaceCats)
 	}
 
-	claimed, err := m.claimItem(itemID)
-	if err != nil {
-		return store.Item{}, err
-	}
-	if !claimed {
-		return m.store.GetItem(ctx, itemID)
-	}
-	downloading := false
-	defer func() {
-		if !downloading {
-			m.clearActiveItem(itemID)
-		}
-	}()
-	if item, err = m.store.GetItem(ctx, itemID); err != nil {
-		return store.Item{}, err
-	}
-	if item.Status == store.StatusApproved || item.Status == store.StatusRejected {
-		return store.Item{}, ErrDecided
-	}
-
 	mergedCats := categoryIDs
 	if !replaceCats {
 		seen := make(map[int64]bool)
@@ -373,36 +357,17 @@ func (m *Manager) ReplaceDuplicateItem(ctx context.Context, itemID int64, catego
 		replaceCats = len(mergedCats) > 0
 	}
 
-	// Fast path: staged file already on disk.
-	if item.StagedPath != "" {
-		if stagedAbs, err := media.ResolveContained(m.cfg.MediaDir, item.StagedPath); err == nil {
-			if _, stErr := os.Stat(stagedAbs); stErr == nil {
-				approved, err := m.finalizeLocalFile(ctx, item, stagedAbs, "", mergedCats, replaceCats)
-				if err != nil {
-					return store.Item{}, err
-				}
-				m.retireReplacedItem(ctx, oldItem, approved.ID)
-				return approved, nil
-			}
-		}
-	}
+	return m.approve(ctx, itemID, oldItem.ID, mergedCats, replaceCats)
+}
 
-	// Deferred download path: retire oldItem only once download succeeds.
-	if err := m.store.MarkItemDownloading(ctx, itemID, mergedCats, replaceCats); err != nil {
-		return store.Item{}, err
+// retireReplaced removes the item that itemID replaces, if there is one.
+func (m *Manager) retireReplaced(ctx context.Context, replaced, itemID int64) {
+	if replaced <= 0 {
+		return
 	}
-	jobID, err := m.store.CreateJob(ctx, store.JobKindDownload, item.CreatorID, item.SourceID, item.ID, fmt.Sprintf("Download replacement %s", item.Title))
-	if err != nil {
-		_ = m.store.MarkItemFailed(ctx, itemID, err.Error())
-		return store.Item{}, err
+	if old, err := m.store.GetItem(ctx, replaced); err == nil {
+		m.retireReplacedItem(ctx, old, itemID)
 	}
-	if err := m.enqueue(workerTask{kind: taskDownloadItem, jobID: jobID, itemID: itemID, replaceItemID: oldItem.ID}); err != nil {
-		_ = m.store.MarkItemFailed(ctx, itemID, err.Error())
-		_ = m.store.FinishJob(ctx, jobID, store.JobFailed, 0, 0, 0, "Failed to enqueue replacement download", err.Error())
-		return store.Item{}, err
-	}
-	downloading = true
-	return m.store.GetItem(ctx, itemID)
 }
 
 func (m *Manager) retireReplacedItem(ctx context.Context, oldItem store.Item, replacementID int64) {
@@ -428,19 +393,15 @@ func (m *Manager) retireReplacedItem(ctx context.Context, oldItem store.Item, re
 // leaves alone an item that was approved, or is being approved, in the
 // meantime, and returns ErrDecided.
 func (m *Manager) RejectQueued(ctx context.Context, itemID int64) error {
-	claimed, err := m.claimItem(itemID)
-	if err != nil {
+	if err := m.claimItems(itemID); err != nil {
 		return err
 	}
-	if !claimed {
-		return ErrDecided
-	}
-	defer m.clearActiveItem(itemID)
+	defer m.releaseItems(itemID)
 	item, err := m.store.GetItem(ctx, itemID)
 	if err != nil {
 		return err
 	}
-	if item.Status != store.StatusPending && item.Status != store.StatusFailed {
+	if !item.Undecided() {
 		return ErrDecided
 	}
 	return m.RejectItem(ctx, itemID)
@@ -502,25 +463,31 @@ func (m *Manager) clearActiveSource(id int64) {
 	m.mu.Unlock()
 }
 
-// claimItem reserves an item for one decision at a time. It reports false when
-// another decision or a download has it. clearActiveItem releases it.
-func (m *Manager) claimItem(id int64) (bool, error) {
+// claimItems reserves items for one decision at a time. It returns ErrDecided,
+// and reserves none, if another decision or a download has one of them.
+func (m *Manager) claimItems(ids ...int64) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.closed {
-		return false, errors.New("worker pool is stopping")
+		return errors.New("worker pool is stopping")
 	}
-	if m.activeItems[id] {
-		return false, nil
+	for _, id := range ids {
+		if m.activeItems[id] {
+			return ErrDecided
+		}
 	}
-	m.activeItems[id] = true
-	return true, nil
+	for _, id := range ids {
+		m.activeItems[id] = true
+	}
+	return nil
 }
 
-func (m *Manager) clearActiveItem(id int64) {
+func (m *Manager) releaseItems(ids ...int64) {
 	m.mu.Lock()
-	delete(m.activeItems, id)
-	m.mu.Unlock()
+	defer m.mu.Unlock()
+	for _, id := range ids {
+		delete(m.activeItems, id)
+	}
 }
 
 func (m *Manager) handleTask(ctx context.Context, task workerTask) {
@@ -531,7 +498,7 @@ func (m *Manager) handleTask(ctx context.Context, task workerTask) {
 	case taskPullURL:
 		m.runPullSingleURL(ctx, task)
 	case taskDownloadItem:
-		defer m.clearActiveItem(task.itemID)
+		defer m.releaseItems(task.itemID)
 		m.runDownloadItem(ctx, task.jobID, task.itemID, task.replaceItemID)
 	case taskIndexLibrary:
 		m.runIndexLibrary(ctx, task.jobID, task.includeSimilar)
@@ -545,6 +512,25 @@ func (m *Manager) incrementalStopLimit() int {
 	return defaultIncrementalStopPosts
 }
 
+// failedPosts counts the posts that a pull found but could not save.
+type failedPosts struct {
+	count int
+	first string
+	retry bool // some of them failed for the first time
+}
+
+func (f *failedPosts) add(entry DiscoveredEntry, err error, firstTime bool) {
+	f.count++
+	f.retry = f.retry || firstTime
+	if f.first == "" {
+		f.first = fmt.Sprintf("%s: %v", entry.SourceURL, err)
+	}
+}
+
+func (f *failedPosts) String() string {
+	return fmt.Sprintf("%d item(s) could not be saved, the first being %s", f.count, f.first)
+}
+
 func (m *Manager) runPullSource(ctx context.Context, jobID, sourceID int64, fullRescan bool) {
 	src, err := m.store.GetSource(ctx, sourceID)
 	if err != nil {
@@ -554,7 +540,7 @@ func (m *Manager) runPullSource(ctx context.Context, jobID, sourceID int64, full
 	targets := BuildPullTargets(src)
 	if len(targets) == 0 {
 		msg := "No pull targets enabled for source (enable videos, shorts, or images)"
-		_ = m.store.MarkSourcePulled(ctx, sourceID, msg)
+		_ = m.store.MarkSourcePulled(ctx, src, msg)
 		_ = m.store.FinishJob(ctx, jobID, store.JobFailed, 0, 0, 0, msg, msg)
 		return
 	}
@@ -573,6 +559,7 @@ func (m *Manager) runPullSource(ctx context.Context, jobID, sourceID int64, full
 		downloaded          int
 		stoppedEarlyTargets int
 		errs                []string
+		failed              failedPosts
 		addedThisJob        = make(map[string]bool)
 		lastProgress        = time.Now()
 	)
@@ -601,7 +588,15 @@ func (m *Manager) runPullSource(ctx context.Context, jobID, sourceID int64, full
 			}
 			res, inErr := m.ingestDiscovered(ctx, src, entry)
 			if inErr != nil {
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
 				m.logger.Warn("ingest entry failed", "source_id", sourceID, "item", entry.SourceItemID, "err", inErr)
+				firstTime, err := m.store.RecordFailedPost(ctx, sourceID, entry.SourceItemID)
+				if err != nil {
+					return err
+				}
+				failed.add(entry, inErr, firstTime)
 				return nil
 			}
 			if res.skipped {
@@ -663,18 +658,30 @@ func (m *Manager) runPullSource(ctx context.Context, jobID, sourceID int64, full
 		}
 	}
 
+	next := "The next pull checks every post again."
+	sourceErr := strings.Join(errs, "; ")
+	if failed.count > 0 {
+		errs = append(errs, failed.String())
+		// Each post gets one more try. Otherwise, one that stays broken would make
+		// every pull a full one.
+		if failed.retry {
+			sourceErr = strings.Join(errs, "; ")
+		} else if sourceErr == "" {
+			next = "Full Rescan tries the missing posts again."
+		}
+	}
+	_ = m.store.MarkSourcePulled(ctx, src, sourceErr)
 	errSummary := strings.Join(errs, "; ")
-	_ = m.store.MarkSourcePulled(ctx, sourceID, errSummary)
 	if len(errs) > 0 && discovered == 0 && skipped == 0 {
 		_ = m.store.FinishJob(ctx, jobID, store.JobFailed, discovered, skipped, downloaded, "Pull failed", errSummary)
 		return
 	}
 	msg := fmt.Sprintf("Pull finished: %d queued, %d skipped, %d staged", discovered, skipped, downloaded)
-	if stoppedEarlyTargets > 0 {
+	switch {
+	case errSummary != "":
+		msg = fmt.Sprintf("Pull incomplete: %d queued, %d skipped, %d staged. %s", discovered, skipped, downloaded, next)
+	case stoppedEarlyTargets > 0:
 		msg += " (caught up)"
-	}
-	if errSummary != "" {
-		msg += " (partial errors)"
 	}
 	_ = m.store.FinishJob(ctx, jobID, store.JobCompleted, discovered, skipped, downloaded, msg, errSummary)
 }
@@ -711,6 +718,7 @@ func (m *Manager) runPullSingleURL(ctx context.Context, task workerTask) {
 
 	discovered, skipped, downloaded := 0, 0, 0
 	var errs []string
+	var failed failedPosts
 	lastProgress := time.Now()
 	onEntry := func(entry DiscoveredEntry) error {
 		if ctx.Err() != nil {
@@ -719,6 +727,7 @@ func (m *Manager) runPullSingleURL(ctx context.Context, task workerTask) {
 		res, inErr := m.ingestDiscovered(ctx, syntheticSrc, entry)
 		if inErr != nil {
 			m.logger.Warn("ingest single url entry", "url", norm, "err", inErr)
+			failed.add(entry, inErr, true)
 			return nil
 		}
 		if res.skipped {
@@ -758,13 +767,20 @@ func (m *Manager) runPullSingleURL(ctx context.Context, task workerTask) {
 		_ = m.store.FinishJob(ctx, task.jobID, store.JobCancelled, discovered, skipped, downloaded, "Cancelled", ctx.Err().Error())
 		return
 	}
+	if failed.count > 0 {
+		errs = append(errs, failed.String())
+	}
 	errSummary := strings.Join(errs, "; ")
 	if len(errs) > 0 && discovered == 0 && skipped == 0 {
 		_ = m.store.FinishJob(ctx, task.jobID, store.JobFailed, 0, 0, 0, "URL pull failed", errSummary)
 		return
 	}
+	outcome := "finished"
+	if errSummary != "" {
+		outcome = "incomplete"
+	}
 	_ = m.store.FinishJob(ctx, task.jobID, store.JobCompleted, discovered, skipped, downloaded,
-		fmt.Sprintf("URL pull finished: %d queued, %d skipped, %d staged", discovered, skipped, downloaded), errSummary)
+		fmt.Sprintf("URL pull %s: %d queued, %d skipped, %d staged", outcome, discovered, skipped, downloaded), errSummary)
 }
 
 // ingestDiscovered applies rejection memory and the hybrid staging model:
@@ -931,11 +947,7 @@ func (m *Manager) runDownloadItem(ctx context.Context, jobID, itemID, replaceIte
 		_ = m.store.FinishJob(ctx, jobID, store.JobFailed, 0, 0, 0, "Finalize failed", err.Error())
 		return
 	}
-	if replaceItemID > 0 {
-		if oldItem, err := m.store.GetItem(ctx, replaceItemID); err == nil {
-			m.retireReplacedItem(ctx, oldItem, itemID)
-		}
-	}
+	m.retireReplaced(ctx, replaceItemID, itemID)
 	_ = m.store.FinishJob(ctx, jobID, store.JobCompleted, 0, 0, 1, fmt.Sprintf("Approved and downloaded %s", item.Title), "")
 }
 
@@ -967,10 +979,7 @@ func (m *Manager) freshMediaURL(ctx context.Context, src store.Source, item stor
 	if ResolveExtractor(src) != store.ExtractorGalleryDL || item.SourceURL == "" {
 		return ""
 	}
-	entries, err := DiscoverGalleryDL(ctx, m.cfg, src, PullTarget{URL: item.SourceURL})
-	if err != nil {
-		return ""
-	}
+	entries, _ := DiscoverGalleryDL(ctx, m.cfg, src, PullTarget{URL: item.SourceURL})
 	for _, e := range entries {
 		if e.SourceItemID == item.SourceItemID && !strings.HasPrefix(e.RemoteMediaURL, "ytdl:") {
 			return e.RemoteMediaURL

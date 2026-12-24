@@ -40,6 +40,9 @@ func Open(ctx context.Context, cfg config.Config, version string, logger *slog.L
 	if err != nil {
 		return nil, err
 	}
+	if err := media.ClearTemp(cfg.MediaDir); err != nil {
+		logger.Warn("clear temporary files", "err", err)
+	}
 	st, err := store.Open(ctx, cfg.DBPath)
 	if err != nil {
 		_ = lock.Close()

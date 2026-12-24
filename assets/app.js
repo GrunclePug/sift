@@ -546,7 +546,33 @@
     }
   });
 
+  // htmx leaves the page as it is when an action fails, so say what went wrong.
+  // Actions come from forms. What refreshes on its own just tries again.
+  function showActionError(ctx, message) {
+    if (!ctx || !ctx.sourceElement.closest("form")) return;
+    var box = document.getElementById("action-error");
+    box.textContent = message;
+    box.classList.toggle("hidden", !message);
+  }
+
+  document.addEventListener("htmx:response:error", function (ev) {
+    var ctx = ev.detail.ctx;
+    if (ctx.response.headers.get("HX-Redirect")) return;
+    showActionError(ctx, ctx.text.trim() || "sift answered with error " + ctx.response.status + ".");
+  });
+
+  document.addEventListener("htmx:error", function (ev) {
+    var error = ev.detail.error; // just "timeout" for a request that took too long
+    showActionError(ev.detail.ctx, "The action failed: " + (error.message || error));
+  });
+
   document.addEventListener("htmx:before:request", function (ev) {
+    // The second half of a double click waits until the first is answered.
+    if (!ev.detail.ctx.sourceElement.isConnected) {
+      ev.preventDefault();
+      return;
+    }
+    showActionError(ev.detail.ctx, "");
     var slide = ev.detail.ctx.sourceElement.closest(".review-slide");
     if (!slide) return;
     slide.setAttribute("data-submitting", "1");
