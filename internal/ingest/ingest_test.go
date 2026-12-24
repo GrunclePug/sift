@@ -421,7 +421,8 @@ func TestZenProfileCookieResolution(t *testing.T) {
 		t.Fatal(err)
 	}
 	profilesINI := "[Profile0]\nName=Default (release)\nPath=abc123.Default (release)\n\n[InstallABCD]\nDefault=abc123.Default (release)\n\n[Profile1]\nName=Default Profile\nPath=old999.Default Profile\nDefault=1\n" +
-		"\n[Profile2]\nName=Work\nPath=1.big\n\n[Profile3]\nName=work\nPath=2.small\n"
+		"\n[Profile2]\nName=Work\nPath=1.big\n\n[Profile3]\nName=work\nPath=2.small\n" +
+		"\n[Profile4]\nName=Moved\nPath=3.gone\n\n[Profile5]\nName=Moved\nPath=old999.Default Profile\n\n[Profile6]\nName=Moved\nPath=4.gone\n"
 	if err := os.WriteFile(filepath.Join(zenDir, "profiles.ini"), []byte(profilesINI), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -450,6 +451,7 @@ func TestZenProfileCookieResolution(t *testing.T) {
 		"zen:Work":                   filepath.Join(zenDir, "1.big"),
 		"zen:work":                   filepath.Join(zenDir, "2.small"),
 		"zen:WORK":                   filepath.Join(zenDir, "WORK"), // could be either
+		"zen:moved":                  emptyProfile,
 	} {
 		got := ResolveCookies(config.Config{}, store.Source{CookiesFromBrowser: spec})
 		if got.GalleryArg != "zen:"+want || got.YTDLPArg != "firefox:"+want {

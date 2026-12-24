@@ -240,7 +240,7 @@ func parseYTDLPLine(raw []byte, platform string, target PullTarget) (DiscoveredE
 		}
 	}
 	canonical := CanonicalizeURL(platform, sourceURL)
-	if platform == store.PlatformGeneric && rec.PlaylistIndex > 1 && rec.WebpageURL == rec.PlaylistWebpageURL {
+	if platform == store.PlatformGeneric && rec.PlaylistIndex > 1 && rec.WebpageURL != "" && rec.WebpageURL == rec.PlaylistWebpageURL {
 		canonical = fmt.Sprintf("%s#%d", canonical, rec.PlaylistIndex) // one of several videos on a page
 	}
 	itemID := rec.ID

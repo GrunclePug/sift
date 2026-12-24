@@ -51,6 +51,7 @@ func TestSafeReturnPath(t *testing.T) {
 		"\\\\evil.test":      "/fallback",
 		"/\t/evil.test":      "/fallback",
 		"////evil.test":      "/fallback",
+		"//?q=1":             "/fallback",
 		"/./\\evil.test":     "/fallback", // redirects shorten the path
 		"/x/../\\evil.test":  "/fallback",
 	} {

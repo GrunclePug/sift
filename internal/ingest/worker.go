@@ -1327,8 +1327,13 @@ func (m *Manager) cacheThumb(ctx context.Context, creatorSlug string, entry Disc
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, posterTimeout)
 		defer cancel()
-		err = media.MakeVideoThumb(ctx, m.cfg.FFmpegBin, video, abs,
-			"-protocol_whitelist", "http,https,tls,tcp", "-user_agent", userAgent, "-referer", entry.SourceURL)
+		args := []string{"-protocol_whitelist", "http,https,tls,tcp", "-user_agent", userAgent}
+		// ffmpeg sends the referer as it is, so a line break in it would let a
+		// site add requests of its own. Parsing refuses those.
+		if _, err := url.Parse(entry.SourceURL); err == nil {
+			args = append(args, "-referer", entry.SourceURL)
+		}
+		err = media.MakeVideoThumb(ctx, m.cfg.FFmpegBin, video, abs, args...)
 	default:
 		err = errors.New("the site gave no thumbnail")
 	}

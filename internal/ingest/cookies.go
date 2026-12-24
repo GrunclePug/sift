@@ -146,8 +146,7 @@ func resolveZenProfile(name string) string {
 		return name
 	}
 	for _, root := range roots {
-		dir := filepath.Join(root, name)
-		if st, err := os.Stat(dir); err == nil && st.IsDir() {
+		if dir := filepath.Join(root, name); isDir(dir) {
 			return dir
 		}
 	}
@@ -155,7 +154,10 @@ func resolveZenProfile(name string) string {
 	for _, root := range roots {
 		for _, sec := range readProfilesINI(root) {
 			n, path := sec.values["Name"], sec.values["Path"]
-			if strings.HasPrefix(sec.name, "Profile") && strings.EqualFold(n, name) && path != "" && named[n] == "" {
+			if !strings.HasPrefix(sec.name, "Profile") || !strings.EqualFold(n, name) || path == "" {
+				continue
+			}
+			if !isDir(named[n]) { // an old entry can share the name
 				named[n] = profileDir(root, path)
 			}
 		}
@@ -286,6 +288,11 @@ func defaultProfilePath(sections []iniSection) string {
 		}
 	}
 	return ""
+}
+
+func isDir(path string) bool {
+	st, err := os.Stat(path)
+	return err == nil && st.IsDir()
 }
 
 func hasCookiesDB(profileDir string) bool {

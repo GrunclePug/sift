@@ -107,7 +107,7 @@ func TestSameNameOnOtherSites(t *testing.T) {
 		parse(`{"id":"clips-1","extractor_key":"HTML5MediaEmbed","webpage_url":"https://a.test/clips","playlist_index":1,"playlist_webpage_url":"https://a.test/clips"}`),
 		parse(`{"id":"clips-2","extractor_key":"HTML5MediaEmbed","webpage_url":"https://a.test/clips","playlist_index":2,"playlist_webpage_url":"https://a.test/clips"}`),
 		parse(`{"extractor_key":"Generic","webpage_url":"https://a.test/post","playlist_index":2,"playlist_webpage_url":"https://a.test/feed"}`),
-		parse(`{"extractor_key":"TedEmbed","webpage_url":"https://a.test/talk"}`),
+		parse(`{"extractor_key":"TedEmbed","url":"https://a.test/talk","playlist_index":2}`),
 		parse(`{"extractor_key":"TedEmbed","webpage_url":"https://b.test/talk"}`),
 	}
 	mgr, _ := reviewSetup(t, "", "")
@@ -124,6 +124,10 @@ func TestSameNameOnOtherSites(t *testing.T) {
 	}
 	if got := entries[4].CanonicalURL; got != "https://a.test/post" {
 		t.Errorf("second link of a feed = %s", got)
+	}
+
+	if got := entries[5].CanonicalURL; got != "https://a.test/talk" {
+		t.Errorf("link without a page = %s", got)
 	}
 
 	// A site's own IDs stay as they are.
@@ -216,7 +220,7 @@ func TestThumbnailFromRemoteVideo(t *testing.T) {
 		t.Skip("ffmpeg not installed on PATH")
 	}
 	dir := t.TempDir()
-	for name, picture := range map[string]string{"clip": "testsrc2=duration=2", "short": "testsrc2=duration=0.5", "black": "color=black:duration=2"} {
+	for name, picture := range map[string]string{"clip": "testsrc2=duration=2", "short": "testsrc2=duration=0.5", "split": "testsrc=duration=2", "black": "color=black:duration=2"} {
 		cmd := exec.CommandContext(t.Context(), ffmpeg, "-v", "error", "-f", "lavfi", "-i", picture+":size=64x48:rate=10", "-pix_fmt", "yuv420p", filepath.Join(dir, name+".mp4"))
 		if out, err := cmd.CombinedOutput(); err != nil {
 			t.Fatalf("%v: %s", err, out)
@@ -225,7 +229,14 @@ func TestThumbnailFromRemoteVideo(t *testing.T) {
 	const post = "https://x.com/demo/status/1"
 	files := http.FileServer(http.Dir(dir))
 	site := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Referer() != post || r.UserAgent() != userAgent {
+		if r.Header.Get("X-Added") != "" {
+			t.Error("a post's address added a header")
+		}
+		want := post
+		if r.URL.Path == "/split.mp4" {
+			want = ""
+		}
+		if r.Referer() != want || r.UserAgent() != userAgent {
 			t.Errorf("asked with referer %q and user agent %q", r.Referer(), r.UserAgent())
 		}
 		files.ServeHTTP(w, r)
@@ -240,6 +251,8 @@ func TestThumbnailFromRemoteVideo(t *testing.T) {
 			SourceURL: post, CanonicalURL: post + "#" + name, RemoteMediaURL: site.URL + "/" + name + ".mp4",
 		}
 	}
+	split := onX("split")
+	split.SourceURL += "\r\nX-Added: 1"
 	onPage, _ := parseYTDLPLine(fmt.Appendf(nil, `{"id": "page", "extractor_key": "HTML5MediaEmbed", "webpage_url": %q, "url": "%s/clip.mp4"}`, post, site.URL), store.PlatformGeneric, PullTarget{})
 	for _, c := range []struct {
 		name                       string
@@ -251,6 +264,7 @@ func TestThumbnailFromRemoteVideo(t *testing.T) {
 		{"black", onX("black"), true, false}, // like every other video that starts black
 		{"missing", onX("missing"), false, false},
 		{"page", onPage, true, true},
+		{"split", split, true, true},
 	} {
 		name, entry := c.name, c.entry
 		if res, err := mgr.ingestDiscovered(t.Context(), store.Source{CreatorID: 1, CreatorSlug: "demo"}, entry); err != nil || !res.added {
