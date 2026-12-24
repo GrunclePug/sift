@@ -16,18 +16,20 @@ import (
 
 func TestDetectPlatform(t *testing.T) {
 	for raw, want := range map[string]string{
-		"https://x.com/demo":                    store.PlatformTwitter,
-		"https://mobile.twitter.com/demo":       store.PlatformTwitter,
-		"X.com/demo":                            store.PlatformTwitter,
-		"https://youtu.be/abc":                  store.PlatformYouTube,
-		"https://music.youtube.com:443/watch":   store.PlatformYouTube,
-		"instagram.com/demo":                    store.PlatformInstagram,
-		"https://www.phoenix.com/clip":          store.PlatformGeneric,
-		"https://dropbox.com/s/clip.mp4":        store.PlatformGeneric,
-		"https://site.test/?from=instagram.com": store.PlatformGeneric,
-		"https://x.com.site.test/demo":          store.PlatformGeneric,
-		"@demo":                                 store.PlatformGeneric,
-		"":                                      store.PlatformGeneric,
+		"https://x.com/demo":                            store.PlatformTwitter,
+		"https://mobile.twitter.com/demo":               store.PlatformTwitter,
+		"X.com/demo":                                    store.PlatformTwitter,
+		"https://youtu.be/abc":                          store.PlatformYouTube,
+		"https://music.youtube.com:443/watch":           store.PlatformYouTube,
+		"instagram.com/demo":                            store.PlatformInstagram,
+		"https://www.phoenix.com/clip":                  store.PlatformGeneric,
+		"https://dropbox.com/s/clip.mp4":                store.PlatformGeneric,
+		"https://site.test/?from=instagram.com":         store.PlatformGeneric,
+		"https://x.com.site.test/demo":                  store.PlatformGeneric,
+		"x.com/demo/status/1?ref_url=https://site.test": store.PlatformTwitter,
+		"//x.com/demo":                                  store.PlatformTwitter,
+		"@demo":                                         store.PlatformGeneric,
+		"":                                              store.PlatformGeneric,
 	} {
 		if got := DetectPlatform(raw); got != want {
 			t.Errorf("DetectPlatform(%q) = %s, want %s", raw, got, want)
@@ -42,6 +44,9 @@ func TestTwitterTargets(t *testing.T) {
 		"https://x.com/demo/status/1":             "https://x.com/demo/status/1",
 		"https://x.com/search?q=from%3Ademo+cats": "https://x.com/search?q=from%3Ademo+cats",
 		"https://x.com/home":                      "https://x.com/home",
+		"x.com/demo?from=https://site.test":       "https://x.com/demo/media",
+		"//x.com/demo":                            "https://x.com/demo/media",
+		"demo":                                    "https://x.com/demo/media",
 	} {
 		got := BuildPullTargets(store.Source{Platform: store.PlatformTwitter, InputURL: link})
 		if len(got) != 1 || got[0].URL != want {
@@ -98,6 +103,8 @@ func TestSameNameOnOtherSites(t *testing.T) {
 		parse(`{"id":"clips-1","extractor_key":"HTML5MediaEmbed","webpage_url":"https://a.test/clips","playlist_index":1,"playlist_webpage_url":"https://a.test/clips"}`),
 		parse(`{"id":"clips-2","extractor_key":"HTML5MediaEmbed","webpage_url":"https://a.test/clips","playlist_index":2,"playlist_webpage_url":"https://a.test/clips"}`),
 		parse(`{"extractor_key":"Generic","webpage_url":"https://a.test/post","playlist_index":2,"playlist_webpage_url":"https://a.test/feed"}`),
+		parse(`{"extractor_key":"TedEmbed","webpage_url":"https://a.test/talk"}`),
+		parse(`{"extractor_key":"TedEmbed","webpage_url":"https://b.test/talk"}`),
 	}
 	mgr, _ := reviewSetup(t, "", "")
 	for _, entry := range entries {

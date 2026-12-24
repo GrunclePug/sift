@@ -420,7 +420,8 @@ func TestZenProfileCookieResolution(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(realProfile, "cookies.sqlite"), []byte("sqlite"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	profilesINI := "[Profile0]\nName=Default (release)\nPath=abc123.Default (release)\n\n[InstallABCD]\nDefault=abc123.Default (release)\n\n[Profile1]\nName=Default Profile\nPath=old999.Default Profile\nDefault=1\n"
+	profilesINI := "[Profile0]\nName=Default (release)\nPath=abc123.Default (release)\n\n[InstallABCD]\nDefault=abc123.Default (release)\n\n[Profile1]\nName=Default Profile\nPath=old999.Default Profile\nDefault=1\n" +
+		"\n[Profile2]\nName=Work\nPath=1.big\n\n[Profile3]\nName=work\nPath=2.small\n"
 	if err := os.WriteFile(filepath.Join(zenDir, "profiles.ini"), []byte(profilesINI), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -446,6 +447,9 @@ func TestZenProfileCookieResolution(t *testing.T) {
 		"zen:old999.Default Profile": emptyProfile,
 		"zen:" + emptyProfile:        emptyProfile,
 		"zen:typo":                   filepath.Join(zenDir, "typo"),
+		"zen:Work":                   filepath.Join(zenDir, "1.big"),
+		"zen:work":                   filepath.Join(zenDir, "2.small"),
+		"zen:WORK":                   filepath.Join(zenDir, "WORK"), // could be either
 	} {
 		got := ResolveCookies(config.Config{}, store.Source{CookiesFromBrowser: spec})
 		if got.GalleryArg != "zen:"+want || got.YTDLPArg != "firefox:"+want {

@@ -190,6 +190,7 @@ done
 // that are no plain word, must not get through.
 func TestGalleryFilter(t *testing.T) {
 	const page, story = "https://x.com/demo/status/100", "https://www.instagram.com/stories/demo/"
+	const highlight = "https://www.instagram.com/s/aGlnaGxpZ2h0OjE3?story_media_id=1001"
 	python, err := exec.LookPath("python3")
 	if err != nil {
 		t.Skip("python3 not installed on PATH")
@@ -210,10 +211,14 @@ func TestGalleryFilter(t *testing.T) {
 		{"1001", story + "1001/", "'post_shortcode': 'USER', 'media_id': '1001', 'num': 1", "True"},
 		{"1001", story + "1001/", "'post_shortcode': 'USER', 'media_id': '1001p', 'num': 1", "False"}, // its preview
 		{"1001p", story + "1001p/", "'post_shortcode': 'USER', 'media_id': '1001', 'num': 1", "False"},
+		{"1001", highlight, "'post_shortcode': '17', 'media_id': '1001', 'num': 1", "True"},
+		{"1001", highlight, "'post_shortcode': '17', 'media_id': '1001p', 'num': 1", "False"},
 	} {
 		// yt-dlp's items have the address of their page as the link.
 		address, _, _ := strings.Cut(c.canonical, "#")
-		filter := galleryFilter(store.Item{SourceItemID: c.id, SourceURL: address, CanonicalURL: c.canonical, RemoteMediaURL: address})
+		filter := galleryFilter(store.Item{
+			Platform: DetectPlatform(address), SourceItemID: c.id, SourceURL: address, CanonicalURL: c.canonical, RemoteMediaURL: address,
+		})
 		out, err := exec.CommandContext(t.Context(), python, "-c", "import sys; print(eval(sys.argv[1], {}, {"+c.file+"}))", filter).CombinedOutput()
 		if got := strings.TrimSpace(string(out)); err != nil || got != c.want {
 			t.Errorf("%s for %s = %s (%v), want %s", filter, c.file, got, err, c.want)

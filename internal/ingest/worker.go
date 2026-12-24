@@ -1066,7 +1066,8 @@ func videoPage(item store.Item) (page string, number int, ok bool) {
 }
 
 func isStory(item store.Item) bool {
-	return strings.Contains(item.SourceURL, "instagram.com/stories/") || strings.Contains(item.SourceURL, "instagram.com/s/")
+	return item.Platform == store.PlatformInstagram &&
+		(strings.Contains(item.SourceURL, "instagram.com/stories/") || strings.Contains(item.SourceURL, "instagram.com/s/"))
 }
 
 // namelessStory reports whether an item is an Instagram story that sift 0.7.0 or

@@ -18,11 +18,7 @@ type PullTarget struct {
 
 // DetectPlatform guesses the platform constant from a URL or handle.
 func DetectPlatform(raw string) string {
-	s := strings.TrimSpace(raw)
-	if !strings.Contains(s, "://") {
-		s = "https://" + s
-	}
-	u, err := url.Parse(s)
+	u, err := url.Parse(withScheme(strings.TrimSpace(raw)))
 	if err != nil {
 		return store.PlatformGeneric
 	}
@@ -44,6 +40,15 @@ func DetectPlatform(raw string) string {
 	}
 }
 
+// withScheme adds https to a link without a scheme. Its query can hold another
+// link, which has one.
+func withScheme(link string) string {
+	if before, _, ok := strings.Cut(link, "://"); ok && !strings.ContainsAny(before, "/?#") {
+		return link
+	}
+	return "https://" + strings.TrimPrefix(link, "//")
+}
+
 // NormalizeSourceInput turns a handle (e.g. "@creator") or bare host URL into a
 // clean HTTPS URL appropriate for platform.
 func NormalizeSourceInput(platform, raw string) string {
@@ -62,7 +67,7 @@ func NormalizeSourceInput(platform, raw string) string {
 			return "https://www.instagram.com/" + handle + "/"
 		}
 	}
-	if !strings.Contains(s, "://") {
+	if link := withScheme(s); link != s {
 		if !strings.Contains(s, "/") && DetectPlatform(s) != platform {
 			switch platform {
 			case store.PlatformYouTube:
@@ -75,7 +80,7 @@ func NormalizeSourceInput(platform, raw string) string {
 				}
 			}
 		}
-		s = "https://" + s
+		s = link
 	}
 	return CanonicalizeURL(platform, s)
 }

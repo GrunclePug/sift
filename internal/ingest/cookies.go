@@ -133,8 +133,9 @@ func resolveBrowserSpec(spec string) CookieResolution {
 
 // resolveZenProfile returns the folder of the profile called name, which is
 // what the browser shows or the name of its folder, or of the default one if
-// name is empty. An unknown name gives a folder that doesn't exist, so that
-// another account is never used (see missingProfile).
+// name is empty. A name that is unknown, or fits several apart from its case,
+// gives a folder that doesn't exist, so that another account is never used (see
+// missingProfile).
 func resolveZenProfile(name string) string {
 	roots := zenProfileRoots()
 	if name == "" {
@@ -149,11 +150,21 @@ func resolveZenProfile(name string) string {
 			return dir
 		}
 	}
+	named := map[string]string{} // folders of the profiles whose names differ only in case
 	for _, root := range roots {
 		for _, sec := range readProfilesINI(root) {
-			if strings.HasPrefix(sec.name, "Profile") && strings.EqualFold(sec.values["Name"], name) && sec.values["Path"] != "" {
-				return profileDir(root, sec.values["Path"])
+			n, path := sec.values["Name"], sec.values["Path"]
+			if strings.HasPrefix(sec.name, "Profile") && strings.EqualFold(n, name) && path != "" && named[n] == "" {
+				named[n] = profileDir(root, path)
 			}
+		}
+	}
+	if dir := named[name]; dir != "" {
+		return dir
+	}
+	if len(named) == 1 {
+		for _, dir := range named {
+			return dir
 		}
 	}
 	if len(roots) == 0 {

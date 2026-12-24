@@ -244,14 +244,16 @@ func parseYTDLPLine(raw []byte, platform string, target PullTarget) (DiscoveredE
 		canonical = fmt.Sprintf("%s#%d", canonical, rec.PlaylistIndex) // one of several videos on a page
 	}
 	itemID := rec.ID
+	sharedID := itemID == ""
 	switch rec.ExtractorKey {
 	case "", "Generic", "HTML5MediaEmbed":
-		// These name a video after the last part of its address, if at all, such
-		// as "video" for every video.mp4.
-		if platform == store.PlatformGeneric || itemID == "" {
-			sum := sha256.Sum256([]byte(canonical))
-			itemID = strings.TrimSuffix(hex.EncodeToString(sum[:6])+"-"+rec.ID, "-")
-		}
+		// These name a video after the last part of its address, such as "video"
+		// for every video.mp4.
+		sharedID = sharedID || platform == store.PlatformGeneric
+	}
+	if sharedID {
+		sum := sha256.Sum256([]byte(canonical))
+		itemID = strings.TrimSuffix(hex.EncodeToString(sum[:6])+"-"+rec.ID, "-")
 	}
 
 	mediaType := target.MediaTypeHint
