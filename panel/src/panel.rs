@@ -102,8 +102,11 @@ pub struct Panel {
     error: Option<String>,
     /// What was typed or switched and not saved yet, by name.
     edits: BTreeMap<String, String>,
-    /// The button that waits for a second click, and for how long it has.
-    armed: Option<(NodeId, f32)>,
+    /// Those that the last click sent to sift.
+    sent: BTreeMap<String, String>,
+    /// The button that waits for a second click, and for how long it has. That
+    /// starts at the first tick, which includes time from before the click.
+    armed: Option<(NodeId, Option<f32>)>,
     /// The last request to sift, until it is answered.
     request: Option<u64>,
     /// The last request came from a click, and others wait for its answer.
@@ -134,8 +137,9 @@ impl Panel {
     pub fn tick(&mut self, seconds: f32) -> Option<Command> {
         self.since_request += seconds;
         if let Some((_, waited)) = &mut self.armed {
-            *waited += seconds;
-            if *waited > CONFIRM_UNTIL {
+            let so_far = waited.map_or(0., |waited| waited + seconds);
+            *waited = Some(so_far);
+            if so_far > CONFIRM_UNTIL {
                 self.armed = None;
             }
         }
@@ -176,6 +180,9 @@ impl Panel {
     pub fn asked(&mut self, id: u64, click: bool) {
         self.request = Some(id);
         self.working = click;
+        if click {
+            self.sent = self.edits.clone();
+        }
         self.since_request = 0.;
         self.stale = false;
     }
@@ -209,9 +216,11 @@ impl Panel {
                 let moved = self.page() != view.page;
                 if moved {
                     self.armed = None;
-                }
-                if moved || view.saved {
                     self.edits.clear();
+                } else if view.saved {
+                    let sent = &self.sent;
+                    self.edits
+                        .retain(|name, value| sent.get(name) != Some(value));
                 }
                 let notice = std::mem::take(&mut view.notice);
                 let is_error = std::mem::take(&mut view.failed);
@@ -257,13 +266,13 @@ impl Panel {
         }
         if !widget.confirm.is_empty() {
             match armed {
-                Some((id, waited)) if id == node && waited >= CONFIRM_FROM => {}
+                Some((id, Some(waited))) if id == node && waited >= CONFIRM_FROM => {}
                 Some((id, waited)) if id == node => {
                     self.armed = Some((id, waited));
                     return None;
                 }
                 _ => {
-                    self.armed = Some((node, 0.));
+                    self.armed = Some((node, None));
                     return None;
                 }
             }
@@ -626,6 +635,22 @@ mod tests {
         let saved = json!({"page": "review", "widgets": widgets, "saved": true});
         answer(&mut panel, true, &saved);
         assert!(panel.edits.is_empty());
+
+        // What was typed while sift saved is not saved yet.
+        panel.typed(link, "https://example.test/1".into());
+        panel.toggled(node(&panel, "stage"), false);
+        assert!(click(&mut panel, "Save").is_some());
+        panel.asked(8, true);
+        panel.typed(link, "https://example.test/2".into());
+        panel.answered(8, reply(200, saved.to_string()));
+        assert_eq!(panel.edits.len(), 1);
+        assert_eq!(panel.edits["link"], "https://example.test/2");
+        answer(
+            &mut panel,
+            true,
+            &json!({"page": "creators", "widgets": []}),
+        );
+        assert!(panel.edits.is_empty());
     }
 
     #[test]
@@ -639,9 +664,13 @@ mod tests {
         assert_eq!(texts(&panel), ["*Delete all?*", "Pull"]);
         assert_eq!(click(&mut panel, "Delete"), None, "a double-click confirms");
         panel.tick(CONFIRM_FROM);
+        let early = click(&mut panel, "Delete");
+        assert_eq!(early, None, "time from before the first click counts");
+        panel.tick(CONFIRM_FROM);
         assert_eq!(click(&mut panel, "Delete").unwrap()["do"], "delete/3");
 
         assert_eq!(click(&mut panel, "Delete"), None);
+        panel.tick(0.2);
         panel.tick(CONFIRM_UNTIL + 1.);
         assert_eq!(texts(&panel), ["Delete", "Pull"], "it asks forever");
         assert_eq!(click(&mut panel, "Delete"), None);

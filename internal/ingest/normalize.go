@@ -58,7 +58,7 @@ func SetSourceInput(src *store.Source, typed string) error {
 	switch {
 	case typed == "":
 		return errors.New("enter a handle or an address")
-	case src.Platform == "" && (strings.HasPrefix(typed, "@") || !strings.Contains(typed, ".")):
+	case (src.Platform == "" || src.Platform == store.PlatformGeneric) && isHandle(typed):
 		return fmt.Errorf("choose which site %s is on, or enter its full address", typed)
 	case src.Platform == "":
 		src.Platform = DetectPlatform(typed)
@@ -69,6 +69,10 @@ func SetSourceInput(src *store.Source, typed string) error {
 	src.Label = typed
 	src.InputURL = NormalizeSourceInput(src.Platform, typed)
 	return nil
+}
+
+func isHandle(typed string) bool {
+	return strings.HasPrefix(typed, "@") || !strings.ContainsAny(typed, ".:")
 }
 
 // NormalizeSourceInput turns a handle (e.g. "@creator") or bare host URL into a

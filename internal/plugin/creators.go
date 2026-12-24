@@ -22,6 +22,7 @@ const (
 
 	maxErrorText = 300
 	maxNameText  = 32
+	maxTitleText = 60
 )
 
 func (p *panel) creatorsPage(ctx context.Context, at int) ([]widget, error) {
@@ -58,11 +59,13 @@ func (p *panel) creatorPage(ctx context.Context, id int64, at int) ([]widget, er
 	}
 	page = append(page,
 		text(fmt.Sprintf("%d to review, %d in the library", creator.PendingCount, creator.ApprovedCount)),
-		row(button("Pull", join("pull-creator", id)), open("Add source", join(pageAddSource, id)), open("Edit", join(pageEdit, id))),
+		row(open("Add source", join(pageAddSource, id)), open("Save link", join(pageLink, id)), open("Edit", join(pageEdit, id))),
 		divider(),
 	)
 	if len(creator.Sources) == 0 {
 		page = append(page, text("No sources yet. Add the pages sift should watch."))
+	} else {
+		page = append(page, button("Pull", join("pull-creator", id)))
 	}
 	shown, at := part(creator.Sources, at, shownSources)
 	for _, src := range shown {
@@ -76,6 +79,14 @@ func (p *panel) creatorPage(ctx context.Context, id int64, at int) ([]widget, er
 		page = append(page, line)
 	}
 	return append(page, pager(join(pageCreator, id), at, shownSources, len(creator.Sources))...), nil
+}
+
+func (p *panel) linkPage(ctx context.Context, creatorID int64) ([]widget, error) {
+	creator, err := p.lib.Store.GetCreator(ctx, creatorID)
+	if err != nil {
+		return nil, err
+	}
+	return append([]widget{heading(join(pageCreator, creatorID), creator.Name)}, linkForm(creatorID)...), nil
 }
 
 func (p *panel) editPage(ctx context.Context, id int64) ([]widget, error) {
@@ -306,14 +317,14 @@ func pulling(jobs []store.Job, sourceID int64) bool {
 	})
 }
 
-// sourceName is a source's site and handle, or its address if it has no handle.
+// sourceName is a source's site and handle, or its address if that says more.
 func sourceName(src store.Source) string {
 	u, err := url.Parse(src.InputURL)
 	if err != nil {
 		return short(src.InputURL, maxNameText)
 	}
 	handle := strings.Trim(u.Path, "/")
-	if src.Platform == store.PlatformGeneric || handle == "" || strings.Contains(handle, "/") || u.RawQuery != "" {
+	if src.Platform == store.PlatformGeneric || ingest.DetectPlatform(src.InputURL) != src.Platform || handle == "" || strings.Contains(handle, "/") || u.RawQuery != "" {
 		_, address, _ := strings.Cut(src.InputURL, "://")
 		return short(strings.TrimPrefix(address, "www."), maxNameText)
 	}

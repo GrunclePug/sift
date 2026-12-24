@@ -100,11 +100,13 @@ func TestManageCreators(t *testing.T) {
 		}
 	}
 
+	press(pageReview, "", nil, pageReview, "Save one link")
 	refuse(pageCreators, "add-creator", form{"name": " "}, "name is required")
 	if view := press(pageCreators, "add-creator", form{"name": "Bob"}, "add-source/2", "Bob"); !view.Saved {
 		t.Error("the panel keeps the name of a saved creator")
 	}
 	press(pageCreators, "", nil, pageCreators, "Bob")
+	press(pageReview, "", nil, pageReview, "open its creator")
 
 	refuse("add-source/2", "add-source/2", form{"address": "@bob"}, "choose which site")
 	press("add-source/2", "add-source/2", form{"address": "@bob", "site": "twitter"}, "source/1", "Twitter / X @bob")
@@ -136,11 +138,15 @@ func TestManageCreators(t *testing.T) {
 	if view := press("creator/2", "pull-creator/2", nil, "creator/2", ""); !strings.HasPrefix(view.Notice, "Nothing to pull") {
 		t.Errorf("pulling only sources that are off: %q", view.Notice)
 	}
-	refuse(pageReview, "pull-link", form{"link": "https://example.test/1"}, "choose a creator")
-	refuse(pageReview, "pull-link", form{"creator": "2"}, "URL is required")
+	press("link/2", "", nil, "link/2", "Save one link")
+	refuse("link/2", "pull-link/2", nil, "URL is required")
+	refuse(pageReview, "pull-link/99", form{"link": "https://example.test/1"}, "not found")
 	press("edit/2", "delete-creator/2", nil, pageCreators, "Alice")
 	refuse(pageCreators, "delete-creator/2", nil, "not found")
 }
+
+// maxOptions is how many the viewer accepts in a select.
+const maxOptions = 64
 
 // TestPanelLeadsEverywhere follows every button that opens a page, then
 // presses all others.
@@ -148,7 +154,7 @@ func TestPanelLeadsEverywhere(t *testing.T) {
 	t.Parallel()
 	l := newLibrary(t)
 	l.edit(func(ctx context.Context, st *store.Store) {
-		for i := range shownCreators + 1 {
+		for i := range maxOptions + 1 {
 			if _, err := st.CreateCreator(ctx, fmt.Sprintf("Creator %d", i), "", nil); err != nil {
 				t.Fatal(err)
 			}
@@ -180,6 +186,9 @@ func TestPanelLeadsEverywhere(t *testing.T) {
 				t.Errorf("%s has two values for %q", view.Page, w.Name)
 			}
 			names[w.Name] = true
+			if len(w.Options) > maxOptions {
+				t.Errorf("%s offers %d choices for %q", view.Page, len(w.Options), w.Name)
+			}
 			if w.Do != "" {
 				buttons[w.Do] = view.Page
 			}
@@ -239,6 +248,7 @@ func TestSourceName(t *testing.T) {
 		{store.PlatformYouTube, "https://www.youtube.com/channel/UC123", "youtube.com/channel/UC123"},
 		{store.PlatformYouTube, "https://www.youtube.com/playlist?list=PL1", "youtube.com/playlist?list=PL1"},
 		{store.PlatformGeneric, "https://example.test/alice", "example.test/alice"},
+		{store.PlatformYouTube, "https://example.test/alice", "example.test/alice"},
 		{store.PlatformGeneric, "https://example.test/a/very/long/address/indeed", "example.test/a/very/long/addres…"},
 	} {
 		if got := sourceName(store.Source{Platform: c.platform, InputURL: c.address}); got != c.want {

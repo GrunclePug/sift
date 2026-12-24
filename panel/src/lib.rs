@@ -29,7 +29,12 @@ impl SiftPlugin {
             Command::Ask(body) => {
                 match host::request_plugin_http(HttpMethod::Post, "/sift/panel", Some(&body)) {
                     Ok(id) => self.panel.asked(id, click),
-                    Err(error) => self.panel.ask_failed(error),
+                    Err(error) => {
+                        if click {
+                            host::toast(&error, true);
+                        }
+                        self.panel.ask_failed(error);
+                    }
                 }
             }
             Command::Act(action) => {

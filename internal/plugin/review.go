@@ -2,15 +2,16 @@ package plugin
 
 import (
 	"context"
-	"errors"
 	"fmt"
-	"strconv"
 
 	"github.com/grunclepug/sift/internal/store"
 )
 
 // shownJobs is how many lines about pulls and downloads the page has room for.
 const shownJobs = 3
+
+// maxJobText keeps each of those within two lines.
+const maxJobText = 90
 
 // reviewPage has the counts, the decision on the selected items, and ways to
 // get new ones.
@@ -44,25 +45,28 @@ func (p *panel) reviewPage(ctx context.Context) ([]widget, error) {
 	}
 
 	page = append(page, button("Pull all", "pull-all"), divider())
-	link := field("link", "Save one link", "", "Address of a video or post")
-	link.Do = "pull-link"
-	page = append(page, link)
-	if len(creators) > 1 {
-		names := make([]option, len(creators))
-		for i, creator := range creators {
-			names[i] = option{strconv.FormatInt(creator.ID, 10), creator.Name}
-		}
-		page = append(page, choice("creator", "Creator", names[0].Value, names...))
+	if len(creators) == 1 {
+		page = append(page, linkForm(creators[0].ID)...)
+	} else {
+		page = append(page, text("To save one link, open its creator."))
 	}
-	page = append(page, toggle("stage", "Download videos before review", false), button("Save link", "pull-link"))
 
+	page = append(page, pullErrors(creators, jobs)...)
 	for _, job := range jobs[:min(shownJobs, len(jobs))] {
-		page = append(page, text(job.Message))
+		page = append(page, text(short(job.Message, maxJobText)))
 	}
 	if more := len(jobs) - shownJobs; more > 0 {
 		page = append(page, text(fmt.Sprintf("and %d more", more)))
 	}
-	return append(page, pullErrors(creators, jobs)...), nil
+	return page, nil
+}
+
+// linkForm saves a single video or post of a creator.
+func linkForm(creatorID int64) []widget {
+	do := join("pull-link", creatorID)
+	link := field("link", "Save one link", "", "Address of a video or post")
+	link.Do = do
+	return []widget{link, toggle("stage", "Download videos before review", false), button("Save link", do)}
 }
 
 // pullErrors leads to the sources that had errors in their last pull, unless
@@ -81,7 +85,7 @@ func pullErrors(creators []store.Creator, jobs []store.Job) []widget {
 		return nil
 	case 1:
 		return []widget{
-			problem("The last pull of " + failed[0].CreatorName + " on " + sourceName(failed[0]) + " had errors."),
+			problem("The last pull of " + short(failed[0].CreatorName, maxNameText) + " on " + sourceName(failed[0]) + " had errors."),
 			open("Show", join(pageSource, failed[0].ID)),
 		}
 	default:
@@ -104,19 +108,8 @@ func pullStarted(sources int) outcome {
 	return outcome{notice: "Pulling from " + plural(sources, "source")}
 }
 
-func (p *panel) pullLink(ctx context.Context, form form) (outcome, error) {
-	id, _ := strconv.ParseInt(form["creator"], 10, 64)
-	if form["creator"] == "" {
-		creators, err := p.lib.Store.ListCreators(ctx)
-		if err != nil {
-			return outcome{}, err
-		}
-		if len(creators) != 1 {
-			return outcome{}, errors.New("choose a creator for the link")
-		}
-		id = creators[0].ID
-	}
-	if _, err := p.lib.Manager.EnqueueSingleURL(ctx, id, form["link"], form["stage"] != ""); err != nil {
+func (p *panel) pullLink(ctx context.Context, creatorID int64, form form) (outcome, error) {
+	if _, err := p.lib.Manager.EnqueueSingleURL(ctx, creatorID, form["link"], form["stage"] != ""); err != nil {
 		return outcome{}, err
 	}
 	return outcome{notice: "Getting the link. Its items will wait for review.", saved: true}, nil

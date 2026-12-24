@@ -92,8 +92,8 @@ Mixed-Media-Spatial-Renderer starts sift itself and stops it on exit. Pulls and 
 * **Layouts**: the Dimensions layout can use sift's fields as axes: `sift.creator`, `sift.platform`, `sift.type`, `sift.status`, `sift.category`, `sift.duplicate` and `sift.error`, along with date, size and duration. With `sift.status` as an axis, what waits for review stands apart from the library. The Folders shape groups items by creator, platform and type.
 * **Right-click menu**: **Approve** and **Reject** for queued items, **Open source page**, and **Open in sift**. Reject never touches approved media.
 * **Panel**, on the right of the screen:
-  * **Review** shows how much waits for review and what is running. **Approve** and **Reject** act on up to 64 selected items, **Pull all** checks every source for new media, and **Save one link** adds a single video or post.
-  * **Creators** adds, edits and deletes creators and their sources, and pulls one of them. Deleting a creator deletes their files too, so it asks for a second click.
+  * **Review** shows how much waits for review and what is running. **Approve** and **Reject** act on up to 64 selected items, and **Pull all** checks every source for new media.
+  * **Creators** adds, edits and deletes creators and their sources, and pulls one of them. **Save link** gets a single video or post for a creator; with only one creator, the form is on **Review** too. Deleting a creator deletes their files too, so it asks for a second click.
 * **Web UI**: it stays available at `ADDR` for categories, duplicates, rejected items and the job history. **Open sift** in the right-click menu opens it.
 
 ## Development

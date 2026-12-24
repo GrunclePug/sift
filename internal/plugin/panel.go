@@ -155,6 +155,7 @@ const (
 	pageCreator    = "creator"     // creator/ID/PART
 	pageEdit       = "edit"        // edit/ID of a creator
 	pageAddSource  = "add-source"  // add-source/ID of a creator
+	pageLink       = "link"        // link/ID of a creator
 	pageSource     = "source"      // source/ID
 	pageSourceSite = "source-site" // source-site/ID
 )
@@ -174,7 +175,7 @@ func join(kind string, id int64) string {
 
 // heading names the page and leads back to the one above it.
 func heading(above, text string) widget {
-	return row(open("<", above), widget{Kind: "title", Text: text})
+	return row(open("<", above), widget{Kind: "title", Text: short(text, maxTitleText)})
 }
 
 func tabs(page string) widget {
@@ -198,6 +199,8 @@ func (p *panel) page(ctx context.Context, name string) ([]widget, error) {
 		return p.editPage(ctx, id)
 	case pageAddSource:
 		return p.addSourcePage(ctx, id)
+	case pageLink:
+		return p.linkPage(ctx, id)
 	case pageSource:
 		return p.sourcePage(ctx, id)
 	case pageSourceSite:
@@ -213,7 +216,7 @@ func (p *panel) press(ctx context.Context, in panelRequest) (outcome, error) {
 	case "pull-all":
 		return p.pullAll(ctx)
 	case "pull-link":
-		return p.pullLink(ctx, in.Form)
+		return p.pullLink(ctx, id, in.Form)
 	case "add-creator":
 		return p.addCreator(ctx, in.Form)
 	case "edit-creator":
@@ -253,11 +256,15 @@ func pager(page string, at, size, total int) []widget {
 	if last <= 0 {
 		return nil
 	}
-	return []widget{row(
-		open("<", join(page, int64(max(at-1, 0)))),
-		text(fmt.Sprintf("%d of %d", at+1, last+1)),
-		open(">", join(page, int64(min(at+1, last)))),
-	)}
+	line := row()
+	if at > 0 {
+		line.Items = append(line.Items, open("<", join(page, int64(at-1))))
+	}
+	line.Items = append(line.Items, text(fmt.Sprintf("%d of %d", at+1, last+1)))
+	if at < last {
+		line.Items = append(line.Items, open(">", join(page, int64(at+1))))
+	}
+	return []widget{line}
 }
 
 // plural puts a count before a noun that takes an s.
