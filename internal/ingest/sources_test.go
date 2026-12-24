@@ -1,0 +1,216 @@
+package ingest
+
+import (
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/grunclepug/sift/internal/media"
+	"github.com/grunclepug/sift/internal/store"
+)
+
+func TestDetectPlatform(t *testing.T) {
+	for raw, want := range map[string]string{
+		"https://x.com/demo":                    store.PlatformTwitter,
+		"https://mobile.twitter.com/demo":       store.PlatformTwitter,
+		"X.com/demo":                            store.PlatformTwitter,
+		"https://youtu.be/abc":                  store.PlatformYouTube,
+		"https://music.youtube.com:443/watch":   store.PlatformYouTube,
+		"instagram.com/demo":                    store.PlatformInstagram,
+		"https://www.phoenix.com/clip":          store.PlatformGeneric,
+		"https://dropbox.com/s/clip.mp4":        store.PlatformGeneric,
+		"https://site.test/?from=instagram.com": store.PlatformGeneric,
+		"https://x.com.site.test/demo":          store.PlatformGeneric,
+		"@demo":                                 store.PlatformGeneric,
+		"":                                      store.PlatformGeneric,
+	} {
+		if got := DetectPlatform(raw); got != want {
+			t.Errorf("DetectPlatform(%q) = %s, want %s", raw, got, want)
+		}
+	}
+}
+
+func TestTwitterTargets(t *testing.T) {
+	for link, want := range map[string]string{
+		"https://x.com/demo":                      "https://x.com/demo/media",
+		"https://x.com/demo?lang=en":              "https://x.com/demo/media",
+		"https://x.com/demo/status/1":             "https://x.com/demo/status/1",
+		"https://x.com/search?q=from%3Ademo+cats": "https://x.com/search?q=from%3Ademo+cats",
+		"https://x.com/home":                      "https://x.com/home",
+	} {
+		got := BuildPullTargets(store.Source{Platform: store.PlatformTwitter, InputURL: link})
+		if len(got) != 1 || got[0].URL != want {
+			t.Errorf("%s pulls %+v, want %s", link, got, want)
+		}
+	}
+}
+
+// gallery-dl goes on without an account when it doesn't find the profile.
+func TestPullWithUnknownProfile(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	const post = `echo '[3, "https://cdn.test/1.mp4", {"tweet_id": 1, "num": 1, "extension": "mp4"}]'`
+	r := newPullRig(t, store.Source{Platform: store.PlatformTwitter, InputURL: "https://x.com/demo", CookiesFromBrowser: "zen:typo"})
+	for _, profiles := range []string{"", ".zen/typo.default", ".zen/typo"} {
+		if err := os.MkdirAll(filepath.Join(home, profiles), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		want := store.JobFailed
+		if profiles == ".zen/typo" {
+			want = store.JobCompleted
+		}
+		job, src := r.pull(post)
+		if job.Status != want || (want == store.JobFailed) != strings.Contains(src.LastError, "typo") {
+			t.Errorf("with the profiles in %q, the pull is %s (%s, %q)", profiles, job.Status, job.Message, src.LastError)
+		}
+	}
+}
+
+// yt-dlp names videos of sites it doesn't know after the last part of their
+// address, so different ones share an ID.
+func TestSameNameOnOtherSites(t *testing.T) {
+	parse := func(line string) DiscoveredEntry {
+		t.Helper()
+		entry, ok := parseYTDLPLine([]byte(line), store.PlatformGeneric, PullTarget{})
+		if !ok {
+			t.Fatalf("not read: %s", line)
+		}
+		return entry
+	}
+	entries := []DiscoveredEntry{
+		parse(`{"id":"video","extractor_key":"Generic","webpage_url":"https://a.test/video.mp4"}`),
+		parse(`{"id":"video","extractor_key":"Generic","webpage_url":"https://b.test/video.mp4"}`),
+		parse(`{"id":"clips-1","extractor_key":"HTML5MediaEmbed","webpage_url":"https://a.test/clips","playlist_index":1,"playlist_webpage_url":"https://a.test/clips"}`),
+		parse(`{"id":"clips-2","extractor_key":"HTML5MediaEmbed","webpage_url":"https://a.test/clips","playlist_index":2,"playlist_webpage_url":"https://a.test/clips"}`),
+		parse(`{"extractor_key":"Generic","webpage_url":"https://a.test/post","playlist_index":2,"playlist_webpage_url":"https://a.test/feed"}`),
+	}
+	mgr, _ := reviewSetup(t, "", "")
+	for _, entry := range entries {
+		if len(media.SafeFilename(entry.SourceItemID)) != len(entry.SourceItemID) {
+			t.Errorf("file names cut the ID %s", entry.SourceItemID)
+		}
+		if res, err := mgr.ingestDiscovered(t.Context(), store.Source{CreatorID: 1}, entry); err != nil || !res.added {
+			t.Errorf("%s was not added: %+v, %v", entry.CanonicalURL, res, err)
+		}
+	}
+	if got := entries[3].CanonicalURL; got != "https://a.test/clips#2" {
+		t.Errorf("second video of a page = %s", got)
+	}
+	if got := entries[4].CanonicalURL; got != "https://a.test/post" {
+		t.Errorf("second link of a feed = %s", got)
+	}
+
+	// A site's own IDs stay as they are.
+	if got := parse(`{"id":"76979871","extractor_key":"Vimeo","webpage_url":"https://vimeo.com/76979871"}`); got.SourceItemID != "76979871" {
+		t.Errorf("Vimeo ID = %s", got.SourceItemID)
+	}
+}
+
+// Channel listings have no exact dates, so the date comes with the download.
+func TestDateFromDownload(t *testing.T) {
+	r := newPullRig(t, store.Source{Platform: store.PlatformYouTube, InputURL: "https://www.youtube.com/@demo"})
+	const tool = `for arg; do
+  case $arg in
+  --flat-playlist) list=1 ;;
+  --write-info-json) info=1 ;;
+  *approximate_date) date=',"timestamp":1700000000' ;;
+  */%*) dir=${arg%/*} ;;
+  esac
+done
+if [ -n "$list" ]; then
+  echo "{\"id\":\"$ID\",\"title\":\"$ID\",\"webpage_url\":\"https://www.youtube.com/watch?v=$ID\"$date}"
+  exit
+fi
+printf "$ID" > "$dir/$ID.mp4"
+[ -n "$info" ] && echo '{"id":"'$ID'","upload_date":"20210304","timestamp":1614823200}' > "$dir/$ID.info.json"
+exit 0
+`
+	find := func(id string) store.Item {
+		t.Helper()
+		items, _, err := r.st.ListItems(t.Context(), store.ItemFilter{Query: id})
+		if err != nil || len(items) != 1 {
+			t.Fatalf("items = %+v, %v", items, err)
+		}
+		return items[0]
+	}
+
+	t.Setenv("ID", "later")
+	r.pull(tool)
+	item := find("later")
+	if item.PublishedAt != "2023-11-14T22:13:20Z" {
+		t.Errorf("listed date = %q, want yt-dlp's estimate", item.PublishedAt)
+	}
+	if _, err := r.mgr.ApproveItem(t.Context(), item.ID, nil, false); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, 5e9, func() bool { item = find("later"); return item.Status != store.StatusDownloading })
+	if item.PublishedAt != "2021-03-04T02:00:00Z" || !strings.HasPrefix(filepath.Base(item.LibraryPath), "2021-03-04_") {
+		t.Errorf("approved with date %q as %q (%s)", item.PublishedAt, item.LibraryPath, item.ErrorMessage)
+	}
+
+	// A post keeps its own date when it links to a video elsewhere.
+	file, err := r.mgr.downloadApprovedMedia(t.Context(), store.Source{}, store.Item{
+		Platform: store.PlatformTwitter, SourceURL: "https://x.com/demo/status/1", RemoteMediaURL: "ytdl:https://www.youtube.com/watch?v=abc",
+	}, t.TempDir())
+	if err != nil || file.PublishedAt != "" {
+		t.Errorf("a linked video gives the date %q (%v)", file.PublishedAt, err)
+	}
+
+	t.Setenv("ID", "staged")
+	r.src.StageVideos = true
+	if err := r.st.UpdateSource(t.Context(), r.src); err != nil {
+		t.Fatal(err)
+	}
+	r.pull(tool)
+	if item := find("staged"); item.StagedPath == "" || item.PublishedAt != "2021-03-04T02:00:00Z" {
+		t.Errorf("staged with date %q (%q)", item.PublishedAt, item.StagedPath)
+	}
+}
+
+// gallery-dl gives no thumbnail for videos on X, so one is made from the video.
+func TestThumbnailFromRemoteVideo(t *testing.T) {
+	ffmpeg, err := exec.LookPath("ffmpeg")
+	if err != nil {
+		t.Skip("ffmpeg not installed on PATH")
+	}
+	dir := t.TempDir()
+	for name, seconds := range map[string]string{"clip": "2", "short": "0.5"} {
+		cmd := exec.CommandContext(t.Context(), ffmpeg, "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=64x48:rate=10:duration="+seconds, "-pix_fmt", "yuv420p", filepath.Join(dir, name+".mp4"))
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("%v: %s", err, out)
+		}
+	}
+	const post = "https://x.com/demo/status/1"
+	files := http.FileServer(http.Dir(dir))
+	site := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Referer() != post || r.UserAgent() != userAgent {
+			t.Errorf("asked with referer %q and user agent %q", r.Referer(), r.UserAgent())
+		}
+		files.ServeHTTP(w, r)
+	}))
+	defer site.Close()
+
+	mgr, _ := reviewSetup(t, "", "")
+	mgr.cfg.FFmpegBin = ffmpeg
+	for name, wantThumb := range map[string]bool{"clip": true, "short": true, "missing": false} {
+		entry := DiscoveredEntry{
+			Platform: store.PlatformTwitter, SourceItemID: name, MediaType: store.MediaVideo,
+			SourceURL: post, CanonicalURL: post + "#" + name, RemoteMediaURL: site.URL + "/" + name + ".mp4",
+		}
+		if res, err := mgr.ingestDiscovered(t.Context(), store.Source{CreatorID: 1, CreatorSlug: "demo"}, entry); err != nil || !res.added {
+			t.Fatalf("%s: %+v, %v", name, res, err)
+		}
+		items, _, err := mgr.store.ListItems(t.Context(), store.ItemFilter{Sort: "fetched", Limit: 1})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := items[0]; (mgr.ThumbFile(got) != "") != wantThumb || (got.PHash != "") != wantThumb {
+			t.Errorf("%s has thumbnail %q and fingerprint %q, want them: %v", name, got.ThumbPath, got.PHash, wantThumb)
+		}
+	}
+}

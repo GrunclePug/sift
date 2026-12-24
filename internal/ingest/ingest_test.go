@@ -36,6 +36,12 @@ func TestNormalizeAndBuildPullTargets(t *testing.T) {
 		{"twitter handle", store.PlatformTwitter, "@artist", "https://x.com/artist"},
 		{"twitter domain", store.PlatformTwitter, "https://twitter.com/artist/status/42?s=20&t=abc", "https://x.com/artist/status/42"},
 		{"instagram handle", store.PlatformInstagram, "@photo", "https://www.instagram.com/photo/"},
+		{"instagram handle with a dot", store.PlatformInstagram, "john.doe", "https://www.instagram.com/john.doe/"},
+		{"instagram address", store.PlatformInstagram, "instagram.com/john.doe", "https://www.instagram.com/john.doe"},
+		{"instagram itself", store.PlatformInstagram, "instagram.com", "https://www.instagram.com"},
+		{"yt handle with a dot", store.PlatformYouTube, "john.doe", "https://www.youtube.com/@john.doe"},
+		{"twitter bare handle", store.PlatformTwitter, "artist", "https://x.com/artist"},
+		{"other site", store.PlatformGeneric, "clips.example", "https://clips.example"},
 	}
 
 	for _, tc := range cases {
@@ -430,6 +436,21 @@ func TestZenProfileCookieResolution(t *testing.T) {
 	noneRes := ResolveCookies(config.Config{CookiesFromBrowser: "auto"}, store.Source{CookiesFromBrowser: "none"})
 	if noneRes.Active() {
 		t.Errorf("per-source none override should disable cookies, got %+v", noneRes)
+	}
+
+	// A named profile is never replaced by another one, whose account would be
+	// used without a word.
+	for spec, want := range map[string]string{
+		"zen":                        realProfile,
+		"zen:default profile":        emptyProfile,
+		"zen:old999.Default Profile": emptyProfile,
+		"zen:" + emptyProfile:        emptyProfile,
+		"zen:typo":                   filepath.Join(zenDir, "typo"),
+	} {
+		got := ResolveCookies(config.Config{}, store.Source{CookiesFromBrowser: spec})
+		if got.GalleryArg != "zen:"+want || got.YTDLPArg != "firefox:"+want {
+			t.Errorf("%s = %+v, want the profile in %s", spec, got, want)
+		}
 	}
 }
 

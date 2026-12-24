@@ -38,6 +38,19 @@ func (r CookieResolution) Active() bool {
 	return r.File != "" || r.GalleryArg != "" || r.YTDLPArg != ""
 }
 
+// MissingProfile returns the Zen profile that was asked for if it isn't there.
+// gallery-dl only warns about that and goes on without an account.
+func (r CookieResolution) MissingProfile() string {
+	dir, named := strings.CutPrefix(r.GalleryArg, "zen:")
+	if !named || dir == "" {
+		return ""
+	}
+	if _, err := os.Stat(dir); err == nil {
+		return ""
+	}
+	return dir
+}
+
 // ResolveCookies computes the effective cookies configuration for a source,
 // honoring per-source overrides, global config, and "auto" Zen/Firefox detection.
 func ResolveCookies(cfg config.Config, src store.Source) CookieResolution {
@@ -117,20 +130,35 @@ func resolveBrowserSpec(spec string) CookieResolution {
 	}
 }
 
-func resolveZenProfile(profilePart string) string {
+// resolveZenProfile returns the folder of the profile called name, which is
+// what the browser shows or the name of its folder, or of the default one if
+// name is empty. An unknown name gives a folder that doesn't exist, so that
+// another account is never used (see MissingProfile).
+func resolveZenProfile(name string) string {
 	roots := zenProfileRoots()
-	if profilePart != "" {
-		if filepath.IsAbs(profilePart) {
-			return profilePart
+	if name == "" {
+		return defaultProfileInRoots(roots)
+	}
+	if filepath.IsAbs(name) {
+		return name
+	}
+	for _, root := range roots {
+		dir := filepath.Join(root, name)
+		if st, err := os.Stat(dir); err == nil && st.IsDir() {
+			return dir
 		}
-		for _, r := range roots {
-			cand := filepath.Join(r, profilePart)
-			if st, err := os.Stat(cand); err == nil && st.IsDir() {
-				return cand
+	}
+	for _, root := range roots {
+		for _, sec := range readProfilesINI(root) {
+			if strings.HasPrefix(sec.name, "Profile") && strings.EqualFold(sec.values["Name"], name) && sec.values["Path"] != "" {
+				return profileDir(root, sec.values["Path"])
 			}
 		}
 	}
-	return defaultProfileInRoots(roots)
+	if len(roots) == 0 {
+		return ""
+	}
+	return filepath.Join(roots[0], name)
 }
 
 func defaultZenProfileDir() string {
@@ -176,38 +204,42 @@ func firefoxProfileRoots() []string {
 // recently modified cookies.sqlite directory.
 func defaultProfileInRoots(roots []string) string {
 	for _, root := range roots {
-		data, err := os.ReadFile(filepath.Join(root, "profiles.ini"))
-		if err != nil {
-			continue
-		}
-		if rel := parseDefaultProfilePath(string(data)); rel != "" {
-			cand := rel
-			if !filepath.IsAbs(cand) {
-				cand = filepath.Join(root, cand)
-			}
-			if hasCookiesDB(cand) {
-				return cand
+		if path := defaultProfilePath(readProfilesINI(root)); path != "" {
+			if dir := profileDir(root, path); hasCookiesDB(dir) {
+				return dir
 			}
 		}
 	}
 	return findMostRecentCookieProfile(roots)
 }
 
-// parseDefaultProfilePath mirrors Firefox/Zen profile selection: an [Install*]
-// section's Default= takes precedence over a [Profile*] section's Default=1.
-func parseDefaultProfilePath(contents string) string {
-	type section struct {
-		name   string
-		values map[string]string
+// profileDir returns the folder of a profile from the Path in profiles.ini.
+func profileDir(root, path string) string {
+	if filepath.IsAbs(path) {
+		return path
 	}
-	var sections []section
-	for rawLine := range strings.SplitSeq(contents, "\n") {
+	return filepath.Join(root, path)
+}
+
+type iniSection struct {
+	name   string
+	values map[string]string
+}
+
+// readProfilesINI returns the sections of profiles.ini in root, if it is there.
+func readProfilesINI(root string) []iniSection {
+	data, err := os.ReadFile(filepath.Join(root, "profiles.ini"))
+	if err != nil {
+		return nil
+	}
+	var sections []iniSection
+	for rawLine := range strings.SplitSeq(string(data), "\n") {
 		line := strings.TrimSpace(rawLine)
 		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, ";") {
 			continue
 		}
 		if strings.HasPrefix(line, "[") && strings.HasSuffix(line, "]") {
-			sections = append(sections, section{
+			sections = append(sections, iniSection{
 				name:   line[1 : len(line)-1],
 				values: make(map[string]string),
 			})
@@ -220,7 +252,12 @@ func parseDefaultProfilePath(contents string) string {
 			sections[len(sections)-1].values[strings.TrimSpace(k)] = strings.TrimSpace(v)
 		}
 	}
+	return sections
+}
 
+// defaultProfilePath mirrors Firefox/Zen profile selection: an [Install*]
+// section's Default= takes precedence over a [Profile*] section's Default=1.
+func defaultProfilePath(sections []iniSection) string {
 	for _, sec := range sections {
 		if strings.HasPrefix(sec.name, "Install") {
 			if p := sec.values["Default"]; p != "" {

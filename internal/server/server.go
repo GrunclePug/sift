@@ -6,6 +6,7 @@ import (
 	"crypto/subtle"
 	"log/slog"
 	"net/http"
+	"net/url"
 
 	"github.com/grunclepug/sift/assets"
 	"github.com/grunclepug/sift/internal/config"
@@ -97,6 +98,8 @@ func New(st *store.Store, mgr *ingest.Manager, cfg config.Config, version string
 	h = csrf.Handler(h)
 	if cfg.User != "" && cfg.Password != "" {
 		h = s.basicAuthMiddleware(h)
+	} else if cfg.IsLoopback() {
+		h = localHostMiddleware(h)
 	}
 	h = securityHeadersMiddleware(h)
 	s.handler = h
@@ -120,6 +123,19 @@ func (s *Server) basicAuthMiddleware(next http.Handler) http.Handler {
 		if !ok || !uMatch || !pMatch {
 			w.Header().Set("WWW-Authenticate", `Basic realm="sift"`)
 			http.Error(w, "Unauthorized", http.StatusUnauthorized)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// localHostMiddleware refuses requests for another name than this machine's own.
+// A website could otherwise point its name at this machine, and the browser
+// would let its pages use sift as if they were sift's.
+func localHostMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !config.IsLoopbackHost((&url.URL{Host: r.Host}).Hostname()) {
+			http.Error(w, "sift only answers to localhost here. To open it under another name, set SIFT_USER and SIFT_PASSWORD.", http.StatusForbidden)
 			return
 		}
 		next.ServeHTTP(w, r)

@@ -5,8 +5,10 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"crypto/sha256"
 	_ "embed"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -114,6 +116,8 @@ func StreamYTDLP(ctx context.Context, cfg config.Config, src store.Source, targe
 		"--dump-json",
 		"--no-warnings",
 		"--ignore-errors",
+		// Without it, the videos of a channel have no date at all.
+		"--extractor-args", "youtubetab:approximate_date",
 	}
 	args = appendCookieArgs(args, cfg, src, true)
 	args = append(args, "--", target.URL)
@@ -206,7 +210,9 @@ type ytdlpJSON struct {
 		Width  int    `json:"width"`
 		Height int    `json:"height"`
 	} `json:"thumbnails"`
-	IEKey string `json:"ie_key"`
+	ExtractorKey       string `json:"extractor_key"`
+	PlaylistIndex      int    `json:"playlist_index"`
+	PlaylistWebpageURL string `json:"playlist_webpage_url"`
 }
 
 func parseYTDLPLine(raw []byte, platform string, target PullTarget) (DiscoveredEntry, bool) {
@@ -233,9 +239,18 @@ func parseYTDLPLine(raw []byte, platform string, target PullTarget) (DiscoveredE
 		}
 	}
 	canonical := CanonicalizeURL(platform, sourceURL)
+	if platform == store.PlatformGeneric && rec.PlaylistIndex > 1 && rec.WebpageURL == rec.PlaylistWebpageURL {
+		canonical = fmt.Sprintf("%s#%d", canonical, rec.PlaylistIndex) // one of several videos on a page
+	}
 	itemID := rec.ID
-	if itemID == "" {
-		itemID = canonical
+	switch rec.ExtractorKey {
+	case "", "Generic", "HTML5MediaEmbed":
+		// These name a video after the last part of its address, if at all, such
+		// as "video" for every video.mp4.
+		if platform == store.PlatformGeneric || itemID == "" {
+			sum := sha256.Sum256([]byte(canonical))
+			itemID = strings.TrimSuffix(hex.EncodeToString(sum[:6])+"-"+rec.ID, "-")
+		}
 	}
 
 	mediaType := target.MediaTypeHint
@@ -263,7 +278,7 @@ func parseYTDLPLine(raw []byte, platform string, target PullTarget) (DiscoveredE
 
 	title := strings.TrimSpace(rec.Title)
 	if title == "" {
-		title = itemID
+		title = firstNonEmpty(rec.ID, canonical)
 	}
 
 	return DiscoveredEntry{
@@ -862,14 +877,21 @@ func buildGalleryPostURL(platform string, meta map[string]any, baseID, assetURL,
 	return fallbackURL
 }
 
+// Downloaded is what an extractor downloaded of one item.
+type Downloaded struct {
+	Path        string
+	Thumb       string // may be empty
+	PublishedAt string // empty if the extractor didn't say
+}
+
 // DownloadVideoYTDLP downloads the video at number (see ytdlpNumberArgs) of the
 // page at targetURL, and its thumbnail if there is one, into tempDir.
-func DownloadVideoYTDLP(ctx context.Context, cfg config.Config, src store.Source, targetURL string, number int, tempDir string) (mediaPath string, thumbPath string, err error) {
+func DownloadVideoYTDLP(ctx context.Context, cfg config.Config, src store.Source, targetURL string, number int, tempDir string) (Downloaded, error) {
 	if _, err := exec.LookPath(cfg.YTDLPBin); err != nil {
-		return "", "", fmt.Errorf("yt-dlp binary %q not found on PATH: %w", cfg.YTDLPBin, err)
+		return Downloaded{}, fmt.Errorf("yt-dlp binary %q not found on PATH: %w", cfg.YTDLPBin, err)
 	}
 	if err := os.MkdirAll(tempDir, 0o755); err != nil {
-		return "", "", err
+		return Downloaded{}, err
 	}
 
 	maxHeight := effectiveMaxHeight(cfg.MaxVideoHeight, src.MaxVideoHeight)
@@ -877,6 +899,8 @@ func DownloadVideoYTDLP(ctx context.Context, cfg config.Config, src store.Source
 		"--no-warnings",
 		"--write-thumbnail",
 		"--convert-thumbnails", "jpg",
+		"--write-info-json", // for the date, which listings lack or only estimate
+		"--no-write-playlist-metafiles",
 		"--merge-output-format", "mp4",
 		"-o", filepath.Join(tempDir, "%(id)s.%(ext)s"),
 	}
@@ -892,9 +916,28 @@ func DownloadVideoYTDLP(ctx context.Context, cfg config.Config, src store.Source
 	cmd.Stdout = &out
 	cmd.Stderr = &out
 	if err := cmd.Run(); err != nil {
-		return "", "", fmt.Errorf("yt-dlp download %s: %w (%s)", targetURL, err, truncateText(out.String(), 400))
+		return Downloaded{}, fmt.Errorf("yt-dlp download %s: %w (%s)", targetURL, err, truncateText(out.String(), 400))
 	}
-	return findDownloadedFiles(tempDir)
+	file, err := findDownloadedFiles(tempDir)
+	file.PublishedAt = publishedInInfoJSON(tempDir)
+	return file, err
+}
+
+// publishedInInfoJSON returns the date in the file that --write-info-json wrote
+// into dir.
+func publishedInInfoJSON(dir string) string {
+	files, _ := os.ReadDir(dir)
+	for _, f := range files {
+		if !strings.HasSuffix(f.Name(), ".info.json") {
+			continue
+		}
+		data, err := os.ReadFile(filepath.Join(dir, f.Name()))
+		var info ytdlpJSON
+		if err == nil && json.Unmarshal(data, &info) == nil {
+			return parsePublishedDate(info.UploadDate, info.Timestamp)
+		}
+	}
+	return ""
 }
 
 // ytdlpNumberArgs makes yt-dlp take one video of a post, counting from 1.
@@ -941,12 +984,12 @@ var plainID = regexp.MustCompile(`^[\w-]+$`)
 
 // DownloadMediaGalleryDL downloads the file of an item into tempDir via
 // gallery-dl.
-func DownloadMediaGalleryDL(ctx context.Context, cfg config.Config, src store.Source, item store.Item, tempDir string) (mediaPath string, thumbPath string, err error) {
+func DownloadMediaGalleryDL(ctx context.Context, cfg config.Config, src store.Source, item store.Item, tempDir string) (Downloaded, error) {
 	if _, err := exec.LookPath(cfg.GalleryDLBin); err != nil {
-		return "", "", fmt.Errorf("gallery-dl binary %q not found on PATH: %w", cfg.GalleryDLBin, err)
+		return Downloaded{}, fmt.Errorf("gallery-dl binary %q not found on PATH: %w", cfg.GalleryDLBin, err)
 	}
 	if err := os.MkdirAll(tempDir, 0o755); err != nil {
-		return "", "", err
+		return Downloaded{}, err
 	}
 	args := []string{"-D", tempDir}
 	if filter := galleryFilter(item); filter != "" {
@@ -960,7 +1003,7 @@ func DownloadMediaGalleryDL(ctx context.Context, cfg config.Config, src store.So
 	cmd.Stdout = &out
 	cmd.Stderr = &out
 	if err := cmd.Run(); err != nil {
-		return "", "", fmt.Errorf("gallery-dl download %s: %w (%s)", item.SourceURL, err, truncateText(out.String(), 400))
+		return Downloaded{}, fmt.Errorf("gallery-dl download %s: %w (%s)", item.SourceURL, err, truncateText(out.String(), 400))
 	}
 	return findDownloadedFiles(tempDir)
 }
@@ -986,6 +1029,8 @@ func (r stallReader) Read(p []byte) (int, error) {
 	return n, err
 }
 
+const userAgent = "sift/0.1"
+
 // DownloadDirect fetches rawURL over HTTP(S) into dstPath with a size limit.
 func DownloadDirect(ctx context.Context, rawURL, dstPath, referer string, maxBytes int64) (string, error) {
 	ctx, cancel := context.WithCancelCause(ctx)
@@ -1001,7 +1046,7 @@ func DownloadDirect(ctx context.Context, rawURL, dstPath, referer string, maxByt
 	if err != nil {
 		return "", err
 	}
-	req.Header.Set("User-Agent", "sift/0.1")
+	req.Header.Set("User-Agent", userAgent)
 	if referer != "" {
 		req.Header.Set("Referer", referer)
 	}
@@ -1052,10 +1097,10 @@ func DownloadDirect(ctx context.Context, rawURL, dstPath, referer string, maxByt
 
 var errNoMedia = errors.New("no supported media file found in extractor output")
 
-func findDownloadedFiles(dir string) (mediaPath, thumbPath string, err error) {
+func findDownloadedFiles(dir string) (Downloaded, error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
-		return "", "", err
+		return Downloaded{}, err
 	}
 	var bestVideo, bestImage string
 	var bestVideoSize, bestImageSize int64
@@ -1087,12 +1132,12 @@ func findDownloadedFiles(dir string) (mediaPath, thumbPath string, err error) {
 		}
 	}
 	if bestVideo != "" {
-		return bestVideo, bestImage, nil
+		return Downloaded{Path: bestVideo, Thumb: bestImage}, nil
 	}
 	if bestImage != "" {
-		return bestImage, "", nil
+		return Downloaded{Path: bestImage}, nil
 	}
-	return "", "", errNoMedia
+	return Downloaded{}, errNoMedia
 }
 
 func appendCookieArgs(args []string, cfg config.Config, src store.Source, isYTDLP bool) []string {
@@ -1110,14 +1155,11 @@ func effectiveMaxHeight(globalMax, sourceMax int) int {
 }
 
 func parsePublishedDate(uploadDate string, timestamp float64) string {
-	uploadDate = strings.TrimSpace(uploadDate)
-	if len(uploadDate) == 8 {
-		if t, err := time.Parse("20060102", uploadDate); err == nil {
-			return t.UTC().Format(time.RFC3339)
-		}
-	}
 	if timestamp > 0 {
 		return time.Unix(int64(timestamp), 0).UTC().Format(time.RFC3339)
+	}
+	if t, err := time.Parse("20060102", strings.TrimSpace(uploadDate)); err == nil {
+		return t.UTC().Format(time.RFC3339)
 	}
 	return ""
 }

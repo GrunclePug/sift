@@ -921,6 +921,13 @@ func (s *Store) MarkItemApproved(ctx context.Context, itemID int64, libraryPath,
 	return tx.Commit()
 }
 
+// SetPublishedAt corrects when an item was published.
+func (s *Store) SetPublishedAt(ctx context.Context, itemID int64, publishedAt string) error {
+	defer s.itemsChanged()
+	_, err := s.write.ExecContext(ctx, `UPDATE items SET published_at = ? WHERE id = ?`, publishedAt, itemID)
+	return err
+}
+
 // MarkItemFailed records a download failure on an item so the user can retry or
 // reject it. It leaves an item that was rejected in the meantime alone.
 func (s *Store) MarkItemFailed(ctx context.Context, itemID int64, errMsg string) error {

@@ -34,7 +34,7 @@ func setupTestServer(t *testing.T, user, pass string) (*Server, *store.Store, st
 	t.Cleanup(func() { _ = st.Close() })
 
 	cfg := config.Config{
-		Addr:     "127.0.0.1:8096",
+		Addr:     ":8096", // httptest asks for example.com
 		MediaDir: mediaDir,
 		User:     user,
 		Password: pass,
