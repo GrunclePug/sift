@@ -28,6 +28,7 @@ type QueuePageData struct {
 	Items          []store.Item
 	Total          int
 	HasMore        bool
+	ApproveIDs     []int64 // the items the button for the whole chunk approves
 	Chunks         []store.QueueChunk
 	CategoryChunks []store.CategoryChunk
 	Creators       []store.Creator
@@ -50,6 +51,7 @@ type QueueFilterState struct {
 type DuplicatesPageData struct {
 	Layout     LayoutData
 	Pairs      []store.DuplicatePair
+	Held       map[int64]bool // pairs nothing can be decided about for now
 	Total      int
 	HasMore    bool
 	PairCounts store.DuplicateCounts

@@ -43,8 +43,6 @@ func (s *Store) Counts(ctx context.Context) (Counts, error) {
 	_ = s.read.QueryRowContext(ctx, `
 		SELECT COUNT(*) FROM items i
 		WHERE i.status IN ('pending','downloading','failed')
-		  AND i.dup_of_item_id IS NULL
-		  AND i.dup_of_rejected_id IS NULL
 		  AND NOT EXISTS (
 		      SELECT 1 FROM duplicate_pairs dp
 		      WHERE dp.status = 'open' AND (dp.left_item_id = i.id OR dp.right_item_id = i.id)
@@ -905,6 +903,15 @@ func (s *Store) MarkItemApproved(ctx context.Context, itemID int64, libraryPath,
 		_ = tx.Rollback()
 		return ErrNotFound
 	}
+	// To approve it is to keep it despite a rejected copy.
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE duplicate_pairs SET status = ?, updated_at = ?
+		WHERE status = ? AND left_item_id = ? AND right_rejected_id IS NOT NULL`,
+		DupStatusKeptBoth, nowUTC(), DupStatusOpen, itemID,
+	); err != nil {
+		_ = tx.Rollback()
+		return fmt.Errorf("close pairs with rejected sources: %w", err)
+	}
 	if replaceCats {
 		if err := replaceItemCategories(ctx, tx, itemID, categoryIDs); err != nil {
 			_ = tx.Rollback()
@@ -996,6 +1003,12 @@ func (s *Store) RejectItem(ctx context.Context, itemID int64) (RejectCleanup, er
 		WHERE id = ?`, StatusRejected, now, itemID); err != nil {
 		_ = tx.Rollback()
 		return RejectCleanup{}, fmt.Errorf("mark item rejected: %w", err)
+	}
+	// A copy of it is no longer a duplicate, and the queue hides duplicates.
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE items SET dup_of_item_id = NULL, dup_score = 0, dup_reason = '' WHERE dup_of_item_id = ?`, itemID); err != nil {
+		_ = tx.Rollback()
+		return RejectCleanup{}, fmt.Errorf("release copies of rejected item: %w", err)
 	}
 
 	if _, err := tx.ExecContext(ctx, `
@@ -1353,11 +1366,20 @@ func buildItemWhere(f ItemFilter) (string, []any) {
 		clauses = append(clauses, `(i.title LIKE ? OR i.description LIKE ? OR c.name LIKE ? OR i.source_url LIKE ? OR EXISTS (SELECT 1 FROM item_categories ic JOIN categories cat ON cat.id = ic.category_id WHERE ic.item_id = i.id AND cat.name LIKE ?))`)
 		args = append(args, like, like, like, like, like)
 	}
+	if len(f.IDs) > 0 {
+		clauses = append(clauses, "i.id IN (?"+strings.Repeat(",?", len(f.IDs)-1)+")")
+		for _, id := range f.IDs {
+			args = append(args, id)
+		}
+	}
+	// An open pair is what the duplicates page shows. The dup_of columns say what
+	// an item was matched with, also after that was decided.
+	const inOpenPair = `EXISTS (SELECT 1 FROM duplicate_pairs dp WHERE dp.status = 'open' AND (dp.left_item_id = i.id OR dp.right_item_id = i.id))`
 	if f.OnlyDuplicates {
-		clauses = append(clauses, `(i.dup_of_item_id IS NOT NULL OR i.dup_of_rejected_id IS NOT NULL OR EXISTS (SELECT 1 FROM duplicate_pairs dp WHERE dp.status = 'open' AND (dp.left_item_id = i.id OR dp.right_item_id = i.id)))`)
+		clauses = append(clauses, inOpenPair)
 	}
 	if f.ExcludeDuplicates {
-		clauses = append(clauses, `(i.dup_of_item_id IS NULL AND i.dup_of_rejected_id IS NULL AND NOT EXISTS (SELECT 1 FROM duplicate_pairs dp WHERE dp.status = 'open' AND (dp.left_item_id = i.id OR dp.right_item_id = i.id)))`)
+		clauses = append(clauses, "NOT "+inOpenPair)
 	}
 	if len(clauses) == 0 {
 		return "", nil

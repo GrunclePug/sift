@@ -24,9 +24,9 @@ templ DuplicatesPage(d DuplicatesPageData) {
 					</select>
 					<button type="submit" class="btn btn-primary">Scan Library</button>
 				</form>
-				if d.PairCounts.Similar > 0 {
+				if d.PairCounts.Clearable > 0 {
 					<form method="post" action="/duplicates/clear-similar">
-						<button type="submit" class="btn text-xs" title="Dismiss open similar pairs without marking Keep Both">Clear Similar ({ strconv.Itoa(d.PairCounts.Similar) })</button>
+						<button type="submit" class="btn text-xs" title="Dismiss open similar pairs without marking Keep Both">Clear Similar ({ strconv.Itoa(d.PairCounts.Clearable) })</button>
 					</form>
 				}
 				if d.PairCounts.Queue > 0 && d.PairCounts.Duplicates > 0 {
@@ -143,11 +143,12 @@ templ DuplicatesPage(d DuplicatesPageData) {
 				</div>
 				<div id="dup-deck-slides">
 					for idx, p := range d.Pairs {
-						@DuplicatePairSlide(p, idx == 0, DuplicatesURL(d.Filter, d.Filter.Kind, d.Filter.Scope, d.Filter.View))
+						@DuplicatePairSlide(p, idx == 0, d.Held[p.ID], DuplicatesURL(d.Filter, d.Filter.Kind, d.Filter.Scope, d.Filter.View))
 					}
 				</div>
 				<div id="deck-empty-state" class="hidden p-10 text-center space-y-3">
-					<p class="text-base font-medium text-ink">All duplicate pairs resolved!</p>
+					<p class="text-base font-medium text-ink">No more pairs to decide on here</p>
+					<p class="text-xs text-mute">If a download fails, its pair comes back here, or its item to the queue.</p>
 					<div class="flex items-center justify-center gap-2">
 						<a href="/queue" class="btn btn-primary">Back to Queue</a>
 						<a href="/library" class="btn">Open Library</a>
@@ -158,7 +159,7 @@ templ DuplicatesPage(d DuplicatesPageData) {
 	}
 }
 
-templ DuplicatePairSlide(p store.DuplicatePair, active bool, returnURL string) {
+templ DuplicatePairSlide(p store.DuplicatePair, active, held bool, returnURL string) {
 	if p.LeftItem != nil {
 		<article
 			id={ fmt.Sprintf("dup-pair-%d", p.ID) }
@@ -195,7 +196,10 @@ templ DuplicatePairSlide(p store.DuplicatePair, active bool, returnURL string) {
 				}
 			</div>
 			<!-- Decision buttons: Keep Left | Keep Both | Keep Right -->
-			<div class="px-3 pb-3 pt-1 space-y-2">
+			<fieldset class="px-3 pb-3 pt-1 space-y-2" disabled?={ held }>
+				if held {
+					<p class="text-xs text-mute text-center">One of these is being downloaded, here or in another pair. Load the page again to see what became of it.</p>
+				}
 				<div class="grid grid-cols-1 sm:grid-cols-[1fr_auto_1fr] gap-3 items-center">
 					<form
 						method="post"
@@ -272,7 +276,7 @@ templ DuplicatePairSlide(p store.DuplicatePair, active bool, returnURL string) {
 						</form>
 					</div>
 				}
-			</div>
+			</fieldset>
 		</article>
 	}
 }
@@ -288,6 +292,11 @@ templ duplicateSidePanel(sideLabel string, item *store.Item, other *store.Item, 
 						<span class="badge text-good border-good/60">In Library #{ strconv.FormatInt(item.ID, 10) }</span>
 					} else {
 						<span class="badge text-accent border-accent">Incoming #{ strconv.FormatInt(item.ID, 10) }</span>
+					}
+					if item.Status == store.StatusDownloading {
+						<span class="badge text-warn border-warn/60">Downloading...</span>
+					} else if item.Status == store.StatusFailed {
+						<span class="badge text-bad border-bad" title={ item.ErrorMessage }>Download failed</span>
 					}
 					<span class="badge">{ PlatformLabel(item.Platform) }</span>
 					<span class="badge">{ MediaTypeLabelForPlatform(item.Platform, item.MediaType) }</span>

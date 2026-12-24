@@ -285,6 +285,7 @@ type DuplicateCounts struct {
 	Total       int
 	Duplicates  int
 	Similar     int
+	Clearable   int // the similar ones that don't wait for a download
 	LibraryOnly int
 	Queue       int
 }
@@ -312,6 +313,7 @@ type ItemFilter struct {
 	CategoryIDs       []int64
 	Category          string // category slug
 	Query             string
+	IDs               []int64
 	AfterID           int64  // only items with a higher ID; pages through Sort "id"
 	Sort              string // newest, approved, oldest, title, creator, fetched, id
 	OnlyDuplicates    bool

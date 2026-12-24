@@ -12,7 +12,7 @@ templ LibraryPage(d LibraryPageData) {
 		<div class="flex flex-wrap items-center justify-between gap-3 mb-4">
 			<div>
 				<h1 class="text-lg font-semibold">Approved Library</h1>
-				<p class="text-xs text-mute font-mono">{ strconv.Itoa(d.Total) } approved item(s)</p>
+				<p id="library-count" class="text-xs text-mute font-mono">{ strconv.Itoa(d.Total) } approved item(s)</p>
 			</div>
 		</div>
 		<form
@@ -21,6 +21,7 @@ templ LibraryPage(d LibraryPageData) {
 			hx-get="/library"
 			hx-target="#library-results"
 			hx-select="#library-results"
+			hx-select-oob="#library-count,#library-categories"
 			hx-swap="outerMorph"
 			hx-sync="replace"
 			hx-push-url="true"
@@ -60,7 +61,7 @@ templ LibraryPage(d LibraryPageData) {
 				<input type="hidden" name="cat" value={ strconv.FormatInt(catID, 10) }/>
 			}
 			if len(d.Categories) > 0 {
-				<div class="flex flex-wrap items-center gap-1.5 pt-1 border-t border-line">
+				<div id="library-categories" class="flex flex-wrap items-center gap-1.5 pt-1 border-t border-line">
 					<span class="text-xs font-mono text-faint mr-1">Categories:</span>
 					for _, cat := range d.Categories {
 						<a

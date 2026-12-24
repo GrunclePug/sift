@@ -250,7 +250,11 @@ func (m *Manager) ApproveItem(ctx context.Context, itemID int64, categoryIDs []i
 // approve approves an item that waits for review, and then removes the item it
 // replaces, if any.
 func (m *Manager) approve(ctx context.Context, itemID, replaces int64, categoryIDs []int64, replaceCats bool) (store.Item, error) {
-	if err := m.claimItems(itemID); err != nil {
+	claimed := []int64{itemID}
+	if replaces > 0 {
+		claimed = append(claimed, replaces)
+	}
+	if err := m.claimItems(claimed...); err != nil {
 		return store.Item{}, err
 	}
 	item, err := m.store.GetItem(ctx, itemID)
@@ -258,19 +262,19 @@ func (m *Manager) approve(ctx context.Context, itemID, replaces int64, categoryI
 		err = ErrDecided
 	}
 	if err != nil {
-		m.releaseItems(itemID)
+		m.releaseItems(claimed...)
 		return store.Item{}, err
 	}
 	return m.approveClaimed(ctx, item, replaces, categoryIDs, replaceCats)
 }
 
-// approveClaimed is approve for an item the caller has claimed. It releases the
-// item, unless that is left to a download.
+// approveClaimed is approve for items the caller has claimed. It releases them,
+// or leaves that to the download.
 func (m *Manager) approveClaimed(ctx context.Context, item store.Item, replaces int64, categoryIDs []int64, replaceCats bool) (store.Item, error) {
 	downloading := false
 	defer func() {
 		if !downloading {
-			m.releaseItems(item.ID)
+			m.releaseItems(item.ID, replaces)
 		}
 	}()
 
@@ -307,7 +311,7 @@ func (m *Manager) approveClaimed(ctx context.Context, item store.Item, replaces 
 }
 
 // ResumeDownloads queues the downloads a previous run did not finish. One that
-// would have replaced a duplicate now keeps both copies.
+// would have replaced a duplicate leaves both copies to be decided on again.
 func (m *Manager) ResumeDownloads(ctx context.Context) error {
 	items, _, err := m.store.ListItems(ctx, store.ItemFilter{
 		Statuses: []string{store.StatusDownloading}, Sort: "id",
@@ -385,6 +389,7 @@ func (m *Manager) retireReplacedItem(ctx context.Context, oldItem store.Item, re
 		CanonicalURL: oldItem.CanonicalURL,
 		Title:        "[Replaced by higher-quality copy] " + oldItem.Title,
 		CreatorName:  oldItem.CreatorName,
+		MediaType:    oldItem.MediaType, DurationSeconds: oldItem.DurationSeconds,
 	})
 	if replacementID > 0 {
 		_ = m.store.RepointDuplicates(ctx, oldItem.ID, replacementID)
@@ -487,6 +492,14 @@ func (m *Manager) claimItems(ids ...int64) error {
 	return nil
 }
 
+// PairHeld reports whether an item of a pair is being decided on or downloaded,
+// here or as part of another pair. Nothing can be decided about it until then.
+func (m *Manager) PairHeld(pair store.DuplicatePair) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return pair.LeftItem != nil && m.activeItems[pair.LeftItem.ID] || pair.RightItem != nil && m.activeItems[pair.RightItem.ID]
+}
+
 func (m *Manager) releaseItems(ids ...int64) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -503,7 +516,7 @@ func (m *Manager) handleTask(ctx context.Context, task workerTask) {
 	case taskPullURL:
 		m.runPullSingleURL(ctx, task)
 	case taskDownloadItem:
-		defer m.releaseItems(task.itemID)
+		defer m.releaseItems(task.itemID, task.replaceItemID)
 		m.runDownloadItem(ctx, task.jobID, task.itemID, task.replaceItemID)
 	case taskIndexLibrary:
 		m.runIndexLibrary(ctx, task.jobID, task.includeSimilar)

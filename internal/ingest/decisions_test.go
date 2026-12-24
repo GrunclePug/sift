@@ -147,3 +147,75 @@ func TestPairWithRejectedItem(t *testing.T) {
 		}
 	}
 }
+
+// Keeping the new copy must not lose sight of the pair if its download fails.
+func TestFailedReplacement(t *testing.T) {
+	r := youtubeRig(t)
+	left := r.add("left", 0)
+	right := r.add("right", left.ID)
+	keepRight := func() {
+		t.Helper()
+		pair := r.pair(right)
+		if _, err := r.mgr.ResolveDuplicatePair(t.Context(), pair.ID, "keep_right", pair.State()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	finish := func(want string) {
+		t.Helper()
+		waitUntil(t, 5*time.Second, func() bool {
+			item, err := r.st.GetItem(t.Context(), right.ID)
+			jobs, _ := r.st.ListJobs(t.Context(), 1)
+			return err == nil && item.Status == want && jobs[0].FinishedAt != "" && !r.mgr.PairHeld(store.DuplicatePair{LeftItem: &item})
+		})
+	}
+	offline := filepath.Join(t.TempDir(), "offline")
+	writeTool(t, r.tool, fmt.Sprintf("until [ -e '%s' ]; do sleep 0.01; done; exit 1\n", offline))
+	keepRight()
+	// Approved now, the other copy would be deleted from the library in the end.
+	if _, err := r.mgr.ApproveItem(t.Context(), left.ID, nil, false); !errors.Is(err, ErrDecided) {
+		t.Errorf("approving the other copy during the download = %v, want ErrDecided", err)
+	}
+	if err := os.WriteFile(offline, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	finish(store.StatusFailed)
+	if item, err := r.st.GetItem(t.Context(), left.ID); err != nil || item.Status != store.StatusPending {
+		t.Errorf("after the failed download, the other copy is %q, %v", item.Status, err)
+	}
+
+	writeTool(t, r.tool, `while [ "$#" -gt 0 ]; do
+  [ "$1" = -o ] && out=$2
+  shift
+done
+printf clip > "$(dirname "$out")/clip.mp4"
+`)
+	keepRight()
+	finish(store.StatusApproved)
+	if _, err := r.st.GetItem(t.Context(), left.ID); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("the replaced copy = %v, want ErrNotFound", err)
+	}
+	if _, open, err := r.st.ListDuplicatePairs(t.Context(), store.DuplicatePairFilter{}); err != nil || open != 0 {
+		t.Errorf("%d pairs are still open, %v", open, err)
+	}
+}
+
+// The rejected list needs the type to restore the right kind of file.
+func TestReplacedCopyKeepsItsType(t *testing.T) {
+	r := youtubeRig(t)
+	link := "https://www.instagram.com/p/old/"
+	old, _, err := r.st.InsertPendingItem(t.Context(), store.UpsertItemInput{
+		CreatorID: r.src.CreatorID, Platform: store.PlatformInstagram, SourceItemID: "old", SourceURL: link, CanonicalURL: link, MediaType: store.MediaImage,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	right := r.approved("right", old.ID)
+	pair := r.pair(right)
+	if _, err := r.mgr.ResolveDuplicatePair(t.Context(), pair.ID, "keep_right", pair.State()); err != nil {
+		t.Fatal(err)
+	}
+	rejected, err := r.st.ListRejected(t.Context(), "", 10)
+	if err != nil || len(rejected) != 1 || rejected[0].MediaType != store.MediaImage {
+		t.Errorf("rejected = %+v, %v, want the image", rejected, err)
+	}
+}

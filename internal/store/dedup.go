@@ -432,13 +432,14 @@ func (s *Store) DuplicatePairCounts(ctx context.Context) (DuplicateCounts, error
 			COUNT(*),
 			COALESCE(SUM(CASE WHEN dp.match_kind IN ('exact', 'duplicate') THEN 1 ELSE 0 END), 0),
 			COALESCE(SUM(CASE WHEN dp.match_kind = 'similar' THEN 1 ELSE 0 END), 0),
+			COALESCE(SUM(CASE WHEN dp.match_kind = 'similar' AND 'downloading' NOT IN (li.status, COALESCE(ri.status, '')) THEN 1 ELSE 0 END), 0),
 			COALESCE(SUM(CASE WHEN li.status = 'approved' AND COALESCE(ri.status, '') = 'approved' THEN 1 ELSE 0 END), 0),
 			COALESCE(SUM(CASE WHEN li.status <> 'approved' OR dp.right_rejected_id IS NOT NULL OR COALESCE(ri.status, '') <> 'approved' THEN 1 ELSE 0 END), 0)
 		FROM duplicate_pairs dp
 		JOIN items li ON li.id = dp.left_item_id
 		LEFT JOIN items ri ON ri.id = dp.right_item_id
 		WHERE dp.status = ?`, DupStatusOpen,
-	).Scan(&c.Total, &c.Duplicates, &c.Similar, &c.LibraryOnly, &c.Queue)
+	).Scan(&c.Total, &c.Duplicates, &c.Similar, &c.Clearable, &c.LibraryOnly, &c.Queue)
 	return c, err
 }
 
@@ -458,8 +459,12 @@ func (s *Store) SetDuplicatePairStatus(ctx context.Context, id int64, status str
 }
 
 // ClearOpenSimilarPairs deletes all currently open 'similar' pairs without marking them kept_both.
+// It leaves those that wait for a download, which are decided on already.
 func (s *Store) ClearOpenSimilarPairs(ctx context.Context) (int64, error) {
-	res, err := s.write.ExecContext(ctx, `DELETE FROM duplicate_pairs WHERE status = ? AND match_kind = ?`, DupStatusOpen, DupMatchSimilar)
+	res, err := s.write.ExecContext(ctx, `
+		DELETE FROM duplicate_pairs WHERE status = ? AND match_kind = ?
+		  AND NOT EXISTS (SELECT 1 FROM items i WHERE i.status = ? AND i.id IN (left_item_id, right_item_id))`,
+		DupStatusOpen, DupMatchSimilar, StatusDownloading)
 	if err != nil {
 		return 0, err
 	}
@@ -492,8 +497,6 @@ func (s *Store) QueueChunks(ctx context.Context, statuses []string, creatorID, c
 	}
 	baseWhere := `
 		WHERE i.status IN (` + strings.Join(ph, ",") + `)
-		  AND i.dup_of_item_id IS NULL
-		  AND i.dup_of_rejected_id IS NULL
 		  AND NOT EXISTS (
 		      SELECT 1 FROM duplicate_pairs dp
 		      WHERE dp.status = 'open' AND (dp.left_item_id = i.id OR dp.right_item_id = i.id)

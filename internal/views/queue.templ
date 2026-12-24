@@ -48,15 +48,30 @@ templ QueuePage(d QueuePageData) {
 						Duplicates ({ strconv.Itoa(d.Layout.Counts.OpenDuplicatePairs) }) →
 					</a>
 				}
-				if d.Total > 0 {
-					<form method="post" action="/queue/approve-all" data-confirm="Approve all clean pending items in this chunk?">
-						<input type="hidden" name="creator" value={ strconv.FormatInt(d.Filter.CreatorID, 10) }/>
-						<input type="hidden" name="cat" value={ strconv.FormatInt(d.Filter.CategoryID, 10) }/>
-						<input type="hidden" name="platform" value={ d.Filter.Platform }/>
-						<input type="hidden" name="type" value={ d.Filter.MediaType }/>
-						<input type="hidden" name="q" value={ d.Filter.Query }/>
+				if len(d.ApproveIDs) > 0 {
+					<form
+						id="approve-chunk"
+						method="post"
+						action="/queue/approve-all"
+						if d.Filter.Status == store.StatusFailed {
+							data-confirm="Try all failed downloads in this chunk again?"
+						} else {
+							data-confirm="Approve all clean pending items in this chunk?"
+						}
+					>
+						<input type="hidden" name="status" value={ d.Filter.Status }/>
+						for _, id := range d.ApproveIDs {
+							<input type="hidden" name="id" value={ strconv.FormatInt(id, 10) }/>
+						}
 						<input type="hidden" name="return_to" value={ QueueURL(d.Filter, d.Filter.Platform, d.Filter.MediaType, d.Filter.CategoryID, d.Filter.View) }/>
-						<button type="submit" class="btn btn-good">Approve Chunk ({ strconv.Itoa(d.Total) })</button>
+						<button type="submit" class="btn btn-good">
+							if d.Filter.Status == store.StatusFailed {
+								Retry Chunk
+							} else {
+								Approve Chunk
+							}
+							<span>({ strconv.Itoa(len(d.ApproveIDs)) })</span>
+						</button>
 					</form>
 				}
 			</div>
@@ -385,6 +400,7 @@ templ QueueReviewSlide(it store.Item, categories []store.Category, active bool, 
 templ QueueCard(it store.Item, categories []store.Category, focused bool) {
 	<article
 		id={ fmt.Sprintf("queue-item-%d", it.ID) }
+		data-item-id={ strconv.FormatInt(it.ID, 10) }
 		class={
 			"queue-card border border-line bg-panel p-3 grid grid-cols-1 md:grid-cols-[220px_1fr_190px] gap-4 items-start",
 			templ.KV("is-focused", focused),
