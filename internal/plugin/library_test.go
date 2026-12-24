@@ -133,7 +133,7 @@ func TestApproveByKind(t *testing.T) {
 	h.expect(pageKinds+"/failed", "", nil, pageKinds+"/failed", "X Videos (1)")
 	page := h.expect(pageKinds, "", nil, pageKinds, "Failed downloads")
 	images, ok := find(page, "X Images (2)")
-	if !ok || images.Do != "approve-kind/pending/twitter/image" || images.Confirm != "Approve 2 items?" {
+	if !ok || images.Do != "approve-kind/pending/twitter/image" || images.Name != "twitter/image" || images.Value != "1 2" || images.Confirm != "Approve 2 items?" {
 		t.Fatalf("the images are not offered without their copies:\n%s", says(page))
 	}
 	// Only what the page was about counts, and only while it may be approved.

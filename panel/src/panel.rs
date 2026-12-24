@@ -65,9 +65,9 @@ impl View {
     }
 
     /// The hidden values, which tell sift what the user saw.
-    fn facts(&self) -> Vec<&str> {
+    fn facts(&self) -> Vec<String> {
         let hidden = self.widgets.iter().filter(|w| w.kind == "hidden");
-        hidden.map(|w| w.value.as_str()).collect()
+        hidden.map(|w| w.value.clone()).collect()
     }
 }
 
@@ -261,18 +261,17 @@ impl Panel {
         let clicked = std::mem::take(&mut self.working);
         match result.and_then(|body| json::parse::<View>(&body)) {
             Ok(mut view) => {
-                let moved = self.page() != view.page;
-                // What a second click confirms is what the page said at the first.
-                let old = self.view.as_ref();
-                if moved || old.is_none_or(|old| old.facts() != view.facts()) {
-                    self.armed = None;
-                }
-                if moved {
+                let asked = self.asks_about();
+                if self.page() != view.page {
                     self.since_moved = -TICK;
                     self.arranged = false;
                     self.next.clear();
                 }
-                if old.is_none_or(|old| old.form() != view.form()) {
+                if self
+                    .view
+                    .as_ref()
+                    .is_none_or(|old| old.form() != view.form())
+                {
                     self.edits.clear();
                 } else if view.saved {
                     let sent = &self.sent;
@@ -283,6 +282,10 @@ impl Panel {
                 let is_error = std::mem::take(&mut view.failed);
                 view.saved = false;
                 self.view = Some(view);
+                // What a second click confirms is what the page said at the first.
+                if self.asks_about() != asked {
+                    self.armed = None;
+                }
                 self.error = None;
                 (!notice.is_empty()).then_some(Notice {
                     text: notice,
@@ -297,6 +300,14 @@ impl Panel {
                 })
             }
         }
+    }
+
+    /// What the button that waits for a second click is about.
+    fn asks_about(&self) -> Option<Vec<String>> {
+        let button = self.find(self.armed?.0)?;
+        let mut facts = self.view.as_ref()?.facts();
+        facts.push(button.value);
+        Some(facts)
     }
 
     pub fn scene(&mut self, scene: Scene) {
@@ -824,6 +835,33 @@ mod tests {
             answer(&mut panel, false, &page(seen));
             assert_eq!(texts(&panel) == ["*Delete right?*"], armed, "{seen}");
         }
+    }
+
+    #[test]
+    fn asks_again_only_about_what_the_button_is_for() {
+        let page = |shorts: &str, images: &str| {
+            json!({"page": "kinds", "widgets": [
+                {"kind": "button", "text": "Shorts", "do": "approve/short", "name": "short", "value": shorts, "confirm": "Sure?"},
+                {"kind": "button", "text": "Images", "do": "approve/image", "name": "image", "value": images, "confirm": "Sure?"},
+            ]})
+        };
+        let mut panel = Panel::default();
+        answer(&mut panel, false, &page("1 2", "3"));
+        panel.since_moved = CONFIRM_FROM;
+        for (shorts, images, first) in [("1 2", "3 4", "*Sure?*"), ("1 2 5", "3 4", "Shorts")] {
+            panel.armed = None;
+            assert_eq!(click(&mut panel, "Shorts"), None);
+            answer(&mut panel, false, &page(shorts, images));
+            assert_eq!(texts(&panel), [first, "Images"]);
+        }
+        click(&mut panel, "Shorts");
+        panel.tick(0.);
+        panel.tick(CONFIRM_FROM);
+        let form = json!({"short": "1 2 5", "image": "3 4"});
+        assert_eq!(
+            click(&mut panel, "Shorts"),
+            Some(json!({"page": "kinds", "do": "approve/short", "form": form}))
+        );
     }
 
     #[test]

@@ -18,11 +18,12 @@ const (
 // jobsPage lists what sift is doing, then what it did lately, newest first, and
 // what it needs for it.
 func (p *panel) jobsPage(ctx context.Context, at int) ([]widget, error) {
-	jobs, err := p.lib.Store.ListActiveJobs(ctx)
+	// In this order, one that finishes meanwhile is not listed twice.
+	recent, err := p.lib.Store.ListJobs(ctx, recentJobs)
 	if err != nil {
 		return nil, err
 	}
-	recent, err := p.lib.Store.ListJobs(ctx, recentJobs)
+	jobs, err := p.lib.Store.ListActiveJobs(ctx)
 	if err != nil {
 		return nil, err
 	}

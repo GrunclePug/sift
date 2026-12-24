@@ -62,7 +62,9 @@ type widget struct {
 	// Text is what the widget says. A field, toggle or select has it as label.
 	Text string `json:"text,omitempty"`
 	Tone string `json:"tone,omitempty"`
-	// Name is where the form has the value of a field, toggle or select.
+	// Name is where the form has the value of a field, toggle or select, of a
+	// "hidden" one, or of a button that is about more than its text says. When
+	// one of the last two changes, the button has to be confirmed again.
 	Name  string `json:"name,omitempty"`
 	Value string `json:"value,omitempty"`
 	// Hint is what an empty field shows.

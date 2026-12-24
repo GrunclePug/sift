@@ -110,16 +110,16 @@ func (p *panel) kindsPage(ctx context.Context, status string) ([]widget, error) 
 		if status == store.StatusFailed {
 			question = "Try " + plural(len(ids), "item") + " again?"
 		}
-		page = append(page,
-			widget{Kind: "hidden", Name: kind, Value: names(ids)},
-			button(views.ChunkLabel(chunk.Platform, chunk.MediaType)+" ("+count+")", "approve-kind/"+status+"/"+kind).confirm(question))
+		approve := button(views.ChunkLabel(chunk.Platform, chunk.MediaType)+" ("+count+")", "approve-kind/"+status+"/"+kind).confirm(question)
+		approve.Name, approve.Value = kind, names(ids)
+		page = append(page, approve)
 	}
 	if status == store.StatusPending {
-		counts, err := p.lib.Store.Counts(ctx)
+		failed, _, err := p.lib.Store.QueueChunks(ctx, []string{store.StatusFailed}, 0, 0)
 		if err != nil {
 			return nil, err
 		}
-		if counts.Failed > 0 {
+		if len(failed) > 0 {
 			page = append(page, divider(), open("Failed downloads", pageKinds+"/"+store.StatusFailed))
 		}
 	}
