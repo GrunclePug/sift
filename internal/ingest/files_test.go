@@ -313,14 +313,14 @@ func TestDownloadStall(t *testing.T) {
 	}))
 	defer site.Close()
 	dst := filepath.Join(t.TempDir(), "clip.mp4")
-	if _, err := DownloadDirect(t.Context(), site.URL+"/slow", dst, "", maxVideoBytes); err != nil {
+	if err := DownloadDirect(t.Context(), site.URL+"/slow", dst, "", maxVideoBytes); err != nil {
 		t.Errorf("a slow download failed: %v", err)
 	}
 	if got, _ := os.ReadFile(dst); string(got) != strings.Repeat("part\x00", 8) {
 		t.Errorf("downloaded %q", got)
 	}
 	for _, path := range []string{"/silent", "/stalls"} {
-		if _, err := DownloadDirect(t.Context(), site.URL+path, dst, "", maxVideoBytes); !errors.Is(err, errStalled) {
+		if err := DownloadDirect(t.Context(), site.URL+path, dst, "", maxVideoBytes); !errors.Is(err, errStalled) {
 			t.Errorf("%s = %v, want errStalled", path, err)
 		}
 	}
@@ -416,7 +416,7 @@ func TestDownloadRefusesWebPages(t *testing.T) {
 			}))
 			defer site.Close()
 			dir := t.TempDir()
-			_, err := DownloadDirect(t.Context(), site.URL, filepath.Join(dir, c.file), "", maxImageBytes)
+			err := DownloadDirect(t.Context(), site.URL, filepath.Join(dir, c.file), "", maxImageBytes)
 			got, _ := os.ReadFile(filepath.Join(dir, c.file))
 			if c.want && (err != nil || string(got) != c.answer) {
 				t.Errorf("saved %q, %v", got, err)

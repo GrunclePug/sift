@@ -1082,7 +1082,7 @@ func savedNotMedia(file string) bool {
 
 // DownloadDirect fetches rawURL over HTTP(S) into dstPath with a size limit. It
 // saves nothing, and returns errNotMedia, if a web page comes instead.
-func DownloadDirect(ctx context.Context, rawURL, dstPath, referer string, maxBytes int64) (string, error) {
+func DownloadDirect(ctx context.Context, rawURL, dstPath, referer string, maxBytes int64) error {
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
 	timer := time.AfterFunc(downloadStall, func() { cancel(errStalled) })
@@ -1090,11 +1090,11 @@ func DownloadDirect(ctx context.Context, rawURL, dstPath, referer string, maxByt
 
 	u, err := url.Parse(rawURL)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") {
-		return "", fmt.Errorf("unsupported download URL %q", rawURL)
+		return fmt.Errorf("unsupported download URL %q", rawURL)
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
-		return "", err
+		return err
 	}
 	req.Header.Set("User-Agent", userAgent)
 	if referer != "" {
@@ -1103,28 +1103,28 @@ func DownloadDirect(ctx context.Context, rawURL, dstPath, referer string, maxByt
 
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
-		return "", fmt.Errorf("fetch %s: %w", rawURL, cmp.Or(context.Cause(ctx), err))
+		return fmt.Errorf("fetch %s: %w", rawURL, cmp.Or(context.Cause(ctx), err))
 	}
 	defer func() { _ = resp.Body.Close() }()
 	timer.Reset(downloadStall)
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return "", fmt.Errorf("fetch %s: HTTP %d", rawURL, resp.StatusCode)
+		return fmt.Errorf("fetch %s: HTTP %d", rawURL, resp.StatusCode)
 	}
 	body := bufio.NewReader(stallReader{resp.Body, timer})
 	head, err := body.Peek(body.Size())
 	if err != nil && !errors.Is(err, io.EOF) {
-		return "", fmt.Errorf("fetch %s: %w", rawURL, cmp.Or(context.Cause(ctx), err))
+		return fmt.Errorf("fetch %s: %w", rawURL, cmp.Or(context.Cause(ctx), err))
 	}
 	if notMedia(head, resp.Header.Get("Content-Type"), filepath.Ext(dstPath)) {
-		return "", fmt.Errorf("fetch %s: %w", rawURL, errNotMedia)
+		return fmt.Errorf("fetch %s: %w", rawURL, errNotMedia)
 	}
 
 	if err := os.MkdirAll(filepath.Dir(dstPath), 0o755); err != nil {
-		return "", err
+		return err
 	}
 	tmp, err := os.CreateTemp(filepath.Dir(dstPath), ".sift-dl-*")
 	if err != nil {
-		return "", err
+		return err
 	}
 	tmpPath := tmp.Name()
 	cleanup := func() {
@@ -1136,21 +1136,21 @@ func DownloadDirect(ctx context.Context, rawURL, dstPath, referer string, maxByt
 	n, err := io.Copy(tmp, limited)
 	if err != nil {
 		cleanup()
-		return "", fmt.Errorf("write %s: %w", dstPath, cmp.Or(context.Cause(ctx), err))
+		return fmt.Errorf("write %s: %w", dstPath, cmp.Or(context.Cause(ctx), err))
 	}
 	if n > maxBytes {
 		cleanup()
-		return "", fmt.Errorf("file exceeds maximum size (%d bytes)", maxBytes)
+		return fmt.Errorf("file exceeds maximum size (%d bytes)", maxBytes)
 	}
 	if err := tmp.Close(); err != nil {
 		_ = os.Remove(tmpPath)
-		return "", err
+		return err
 	}
 	if err := os.Rename(tmpPath, dstPath); err != nil {
 		_ = os.Remove(tmpPath)
-		return "", err
+		return err
 	}
-	return resp.Header.Get("Content-Type"), nil
+	return nil
 }
 
 var errNoMedia = errors.New("no supported media file found in extractor output")

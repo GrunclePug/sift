@@ -1107,8 +1107,7 @@ func downloadOwnFile(ctx context.Context, item store.Item, link, dir string) (st
 		ext, maxBytes = "jpg", maxImageBytes
 	}
 	dst := filepath.Join(dir, media.SafeFilename(item.SourceItemID)+"."+extFromURLOrDefault(link, ext))
-	_, err := DownloadDirect(ctx, link, dst, item.SourceURL, maxBytes)
-	return dst, err
+	return dst, DownloadDirect(ctx, link, dst, item.SourceURL, maxBytes)
 }
 
 // downloadFromPost has yt-dlp or gallery-dl download an item from the address of
@@ -1218,7 +1217,7 @@ func (m *Manager) stageImage(ctx context.Context, src store.Source, entry Discov
 	}
 
 	if entry.RemoteMediaURL != "" {
-		if _, err := DownloadDirect(ctx, entry.RemoteMediaURL, abs, entry.SourceURL, maxImageBytes); err == nil {
+		if err := DownloadDirect(ctx, entry.RemoteMediaURL, abs, entry.SourceURL, maxImageBytes); err == nil {
 			return rel, media.Probe(ctx, m.cfg.FFprobeBin, abs), nil
 		}
 	}
@@ -1303,7 +1302,7 @@ func (m *Manager) cacheThumb(ctx context.Context, creatorSlug string, entry Disc
 	video := webAddress(firstNonEmpty(entry.VideoURL, entry.RemoteMediaURL))
 	switch {
 	case entry.ThumbURL != "":
-		_, err = DownloadDirect(ctx, entry.ThumbURL, abs, entry.SourceURL, maxThumbBytes)
+		err = DownloadDirect(ctx, entry.ThumbURL, abs, entry.SourceURL, maxThumbBytes)
 	case isDirectVideoURL(video, ""), video != "" && entry.VideoURL != "" && media.IsSupportedVideoExt(entry.Ext):
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, posterTimeout)
