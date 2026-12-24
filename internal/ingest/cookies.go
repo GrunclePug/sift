@@ -146,35 +146,42 @@ func resolveZenProfile(name string) string {
 	if filepath.IsAbs(name) {
 		return name
 	}
+	var dirs []string
 	for _, root := range roots {
 		if dir := filepath.Join(root, name); isDir(dir) {
-			return dir
+			dirs = append(dirs, dir)
 		}
 	}
-	named := map[string]string{} // folders of the profiles whose names differ only in case
+	if len(dirs) == 0 {
+		dirs = namedProfiles(roots, name)
+	}
+	if len(dirs) == 0 {
+		if len(roots) == 0 {
+			return ""
+		}
+		return filepath.Join(roots[0], name)
+	}
+	return firstNonEmpty(lastUsedProfile(dirs), dirs[0])
+}
+
+// namedProfiles returns the folders of the profiles that the browser shows as
+// name. Its case only matters if it tells two names apart.
+func namedProfiles(roots []string, name string) []string {
+	named := map[string][]string{}
 	for _, root := range roots {
 		for _, sec := range readProfilesINI(root) {
 			n, path := sec.values["Name"], sec.values["Path"]
-			if !strings.HasPrefix(sec.name, "Profile") || !strings.EqualFold(n, name) || path == "" {
-				continue
-			}
-			if !isDir(named[n]) { // an old entry can share the name
-				named[n] = profileDir(root, path)
+			if strings.HasPrefix(sec.name, "Profile") && strings.EqualFold(n, name) && path != "" {
+				named[n] = append(named[n], profileDir(root, path))
 			}
 		}
-	}
-	if dir := named[name]; dir != "" {
-		return dir
 	}
 	if len(named) == 1 {
-		for _, dir := range named {
-			return dir
+		for _, dirs := range named {
+			return dirs
 		}
 	}
-	if len(roots) == 0 {
-		return ""
-	}
-	return filepath.Join(roots[0], name)
+	return named[name]
 }
 
 func defaultZenProfileDir() string {
@@ -219,14 +226,13 @@ func firefoxProfileRoots() []string {
 // [Install...] Default= over [Profile...] Default=1) and falls back to the most
 // recently modified cookies.sqlite directory.
 func defaultProfileInRoots(roots []string) string {
+	var dirs []string
 	for _, root := range roots {
 		if path := defaultProfilePath(readProfilesINI(root)); path != "" {
-			if dir := profileDir(root, path); hasCookiesDB(dir) {
-				return dir
-			}
+			dirs = append(dirs, profileDir(root, path))
 		}
 	}
-	return findMostRecentCookieProfile(roots)
+	return firstNonEmpty(lastUsedProfile(dirs), findMostRecentCookieProfile(roots))
 }
 
 // profileDir returns the folder of a profile from the Path in profiles.ini.
@@ -302,25 +308,26 @@ func hasCookiesDB(profileDir string) bool {
 }
 
 func findMostRecentCookieProfile(roots []string) string {
-	var bestDir string
-	var bestMod time.Time
+	var dirs []string
 	for _, root := range roots {
-		entries, err := os.ReadDir(root)
-		if err != nil {
-			continue
-		}
+		entries, _ := os.ReadDir(root)
 		for _, e := range entries {
-			if !e.IsDir() {
-				continue
-			}
-			dbPath := filepath.Join(root, e.Name(), "cookies.sqlite")
-			if st, err := os.Stat(dbPath); err == nil && !st.IsDir() {
-				if bestDir == "" || st.ModTime().After(bestMod) {
-					bestDir = filepath.Join(root, e.Name())
-					bestMod = st.ModTime()
-				}
-			}
+			dirs = append(dirs, filepath.Join(root, e.Name()))
 		}
 	}
-	return bestDir
+	return lastUsedProfile(dirs)
+}
+
+// lastUsedProfile returns the folder whose cookies changed last, or nothing if
+// none has any. A browser can have an old folder besides the one it uses.
+func lastUsedProfile(dirs []string) string {
+	var last string
+	var changed time.Time
+	for _, dir := range dirs {
+		st, err := os.Stat(filepath.Join(dir, "cookies.sqlite"))
+		if err == nil && !st.IsDir() && (last == "" || st.ModTime().After(changed)) {
+			last, changed = dir, st.ModTime()
+		}
+	}
+	return last
 }

@@ -72,7 +72,7 @@ Add the **Sift library** source in the viewer. See [Viewer Plugin](#viewer-plugi
 | `FFMPEG_BIN` | | `ffmpeg` | Path or name of the `ffmpeg` executable |
 | `FFPROBE_BIN` | | `ffprobe` | Path or name of the `ffprobe` executable |
 | `COOKIES_FILE` | | | Optional Netscape-format cookies file passed to extractors |
-| `COOKIES_FROM_BROWSER` | `-cookies-from-browser` | `auto` | Browser session for cookies (`auto` detects local Zen/Firefox, or `zen`, `firefox`, `chrome`, `none`). `zen:<profile>` picks a profile by its name or folder |
+| `COOKIES_FROM_BROWSER` | `-cookies-from-browser` | `auto` | Browser session for cookies (`auto` detects local Zen/Firefox, or `zen`, `firefox`, `chrome`, `none`). `zen:<profile>` picks a profile by its name or folder. If both `~/.zen` and `~/.config/zen` have it, the one used last counts |
 | `LOG_LEVEL` | | `info` | Structured stderr log level (`debug`, `info`, `warn`, `error`) |
 | | `-env` | `.env` | Optional `.env` file to load before reading environment variables |
 | | `-version` | | Print version and exit |
