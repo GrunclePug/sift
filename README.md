@@ -89,7 +89,7 @@ Mixed-Media-Spatial-Renderer starts sift itself and stops it on exit. Pulls and 
 
 * **One library**: both modes read `.env` and `data/` in the sift directory. Only one sift can use a library at a time. If a standalone sift is running, the plugin waits for it to close.
 * **Source**: **Sift library** shows approved media. **Include the review queue** adds what waits for review, on by default. Queued videos stream from their site until approved.
-* **Layouts and filters**: items carry `sift.creator`, `sift.platform`, `sift.type`, `sift.status`, `sift.category`, `sift.duplicate` and `sift.error`, along with their date, size and duration. The folder layout groups them by creator, platform and type.
+* **Layouts**: the Dimensions layout can use sift's fields as axes: `sift.creator`, `sift.platform`, `sift.type`, `sift.status`, `sift.category`, `sift.duplicate` and `sift.error`, along with date, size and duration. With `sift.status` as an axis, what waits for review stands apart from the library. The Folders shape groups items by creator, platform and type.
 * **Right-click menu**: **Approve** and **Reject** for queued items, **Open source page**, and **Open in sift**. Reject never touches approved media.
 * **Panel**: shows how much waits for review and what is running. **Approve** and **Reject** act on up to 64 selected items, and **Pull all** checks every source for new media.
 * **Web UI**: it stays available at `ADDR` for creators, sources, categories and duplicates. **Open sift** in the menu or the panel opens it.
