@@ -39,15 +39,16 @@ func (r CookieResolution) Active() bool {
 	return r.File != "" || r.GalleryArg != "" || r.YTDLPArg != ""
 }
 
-// missingProfile returns an error if the Zen profile that was asked for isn't
-// there. gallery-dl only warns about that and goes on without an account.
+// missingProfile returns an error if the Zen profile that was asked for has no
+// cookies. gallery-dl only warns about that and goes on without an account.
 func (r CookieResolution) missingProfile() error {
 	dir, named := strings.CutPrefix(r.GalleryArg, "zen:")
 	if !named || dir == "" {
 		return nil
 	}
-	if _, err := os.Stat(dir); err != nil {
-		return fmt.Errorf("there is no Zen profile %s to take cookies from", dir)
+	// Both tools also take the folder that the profiles are in.
+	if !hasCookiesDB(dir) && findMostRecentCookieProfile([]string{dir}) == "" {
+		return fmt.Errorf("there is no Zen profile with cookies in %s", dir)
 	}
 	return nil
 }

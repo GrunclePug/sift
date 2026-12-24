@@ -55,24 +55,28 @@ func TestTwitterTargets(t *testing.T) {
 	}
 }
 
-// gallery-dl goes on without an account when it doesn't find the profile.
+// gallery-dl goes on without an account when it doesn't find the profile's
+// cookies.
 func TestPullWithUnknownProfile(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
 	const post = `echo '[3, "https://cdn.test/1.mp4", {"tweet_id": 1, "num": 1, "extension": "mp4"}]'`
 	r := newPullRig(t, store.Source{Platform: store.PlatformTwitter, InputURL: "https://x.com/demo", CookiesFromBrowser: "zen:typo"})
-	for _, profiles := range []string{"", ".zen/typo.default", ".zen/typo"} {
-		if err := os.MkdirAll(filepath.Join(home, profiles), 0o700); err != nil {
+	for _, profile := range []string{".zen/typo.default/cookies.sqlite", ".zen/typo/places.sqlite", ".zen/typo/cookies.sqlite"} {
+		if err := os.MkdirAll(filepath.Join(home, filepath.Dir(profile)), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(home, profile), nil, 0o600); err != nil {
 			t.Fatal(err)
 		}
 		want := store.JobFailed
-		if profiles == ".zen/typo" {
+		if profile == ".zen/typo/cookies.sqlite" {
 			want = store.JobCompleted
 		}
 		job, src := r.pull(post)
 		if job.Status != want || (want == store.JobFailed) != strings.Contains(src.LastError, "typo") {
-			t.Errorf("with the profiles in %q, the pull is %s (%s, %q)", profiles, job.Status, job.Message, src.LastError)
+			t.Errorf("with %s, the pull is %s (%s, %q)", profile, job.Status, job.Message, src.LastError)
 		}
 
 		r.mgr.cfg.CookiesFromBrowser = "zen:typo"
@@ -81,7 +85,7 @@ func TestPullWithUnknownProfile(t *testing.T) {
 			t.Fatal(err)
 		}
 		if job, _ := r.finish(id); job.Status != want {
-			t.Errorf("with the profiles in %q, the pull of one address is %s (%s)", profiles, job.Status, job.Message)
+			t.Errorf("with %s, the pull of one address is %s (%s)", profile, job.Status, job.Message)
 		}
 	}
 }

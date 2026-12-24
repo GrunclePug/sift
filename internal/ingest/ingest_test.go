@@ -456,6 +456,11 @@ func TestZenProfileCookieResolution(t *testing.T) {
 			t.Errorf("%s = %+v, want the profile in %s", spec, got, want)
 		}
 	}
+	for dir, missing := range map[string]bool{realProfile: false, zenDir: false, emptyProfile: true} {
+		if err := ResolveCookies(config.Config{CookiesFromBrowser: "zen:" + dir}, store.Source{}).missingProfile(); (err != nil) != missing {
+			t.Errorf("cookies from %s: %v", dir, err)
+		}
+	}
 }
 
 func makePatternImage(w, h, variant int) *image.RGBA {
