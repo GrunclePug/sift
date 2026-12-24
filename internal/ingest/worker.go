@@ -288,6 +288,7 @@ func (m *Manager) approveClaimed(ctx context.Context, item store.Item, replaces 
 	}
 
 	// Deferred download path (hybrid videos or retry after failure).
+	ctx = context.WithoutCancel(ctx) // an item that is marked needs its download
 	if err := m.store.MarkItemDownloading(ctx, item.ID, categoryIDs, replaceCats); err != nil {
 		return store.Item{}, err
 	}
@@ -994,7 +995,7 @@ func (m *Manager) itemSource(ctx context.Context, item store.Item) store.Source 
 
 // fileNumber returns which file of its post an item is, counting from 1.
 func fileNumber(item store.Item) int {
-	_, fragment, _ := strings.Cut(item.CanonicalURL, "#")
+	fragment, _ := strings.CutPrefix(item.CanonicalURL, CanonicalizeURL(item.Platform, item.SourceURL)+"#")
 	if n, err := strconv.Atoi(fragment); err == nil && n > 1 {
 		return n
 	}

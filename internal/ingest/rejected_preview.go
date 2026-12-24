@@ -193,8 +193,9 @@ func (m *Manager) resolvePostPreviews(ctx context.Context, rej store.RejectedSou
 		}
 	}
 
-	// Fallback: if extractor changed item ID format slightly, associate first slide with rej.SourceItemID.
-	if !matchedExact {
+	// The extractor or sift may have changed how it forms IDs. Of several files,
+	// or stories, there is no telling which one it was.
+	if !matchedExact && len(entries) == 1 && !strings.Contains(rej.SourceURL, "/stories/") {
 		first := entries[0]
 		thumb := first.ThumbURL
 		if thumb == "" && first.MediaType == store.MediaImage {

@@ -67,6 +67,8 @@ exit 0
 		{"Instagram highlight", store.PlatformInstagram, store.MediaVideo, "https://www.instagram.com/s/aGlnaA==?story_media_id=9", "", site.URL + "/3.mp4", "gallery-dl 1", ""},
 		{"X video 1 by yt-dlp", store.PlatformTwitter, store.MediaVideo, tweet, "", "ytdl:https://x.com/i/web/status/1", "yt-dlp 1", "https://cdn.test/yt-1.mp4"},
 		{"X video 2 by yt-dlp", store.PlatformTwitter, store.MediaVideo, tweet, "#2", "ytdl:https://x.com/i/web/status/1", "gallery-dl 2", ""},
+		{"video 2 of a page with a fragment", store.PlatformGeneric, store.MediaVideo, "https://site.test/clips#top", "#2", "https://site.test/clips/2", "gallery-dl 2", ""},
+		{"page with a number", store.PlatformGeneric, store.MediaVideo, "https://site.test/clips#3", "", "https://site.test/clips/1", "yt-dlp 1", "https://cdn.test/yt-1.mp4"},
 		{"picture 2 without a post", store.PlatformGeneric, store.MediaImage, site.URL + "/2.jpg", "#2", site.URL + "/2.jpg", "gallery-dl all", ""},
 		{"X video 1", store.PlatformTwitter, store.MediaVideo, tweet, "", site.URL + "/1.mp4", "yt-dlp 1", "https://cdn.test/yt-1.mp4"},
 		{"X video 2", store.PlatformTwitter, store.MediaVideo, tweet, "#2", site.URL + "/2.mp4", "gallery-dl 2", ""},
@@ -205,6 +207,36 @@ func TestFileGoneFromPost(t *testing.T) {
 	for _, extractor := range []string{store.ExtractorYTDLP, store.ExtractorGalleryDL} {
 		if _, _, err := mgr.downloadApprovedMedia(t.Context(), store.Source{Extractor: extractor}, item, t.TempDir()); !errors.Is(err, errLinkExpired) {
 			t.Errorf("downloading with %s = %v, want errLinkExpired", extractor, err)
+		}
+	}
+}
+
+// Approving a rejected item takes its link from the preview, so that must not be
+// of another file.
+func TestRejectedPreviewOfGoneFile(t *testing.T) {
+	const post = "https://www.instagram.com/p/CAR/"
+	for _, c := range []struct {
+		name, address string
+		files         int
+		want          bool
+	}{
+		{"post with one file", post, 1, true},
+		{"post with other files", post, 2, false},
+		{"stories", "https://www.instagram.com/stories/demo/", 1, false},
+	} {
+		mgr, _ := reviewSetup(t, "", "")
+		mgr.cfg.GalleryDLBin = filepath.Join(t.TempDir(), "gallery-dl")
+		var script string
+		for n := range c.files {
+			script += fmt.Sprintf(`echo '[3, "https://cdn.test/%d.jpg", {"post_shortcode": "NEW", "num": %d, "extension": "jpg"}]'`+"\n", n, n+1)
+		}
+		writeTool(t, mgr.cfg.GalleryDLBin, script)
+		rej := store.RejectedSource{Platform: store.PlatformInstagram, SourceItemID: "OLD_1", SourceURL: c.address}
+		if err := mgr.resolvePostPreviews(t.Context(), rej); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := mgr.getCachedPreview(rej.Platform, rej.SourceItemID); ok != c.want {
+			t.Errorf("%s: takes the file for the rejected one: %v, want %v", c.name, ok, c.want)
 		}
 	}
 }

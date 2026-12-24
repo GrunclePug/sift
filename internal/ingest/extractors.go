@@ -1003,6 +1003,7 @@ func DownloadDirect(ctx context.Context, rawURL, dstPath, referer string, maxByt
 		return "", fmt.Errorf("fetch %s: %w", rawURL, cmp.Or(context.Cause(ctx), err))
 	}
 	defer func() { _ = resp.Body.Close() }()
+	timer.Reset(downloadStall)
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return "", fmt.Errorf("fetch %s: HTTP %d", rawURL, resp.StatusCode)
 	}

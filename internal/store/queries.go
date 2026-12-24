@@ -837,8 +837,8 @@ func (s *Store) MarkItemDownloading(ctx context.Context, itemID int64, categoryI
 		return err
 	}
 	res, err := tx.ExecContext(ctx,
-		`UPDATE items SET status = ?, error_message = '', decided_at = ? WHERE id = ?`,
-		StatusDownloading, nowUTC(), itemID,
+		`UPDATE items SET status = ?, error_message = '', decided_at = ? WHERE id = ? AND status <> ?`,
+		StatusDownloading, nowUTC(), itemID, StatusRejected,
 	)
 	if err != nil {
 		_ = tx.Rollback()
