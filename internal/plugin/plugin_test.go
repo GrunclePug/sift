@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -415,7 +416,7 @@ printf '{"requested_formats":[{"url":"https://cdn.test/v","http_headers":{"Refer
 	h := startPlugin(t, l.cfg)
 
 	var stream sp.MediaStream
-	if err := h.call(sp.MethodMediaResolveStream, sp.MediaResolveStreamParams{ItemKey: itemKey(id, clip.ID)}, &stream); err != nil {
+	if err := h.call(sp.MethodMediaResolveStream, sp.MediaResolveStreamParams{ItemKey: itemKey(id, clip.ID), Handle: strconv.FormatInt(clip.ID, 10)}, &stream); err != nil {
 		t.Fatal(err)
 	}
 	if stream.Video.URL != "https://cdn.test/v" || !slices.Equal(stream.Video.HTTPHeaders, [][2]string{{"Referer", "r"}}) ||

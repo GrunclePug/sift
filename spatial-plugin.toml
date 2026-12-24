@@ -35,6 +35,22 @@ when = { op = "has", cap = "sift:queued" }
 effects = ["toast"]
 
 [[actions]]
+id = "restore"
+label = "Restore to the library"
+section = "sift"
+scope = "single_billboard"
+when = { op = "has", cap = "sift:rejected" }
+effects = ["toast"]
+
+[[actions]]
+id = "forget"
+label = "Let pulls find it again"
+section = "sift"
+scope = "single_billboard"
+when = { op = "has", cap = "sift:rejected" }
+effects = ["toast"]
+
+[[actions]]
 id = "open_page"
 label = "Open source page"
 section = "sift"
@@ -67,19 +83,41 @@ when = { op = "has", cap = "sift:item" }
 effects = ["toast"]
 
 [[actions]]
+id = "restore_selected"
+label = "Restore selected"
+section = "sift"
+scope = "multi_billboard"
+when = { op = "has", cap = "sift:item" }
+effects = ["toast"]
+
+[[actions]]
+id = "forget_selected"
+label = "Let pulls find the selected again"
+section = "sift"
+scope = "multi_billboard"
+when = { op = "has", cap = "sift:item" }
+effects = ["toast"]
+
+[[actions]]
 id = "open_web"
 label = "Open sift"
 section = "sift"
 scope = "space"
 effects = ["open_url"]
 
+[[layouts]]
+id = "sift"
+label = "sift"
+score_axis = "unsupported"
+facet_inputs = ["sift.place", "sift.status", "sift.creator", "sift.platform", "sift.type"]
+
 # panel/ is its source. "make panel" builds it and updates the digest.
 [[viewer_modules]]
 id = "panel"
 label = "sift"
-description = "Review items, manage creators and their sources, and start pulls."
+description = "Review items, decide on duplicates, restore rejected items, manage creators and start pulls."
 path = "panel/panel.wasm"
-sha256 = "00d563786488c4da45283eaf9957b74bd5cb8a1d242712cf2caeb649e4da67b0"
+sha256 = "d7435672357b080f6a8c4c65ad721ef57c3afb769c135e90362970a1b24735b0"
 wit_world = "spatial:viewer/plugin@1.0.0"
 surfaces = ["ui"]
 default_visible = true
@@ -104,5 +142,5 @@ subprocesses = ["yt-dlp", "gallery-dl", "ffmpeg", "ffprobe"]
 viewer_ui = true
 viewer_input = true
 viewer_scene_read = true
-viewer_dispatch_actions = ["approve_selected", "reject_selected"]
+viewer_dispatch_actions = ["approve_selected", "reject_selected", "restore_selected", "forget_selected"]
 viewer_plugin_http = [{ prefix = "/sift/panel", methods = ["POST"] }]

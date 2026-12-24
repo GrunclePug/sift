@@ -63,6 +63,7 @@ struct Widget {
     action: String,
     confirm: String,
     items: Vec<Widget>,
+    look: [f32; 4],
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
@@ -88,12 +89,25 @@ pub enum Command {
     Ask(String),
     /// Run this action on the selected items.
     Act(String),
+    /// Move the camera to see this far around a point.
+    Look([f32; 3], f32),
 }
 
 #[derive(Debug, PartialEq)]
 pub struct Notice {
     pub text: String,
     pub is_error: bool,
+}
+
+/// What the viewer shows next to the panel.
+#[derive(Clone, Debug, Default)]
+pub struct Scene {
+    pub total: u32,
+    /// The corners of the space that the items take up.
+    pub bounds: Option<([f32; 3], [f32; 3])>,
+    pub axes: Vec<String>,
+    pub selected: Vec<String>,
+    pub selected_count: u32,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -114,9 +128,7 @@ pub struct Panel {
     since_request: f32,
     action: Option<u64>,
     stale: bool,
-    total_points: u32,
-    selected: Vec<String>,
-    selected_count: u32,
+    scene: Scene,
 }
 
 /// The body of a reply from sift, or why there is none.
@@ -130,7 +142,7 @@ pub fn reply(status: u16, body: String) -> Result<String, String> {
 
 impl Panel {
     pub fn selected(&self) -> &[String] {
-        &self.selected
+        &self.scene.selected
     }
 
     /// Passes time and returns the request to send, if it is time for one.
@@ -242,15 +254,13 @@ impl Panel {
         }
     }
 
-    pub fn scene(&mut self, total: u32, selected_count: u32, selected: Vec<String>) {
-        self.stale |= self.total_points != total;
-        self.total_points = total;
-        self.selected_count = selected_count;
-        self.selected = selected;
+    pub fn scene(&mut self, scene: Scene) {
+        self.stale |= self.scene.total != scene.total || self.scene.bounds != scene.bounds;
+        self.scene = scene;
     }
 
     fn can_act(&self) -> bool {
-        self.action.is_none() && (1..=MAX_SELECTED).contains(&self.selected_count)
+        self.action.is_none() && (1..=MAX_SELECTED).contains(&self.scene.selected_count)
     }
 
     /// What clicking a button does. The first click on one that asks for a
@@ -276,6 +286,10 @@ impl Panel {
                     return None;
                 }
             }
+        }
+        if widget.kind == "look" {
+            let [x, y, z, radius] = widget.look;
+            return Some(Command::Look([x, y, z], radius));
         }
         if !widget.action.is_empty() {
             Some(Command::Act(widget.action))
@@ -342,7 +356,8 @@ impl Panel {
             && self.edits == other.edits
             && self.armed.map(|(id, _)| id) == other.armed.map(|(id, _)| id)
             && self.slow() == other.slow()
-            && self.selected_count == other.selected_count
+            && self.scene.selected_count == other.scene.selected_count
+            && self.scene.axes == other.scene.axes
             && self.action.is_some() == other.action.is_some()
     }
 
@@ -433,7 +448,7 @@ impl<'a> Page<'a> {
                 self.add_all(id, &widget.items);
             }
             "selection" => {
-                let count = self.panel.selected_count;
+                let count = self.panel.scene.selected_count;
                 let about = match count {
                     0 => text.clone(),
                     1 => "1 item selected".to_owned(),
@@ -452,6 +467,19 @@ impl<'a> Page<'a> {
                 self.add_all(buttons, &widget.items);
             }
             "button" => self.button(id, within, widget),
+            // Only the layout that names its axis like this has that place.
+            "look" if self.panel.scene.axes.contains(&widget.value) => {
+                self.button(id, within, widget);
+            }
+            "look" => {
+                self.ui.text(
+                    id,
+                    within,
+                    &widget.hint,
+                    UiTextRole::Body,
+                    UiTone::Secondary,
+                );
+            }
             "toggle" => {
                 self.shown.insert(id, widget);
                 let on = !self.panel.value(widget).is_empty();
@@ -548,10 +576,20 @@ mod tests {
         *found.unwrap_or_else(|| panic!("no {name}")).0
     }
 
+    fn selection(count: u32) -> Scene {
+        Scene {
+            total: 100,
+            selected: vec![String::new(); count.min(MAX_SELECTED) as usize],
+            selected_count: count,
+            ..Scene::default()
+        }
+    }
+
     fn click(panel: &mut Panel, name: &str) -> Option<Value> {
         match panel.clicked(node(panel, name))? {
             Command::Ask(body) => Some(json::parse(&body).unwrap()),
             Command::Act(action) => Some(action.into()),
+            Command::Look(at, radius) => Some(json!([at, radius])),
         }
     }
 
@@ -710,7 +748,7 @@ mod tests {
         );
         assert_eq!(texts(&panel), ["Select items.", "-Approve"]);
         assert_eq!(click(&mut panel, "Approve"), None);
-        panel.scene(10, 2, vec!["pt:1".into(), "pt:2".into()]);
+        panel.scene(selection(2));
         assert_eq!(texts(&panel), ["2 items selected", "Approve"]);
         assert_eq!(
             click(&mut panel, "Approve"),
@@ -722,8 +760,29 @@ mod tests {
         assert_eq!(click(&mut panel, "Approve"), None, "another one finished");
         panel.action_finished(7);
         assert!(click(&mut panel, "Approve").is_some());
-        panel.scene(100, 65, vec![String::new(); 64]);
+        panel.scene(selection(65));
         assert_eq!(click(&mut panel, "Approve"), None);
+    }
+
+    #[test]
+    fn leads_to_a_place_in_the_scene() {
+        let mut panel = showing(
+            "duplicates",
+            json!([{"kind": "look", "text": "Go to them", "value": "To decide",
+                "hint": "Choose the layout.", "look": [1.5, 4., 0., 2.]}]),
+        );
+        assert_eq!(texts(&panel), ["Choose the layout."]);
+        panel.scene(Scene {
+            axes: vec!["To decide".into()],
+            bounds: Some(([0.; 3], [4.; 3])),
+            ..Scene::default()
+        });
+        assert_eq!(texts(&panel), ["Go to them"]);
+        assert_eq!(
+            click(&mut panel, "Go to them"),
+            Some(json!([[1.5, 4., 0.], 2.]))
+        );
+        assert!(panel.tick(CHANGED_REFRESH).is_some(), "items moved");
     }
 
     #[test]
@@ -743,10 +802,16 @@ mod tests {
         assert!(panel.tick(BUSY_REFRESH).is_some());
 
         answer(&mut panel, false, &quiet);
-        panel.scene(5, 0, vec![]);
+        panel.scene(Scene {
+            total: 5,
+            ..Scene::default()
+        });
         assert!(panel.tick(CHANGED_REFRESH).is_some(), "items came or went");
         answer(&mut panel, false, &quiet);
-        panel.scene(5, 0, vec![]);
+        panel.scene(Scene {
+            total: 5,
+            ..Scene::default()
+        });
         assert_eq!(panel.tick(CHANGED_REFRESH), None);
     }
 

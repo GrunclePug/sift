@@ -281,6 +281,37 @@ func (m *Manager) ResolveDuplicatePair(ctx context.Context, pairID int64, action
 	}
 }
 
+// RejectIncomingDuplicates rejects queued copies of what is in the library or
+// was rejected before, and returns how many. It leaves pairs that are only
+// similar, or both in the library or the queue. creatorID 0 stands for all.
+func (m *Manager) RejectIncomingDuplicates(ctx context.Context, creatorID int64) (int, error) {
+	pairs, _, err := m.store.ListDuplicatePairs(ctx, store.DuplicatePairFilter{
+		Status: store.DupStatusOpen, MatchKind: store.DupMatchDuplicate, Scope: "queue", CreatorID: creatorID, Limit: 1000,
+	})
+	if err != nil {
+		return 0, err
+	}
+	rejected := 0
+	for _, pair := range pairs {
+		left, right := pair.LeftItem, pair.RightItem
+		var action string
+		switch {
+		case left == nil:
+			continue
+		case pair.RightRejected != nil && left.Undecided(), right != nil && right.Status == store.StatusApproved && left.Undecided():
+			action = "keep_right"
+		case right != nil && left.Status == store.StatusApproved && right.Undecided():
+			action = "keep_left"
+		default:
+			continue
+		}
+		if _, err := m.ResolveDuplicatePair(ctx, pair.ID, action, pair.State()); err == nil {
+			rejected++
+		}
+	}
+	return rejected, nil
+}
+
 func (m *Manager) resolveKeepOne(
 	ctx context.Context, pair store.DuplicatePair, keep, drop *store.Item,
 	othersShow func(items ...*store.Item) bool,

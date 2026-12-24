@@ -41,7 +41,7 @@ func (p *Plugin) handleHTTP(ctx context.Context, _ *sp.Context, raw json.RawMess
 	if err != nil {
 		return failure(http.StatusServiceUnavailable, err.Error()), nil
 	}
-	view, err := (&panel{lib: lib, cfg: p.cfg}).answer(ctx, request)
+	view, err := (&panel{lib: lib, cfg: p.cfg, scene: p.scene}).answer(ctx, request)
 	if err != nil {
 		return failure(http.StatusInternalServerError, err.Error()), nil
 	}

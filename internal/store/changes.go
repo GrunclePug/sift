@@ -38,3 +38,7 @@ func (s *Store) itemsChanged() {
 		}
 	}
 }
+
+// Wake has every subscriber read the items again, for a change to how they are
+// shown that the store does not know about.
+func (s *Store) Wake() { s.itemsChanged() }

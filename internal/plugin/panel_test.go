@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -170,6 +171,19 @@ func TestPanelLeadsEverywhere(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
+		var items []store.Item
+		for i := range shownRejected + 3 {
+			name := strconv.Itoa(i)
+			items = append(items, l.add(ctx, st, store.UpsertItemInput{SourceItemID: name, SourceURL: "https://example.test/" + name, MediaType: store.MediaVideo}))
+		}
+		if _, err := st.UpsertDuplicatePair(ctx, items[0].ID, items[1].ID, 0, 90, "Looks similar", store.DupMatchSimilar); err != nil {
+			t.Fatal(err)
+		}
+		for _, item := range items[2:] {
+			if _, err := st.RejectItem(ctx, item.ID); err != nil {
+				t.Fatal(err)
+			}
+		}
 	})
 	h := startPlugin(t, l.cfg)
 
@@ -177,7 +191,7 @@ func TestPanelLeadsEverywhere(t *testing.T) {
 	buttons := map[string]string{} // the page each is on
 	for next := []string{pageReview}; len(next) > 0; next = next[1:] {
 		view := h.press(next[0], "", nil)
-		if view.Page != next[0] {
+		if !strings.HasPrefix(view.Page, next[0]) { // the duplicates page adds which pair it shows
 			t.Errorf("%s leads to %s", next[0], view.Page)
 		}
 		names := map[string]bool{}
@@ -198,7 +212,7 @@ func TestPanelLeadsEverywhere(t *testing.T) {
 			}
 		}
 	}
-	for _, page := range []string{"creators/1", "creator/1/1", "edit/1", "add-source/1", "source/7", "source-site/7"} {
+	for _, page := range []string{"creators/1", "creator/1/1", "edit/1", "add-source/1", "source/7", "source-site/7", "duplicates/1", "rejected-kind/1/twitter/video"} {
 		if !seen[page] {
 			t.Errorf("nothing leads to %s", page)
 		}

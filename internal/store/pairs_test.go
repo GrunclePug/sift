@@ -1,6 +1,7 @@
 package store
 
 import (
+	"slices"
 	"testing"
 )
 
@@ -43,9 +44,16 @@ func queue(t *testing.T, st *Store) string {
 
 func openPairs(t *testing.T, st *Store) int {
 	t.Helper()
-	_, total, err := st.ListDuplicatePairs(t.Context(), DuplicatePairFilter{})
+	pairs, total, err := st.ListDuplicatePairs(t.Context(), DuplicatePairFilter{})
 	if err != nil {
 		t.Fatal(err)
+	}
+	ids, err := st.OpenPairs(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.EqualFunc(pairs, ids, func(pair DuplicatePair, id int64) bool { return pair.ID == id }) {
+		t.Errorf("OpenPairs = %v, not in the order of the list", ids)
 	}
 	return total
 }

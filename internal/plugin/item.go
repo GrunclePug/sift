@@ -15,16 +15,73 @@ import (
 
 // Capabilities mark which actions an item offers.
 const (
-	capItem    = "sift:item"
-	capQueued  = "sift:queued" // waits for a decision, or for a retry after a failed download
-	capHasPage = "sift:has_page"
+	capItem     = "sift:item"
+	capQueued   = "sift:queued" // waits for a decision, or for a retry after a failed download
+	capRejected = "sift:rejected"
+	capHasPage  = "sift:has_page"
 )
 
 // sourceItem describes an item to the viewer. It reports false for an item
 // with nothing to show, such as an image whose file is gone.
 func sourceItem(mgr *ingest.Manager, alias string, item store.Item) (sp.SourceItem, bool) {
+	out, primary := describe(itemKey(alias, item.ID), item)
+	switch path := mgr.LocalFile(item); {
+	case path != "":
+		primary.Mime = media.MimeType(path)
+		primary.Access = sp.FilePathAccess(path)
+		out.LocalFile = &path
+		out.Representations = []sp.Representation{primary}
+	case item.Status == store.StatusApproved || item.MediaType == store.MediaImage:
+		return sp.SourceItem{}, false
+	default:
+		// Not downloaded yet. It plays from its site when opened.
+		out.Representations = streamed(primary, item.ID, mgr.ThumbFile(item))
+	}
+	if item.Undecided() {
+		out.Caps = append(out.Caps, capQueued)
+	}
+	return out, true
+}
+
+// rejectedItem describes a rejected item. The viewer shows its title until
+// there is a picture of it.
+func rejectedItem(alias string, rej store.RejectedSource, picture string) sp.SourceItem {
+	out, primary := describe(rejectedKey(alias, rej.ID), store.Item{
+		CreatorName: rej.CreatorName, Platform: rej.Platform, MediaType: rej.MediaType, Status: store.StatusRejected,
+		Title: rej.Title, SourceURL: rej.SourceURL, PublishedAt: rej.PublishedAt, FetchedAt: rej.RejectedAt,
+		Width: rej.Width, Height: rej.Height, DurationSeconds: rej.DurationSeconds,
+	})
+	out.Caps = append(out.Caps, capRejected)
+	switch {
+	case rej.MediaType != store.MediaImage && rej.ItemID > 0:
+		out.Representations = streamed(primary, rej.ItemID, picture)
+	case picture != "":
+		out.Representations = []sp.Representation{thumbnail(picture)}
+	default:
+		out.Representations = []sp.Representation{} // the host refuses null
+	}
+	return out
+}
+
+// streamed is how a video without a file plays from its site.
+func streamed(primary sp.Representation, itemID int64, picture string) []sp.Representation {
+	primary.Mime = "video/mp4"
+	primary.Access = sp.PluginStreamAccess(strconv.FormatInt(itemID, 10))
+	if picture == "" {
+		return []sp.Representation{primary}
+	}
+	return []sp.Representation{primary, thumbnail(picture)}
+}
+
+func thumbnail(path string) sp.Representation {
+	return sp.Representation{Role: "thumbnail", Mime: media.MimeType(path), Access: sp.FilePathAccess(path)}
+}
+
+// describe says what is known about an item besides its files. The second
+// result is what its media would be like.
+func describe(key string, item store.Item) (sp.SourceItem, sp.Representation) {
 	out := sp.SourceItem{
-		ItemKey:     itemKey(alias, item.ID),
+		ItemKey:     key,
 		PrimaryKind: "video",
 		Status:      "ready",
 		Caps:        []string{capItem},
@@ -44,34 +101,10 @@ func sourceItem(mgr *ingest.Manager, alias string, item store.Item) (sp.SourceIt
 	if title := strings.ToValidUTF8(item.Title, ""); title != "" {
 		out.FaceLabel = &title
 	}
-
 	primary := sp.Representation{Role: "primary", Width: size(item.Width), Height: size(item.Height)}
 	if item.DurationSeconds > 0 {
 		primary.DurationSeconds = new(float32(item.DurationSeconds))
 		out.Facets["std.duration_s"] = item.DurationSeconds
-	}
-	switch path := mgr.LocalFile(item); {
-	case path != "":
-		primary.Mime = media.MimeType(path)
-		primary.Access = sp.FilePathAccess(path)
-		out.LocalFile = &path
-		out.Representations = []sp.Representation{primary}
-	case item.Status == store.StatusApproved || item.MediaType == store.MediaImage:
-		return sp.SourceItem{}, false
-	default:
-		// Not downloaded yet. It plays from its site when opened.
-		primary.Mime = "video/mp4"
-		primary.Access = sp.PluginStreamAccess(strconv.FormatInt(item.ID, 10))
-		out.Representations = []sp.Representation{primary}
-		if thumb := mgr.ThumbFile(item); thumb != "" {
-			out.Representations = append(out.Representations, sp.Representation{
-				Role: "thumbnail", Mime: media.MimeType(thumb), Access: sp.FilePathAccess(thumb),
-			})
-		}
-	}
-
-	if item.Undecided() {
-		out.Caps = append(out.Caps, capQueued)
 	}
 	if isWebPage(item.SourceURL) {
 		out.Caps = append(out.Caps, capHasPage)
@@ -97,7 +130,7 @@ func sourceItem(mgr *ingest.Manager, alias string, item store.Item) (sp.SourceIt
 	if item.Status == store.StatusFailed && item.ErrorMessage != "" {
 		out.Facets["sift.error"] = item.ErrorMessage
 	}
-	return out, true
+	return out, primary
 }
 
 func itemKey(alias string, id int64) string {
@@ -108,6 +141,19 @@ func itemID(key string) (int64, bool) {
 	_, raw, _ := strings.Cut(key, ":")
 	id, err := strconv.ParseInt(raw, 10, 64)
 	return id, err == nil && id > 0
+}
+
+const rejectedPrefix = "rejected-"
+
+func rejectedKey(alias string, id int64) string {
+	return alias + ":" + rejectedPrefix + strconv.FormatInt(id, 10)
+}
+
+func rejectedID(key string) (int64, bool) {
+	_, raw, _ := strings.Cut(key, ":")
+	raw, ok := strings.CutPrefix(raw, rejectedPrefix)
+	id, err := strconv.ParseInt(raw, 10, 64)
+	return id, ok && err == nil && id > 0
 }
 
 func platformLabel(platform string) string {
@@ -122,7 +168,9 @@ func folderName(name string) string {
 func statusLabel(status string) string {
 	switch status {
 	case store.StatusApproved:
-		return "Library"
+		return statusLibrary
+	case store.StatusRejected:
+		return statusRejected
 	case store.StatusPending:
 		return "Waiting for review"
 	case store.StatusDownloading:
