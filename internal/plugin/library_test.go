@@ -115,7 +115,7 @@ func TestApproveByKind(t *testing.T) {
 		var pair []int64
 		for _, name := range []string{"a", "b", "c", "d"} {
 			// Different ones, so that sift finds no other pairs itself.
-			if err := os.WriteFile(filepath.Join(l.cfg.MediaDir, "staging", name+".png"), []byte(name), 0o644); err != nil {
+			if err := os.WriteFile(filepath.Join(l.cfg.MediaDir, "staging", name+".png"), []byte("\x00"+name), 0o644); err != nil {
 				t.Fatal(err)
 			}
 			item := l.add(ctx, st, store.UpsertItemInput{SourceItemID: name, SourceURL: "https://example.test/" + name, MediaType: store.MediaImage, StagedPath: "staging/" + name + ".png"})

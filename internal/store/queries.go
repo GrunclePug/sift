@@ -1041,6 +1041,14 @@ func (s *Store) RejectItem(ctx context.Context, itemID int64) (RejectCleanup, er
 	return cleanup, nil
 }
 
+// FileInUse reports whether an item has rel as its library file or thumbnail.
+func (s *Store) FileInUse(ctx context.Context, rel string) (bool, error) {
+	var used bool
+	err := s.read.QueryRowContext(ctx, `
+		SELECT EXISTS (SELECT 1 FROM items WHERE library_path = ?1 OR thumb_path = ?1)`, rel).Scan(&used)
+	return used, err
+}
+
 // DeleteItem removes an item row without tombstoning (allowing future pulls)
 // and returns its file paths for cleanup.
 func (s *Store) DeleteItem(ctx context.Context, itemID int64) (RejectCleanup, error) {

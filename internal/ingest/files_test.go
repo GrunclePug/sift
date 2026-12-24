@@ -1,6 +1,7 @@
 package ingest
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -302,7 +303,7 @@ func TestDownloadStall(t *testing.T) {
 			return
 		}
 		for range 8 {
-			_, _ = io.WriteString(w, "part ")
+			_, _ = io.WriteString(w, "part\x00")
 			w.(http.Flusher).Flush()
 			time.Sleep(50 * time.Millisecond)
 		}
@@ -315,7 +316,7 @@ func TestDownloadStall(t *testing.T) {
 	if _, err := DownloadDirect(t.Context(), site.URL+"/slow", dst, "", maxVideoBytes); err != nil {
 		t.Errorf("a slow download failed: %v", err)
 	}
-	if got, _ := os.ReadFile(dst); string(got) != strings.Repeat("part ", 8) {
+	if got, _ := os.ReadFile(dst); string(got) != strings.Repeat("part\x00", 8) {
 		t.Errorf("downloaded %q", got)
 	}
 	for _, path := range []string{"/silent", "/stalls"} {
@@ -325,11 +326,182 @@ func TestDownloadStall(t *testing.T) {
 	}
 }
 
+// Without an ID of its own, a picture is known by its address, and those of one
+// folder can be long and alike.
+func TestSimilarAddressesKeepTheirFiles(t *testing.T) {
+	pictures := map[string][]byte{}
+	site := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write(pictures[r.URL.RequestURI()])
+	}))
+	defer site.Close()
+	r := newPullRig(t, store.Source{Platform: store.PlatformGeneric, InputURL: "https://a.test/list", Extractor: store.ExtractorGalleryDL, IncludeImages: true})
+	var listing string
+	for i, address := range []string{
+		"/galleries/2026/pictures-of-a-long-walk-along-the-coast/one.png", "/galleries/2026/pictures-of-a-long-walk-along-the-coast/two.png",
+		"/x?id=1", "/x/id/1",
+	} {
+		pictures[address] = makePNGBytes(t, 32+i, 32)
+		listing += fmt.Sprintf(`echo '[3, "%s%s", {"title": %q, "extension": "png"}]'`+"\n", site.URL, address, address)
+	}
+	if job, _ := r.pull(listing); job.Discovered != len(pictures) {
+		t.Fatalf("pull: %s (%s)", job.Message, job.ErrorMessage)
+	}
+	items, _, err := r.st.ListItems(t.Context(), store.ItemFilter{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := func(item store.Item) {
+		t.Helper()
+		if got, err := os.ReadFile(r.mgr.LocalFile(item)); err != nil || !bytes.Equal(got, pictures[item.Title]) {
+			t.Errorf("%s (%s) has another file: %v", item.Title, item.Status, err)
+		}
+	}
+	for _, item := range items {
+		check(item)
+	}
+	for _, item := range items {
+		if item, err = r.mgr.ApproveItem(t.Context(), item.ID, nil, false); err != nil || item.Status != store.StatusApproved {
+			t.Fatalf("approving %s = %s, %v", item.Title, item.Status, err)
+		}
+	}
+	for _, item := range items {
+		if item, err = r.st.GetItem(t.Context(), item.ID); err != nil {
+			t.Fatal(err)
+		}
+		check(item)
+	}
+}
+
+// Servers can call a picture a page and a page a picture, or say nothing.
+func TestDownloadRefusesWebPages(t *testing.T) {
+	const page = "<!DOCTYPE html>\n<html><body>Sign in</body></html>"
+	picture := string(encodePNG(t, makePatternImage(32, 32, 1)))
+	for _, c := range []struct {
+		name, file, contentType, answer string
+		want                            bool
+	}{
+		{"page", "1.jpg", "text/html; charset=utf-8", page, false},
+		{"page called a picture", "1.jpg", "image/jpeg", page, false},
+		{"page without a type", "1.jpg", "", page, false},
+		{"page for a video", "1.mp4", "video/mp4", page, false},
+		{"page after blank lines", "1.jpg", "image/jpeg", strings.Repeat("\r\n", 1000) + page, false},
+		{"page with a byte order mark", "1.jpg", "image/jpeg", "\ufeff" + page, false},
+		{"page in XML", "1.jpg", "image/jpeg", `<?xml version="1.0"?><html xmlns="http://www.w3.org/1999/xhtml"/>`, false},
+		{"page with a drawing", "1.svg", "image/svg+xml", "<html><body><svg/></body></html>", false},
+		{"page from a script", "image.php", "text/html", `<meta http-equiv="refresh" content="0;url=/login">`, false},
+		{"page called an unknown picture", "1.avif", "image/avif", `<?xml version="1.0"?><html xmlns="http://www.w3.org/1999/xhtml"/>`, false},
+		{"page that a script calls a picture", "image.php", "image/jpeg", "\ufeff" + page, false},
+		{"nothing for an unknown picture", "1.avif", "image/avif", "", false},
+		{"message", "1.jpg", "application/json", `{"error": "link expired"}`, false},
+		{"nothing", "1.jpg", "image/jpeg", "", false},
+		{"picture", "1.png", "image/png", picture, true},
+		{"picture called a page", "1.png", "text/html", picture, true},
+		{"picture without a type", "1.png", "", picture, true},
+		{"picture from a script", "image.php", "text/plain", picture, true},
+		{"unknown picture", "1.avif", "", "\x00\x00\x00\x20ftypavif", true},
+		{"video called text", "1.mp4", "text/plain", "\x00\x00\x00\x18ftypmp42", true},
+		{"SVG", "1.svg", "image/svg+xml", `<svg xmlns="http://www.w3.org/2000/svg"/>`, true},
+		{"SVG with a comment", "1.svg", "", `<!-- made by hand --><svg/>`, true},
+		{"SVG with everything", "1.jpg", "text/html", "\ufeff" + `<?xml version="1.0" encoding="iso-8859-1"?>
+<!-- made by hand --><!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "svg11.dtd" [<!ENTITY a "b">]><svg/>`, true},
+		{"text that comes with a post", "1.txt", "text/plain", "thank you", true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			site := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header()["Content-Type"] = nil // so that Go doesn't add one
+				if c.contentType != "" {
+					w.Header().Set("Content-Type", c.contentType)
+				}
+				_, _ = io.WriteString(w, c.answer)
+			}))
+			defer site.Close()
+			dir := t.TempDir()
+			_, err := DownloadDirect(t.Context(), site.URL, filepath.Join(dir, c.file), "", maxImageBytes)
+			got, _ := os.ReadFile(filepath.Join(dir, c.file))
+			if c.want && (err != nil || string(got) != c.answer) {
+				t.Errorf("saved %q, %v", got, err)
+			}
+			if left, _ := os.ReadDir(dir); !c.want && (!errors.Is(err, errNotMedia) || len(left) > 0) {
+				t.Errorf("saved %v, %v, want errNotMedia", left, err)
+			}
+
+			// sift 0.11.2 saved them all, and then only the content can tell.
+			saved := filepath.Join(dir, c.file)
+			if err := os.WriteFile(saved, []byte(c.answer), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if c.name != "page from a script" && savedNotMedia(saved) == c.want {
+				t.Errorf("as a saved file, it counts as media: %v, want %v", !c.want, c.want)
+			}
+		})
+	}
+}
+
+// An expired link can lead to a web page. The post still has the file, or the
+// item fails.
+func TestWebPageForExpiredLink(t *testing.T) {
+	site := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/fresh.mp4" {
+			_, _ = io.WriteString(w, "\x00fresh")
+			return
+		}
+		w.Header().Set("Content-Type", "image/jpeg")
+		_, _ = io.WriteString(w, "<html>Sign in</html>")
+	}))
+	defer site.Close()
+	const post = "https://www.instagram.com/p/CAR/"
+	listing := func(file, download string) string {
+		return `while [ $# -gt 0 ]; do
+  case $1 in
+  *--dump-json*) echo '[3, "` + site.URL + file + `", {"post_shortcode": "CAR", "num": 1, "post_url": "` + post + `"}]'; exit ;;
+  -D) dir=$2 ;;
+  esac
+  shift
+done
+` + download
+	}
+
+	r := instagramRig(t)
+	job, _ := r.pull(listing("/expired.jpg", "exit 1"))
+	if job.Status != store.JobFailed || !strings.Contains(job.ErrorMessage, "1 item(s) could not be saved") {
+		t.Errorf("pull without the file: %s, %q", job.Status, job.ErrorMessage)
+	}
+	if left := append(filesIn(t, r.mgr, "staging"), filesIn(t, r.mgr, "tmp")...); len(left) > 0 || r.tracked("CAR_1") {
+		t.Errorf("saved %v, and the item: %v", left, r.tracked("CAR_1"))
+	}
+	if job, _ = r.pull(listing("/expired.jpg", `printf 'from the post' > "$dir/file.jpg"`)); job.Discovered != 1 {
+		t.Fatalf("pull: %s (%s)", job.Message, job.ErrorMessage)
+	}
+	items, _, err := r.st.ListItems(t.Context(), store.ItemFilter{})
+	if err != nil || len(items) != 1 {
+		t.Fatalf("items = %+v, %v", items, err)
+	}
+	if got, err := os.ReadFile(r.mgr.LocalFile(items[0])); string(got) != "from the post" {
+		t.Errorf("staged %q (%v)", got, err)
+	}
+
+	for _, c := range []struct{ file, download, want string }{
+		{"/fresh.mp4", "exit 1", "\x00fresh"},
+		{"/expired.mp4", `printf 'from the post' > "$dir/file.mp4"`, "from the post"},
+		{"/expired.mp4", "exit 1", ""},
+	} {
+		writeTool(t, r.tool, listing(c.file, c.download))
+		item := store.Item{
+			Platform: store.PlatformInstagram, SourceItemID: "CAR_1", SourceURL: post, CanonicalURL: post, MediaType: store.MediaVideo,
+			RemoteMediaURL: site.URL + "/expired.mp4",
+		}
+		file, err := r.mgr.downloadApprovedMedia(t.Context(), r.src, item, t.TempDir())
+		if got, _ := os.ReadFile(file.Path); string(got) != c.want || (err != nil) != (c.want == "") {
+			t.Errorf("with %s in the post, approving saved %q (%v), want %q", c.file, got, err, c.want)
+		}
+	}
+}
+
 func stagedItem(t *testing.T, mgr *Manager, add func(store.UpsertItemInput) store.Item, id string) (store.Item, string) {
 	t.Helper()
 	rel := "staging/" + id + ".mp4"
 	path := filepath.Join(mgr.cfg.MediaDir, rel)
-	if err := os.WriteFile(path, []byte("clip"), 0o644); err != nil {
+	if err := os.WriteFile(path, []byte("\x00clip"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	return add(store.UpsertItemInput{
@@ -339,8 +511,13 @@ func stagedItem(t *testing.T, mgr *Manager, add func(store.UpsertItemInput) stor
 
 func libraryFiles(t *testing.T, mgr *Manager) []string {
 	t.Helper()
+	return filesIn(t, mgr, "library")
+}
+
+func filesIn(t *testing.T, mgr *Manager, dir string) []string {
+	t.Helper()
 	var files []string
-	if err := filepath.WalkDir(filepath.Join(mgr.cfg.MediaDir, "library"), func(path string, d os.DirEntry, err error) error {
+	if err := filepath.WalkDir(filepath.Join(mgr.cfg.MediaDir, dir), func(path string, d os.DirEntry, err error) error {
 		if err == nil && !d.IsDir() {
 			files = append(files, path)
 		}

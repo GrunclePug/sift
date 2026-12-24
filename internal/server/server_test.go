@@ -125,7 +125,7 @@ func TestWebUIRoutesAuthAndTriage(t *testing.T) {
 		if err := os.MkdirAll(filepath.Dir(abs), 0o755); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(abs, []byte("0123456789abcdef"), 0o644); err != nil {
+		if err := os.WriteFile(abs, []byte("0123456789abcde\x00"), 0o644); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -251,7 +251,7 @@ func TestDuplicateQueueRoutes(t *testing.T) {
 		if err := os.MkdirAll(filepath.Dir(abs), 0o755); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(abs, []byte(body), 0o644); err != nil {
+		if err := os.WriteFile(abs, []byte("\x00"+body), 0o644); err != nil {
 			t.Fatal(err)
 		}
 	}

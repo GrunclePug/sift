@@ -288,10 +288,11 @@ func (m *Manager) approveClaimed(ctx context.Context, item store.Item, replaces 
 		}
 	}()
 
-	// Fast path: media is already staged locally.
+	// Fast path: media is already staged locally. A web page that sift 0.11.2
+	// staged for an expired link doesn't count, so that the item gets its file.
 	if item.StagedPath != "" {
 		if staged, err := media.ResolveContained(m.cfg.MediaDir, item.StagedPath); err == nil {
-			if _, err := os.Stat(staged); err == nil {
+			if _, err := os.Stat(staged); err == nil && !savedNotMedia(staged) {
 				approved, err := m.finalizeLocalFile(ctx, item, staged, "", categoryIDs, replaceCats)
 				if err == nil {
 					m.retireReplaced(ctx, replaces, item.ID)
@@ -367,7 +368,7 @@ func (m *Manager) retireReplacedItem(ctx context.Context, oldItem store.Item, re
 		_ = m.store.RepointDuplicates(ctx, oldItem.ID, replacementID)
 	}
 	if cleanup, err := m.store.DeleteItem(ctx, oldItem.ID); err == nil {
-		m.cleanupFiles(cleanup)
+		m.cleanupFiles(ctx, cleanup)
 	}
 }
 
@@ -395,7 +396,7 @@ func (m *Manager) RejectItem(ctx context.Context, itemID int64) error {
 	if err != nil {
 		return err
 	}
-	m.cleanupFiles(cleanup)
+	m.cleanupFiles(ctx, cleanup)
 	return nil
 }
 
@@ -409,7 +410,7 @@ func (m *Manager) DeleteItem(ctx context.Context, itemID int64, rememberReject b
 	if err != nil {
 		return err
 	}
-	m.cleanupFiles(cleanup)
+	m.cleanupFiles(ctx, cleanup)
 	return nil
 }
 
@@ -420,7 +421,7 @@ func (m *Manager) DeleteCreator(ctx context.Context, creatorID int64) error {
 		return err
 	}
 	for _, rc := range cleanups {
-		m.cleanupFiles(rc)
+		m.cleanupFiles(ctx, rc)
 	}
 	return nil
 }
@@ -982,6 +983,9 @@ func (m *Manager) runDownloadItem(ctx context.Context, jobID, itemID, replaceIte
 		_ = m.store.FinishJob(ctx, jobID, store.JobFailed, 0, 0, 0, "Finalize failed", err.Error())
 		return
 	}
+	if item.StagedPath != "" { // the web page that approveClaimed didn't take
+		_ = media.RemoveRel(m.cfg.MediaDir, item.StagedPath)
+	}
 	ctx = context.WithoutCancel(ctx) // the item is approved, so its copy has to go
 	m.retireReplaced(ctx, replaceItemID, itemID)
 	_ = m.store.FinishJob(ctx, jobID, store.JobCompleted, 0, 0, 1, fmt.Sprintf("Approved and downloaded %s", item.Title), "")
@@ -1318,12 +1322,19 @@ func (m *Manager) cacheThumb(ctx context.Context, creatorSlug string, entry Disc
 	return rel, nil
 }
 
-func (m *Manager) cleanupFiles(rc store.RejectCleanup) {
+// cleanupFiles removes the files of an item that is gone, but none that another
+// item has too. Until 0.11.2, items with similar IDs could share them.
+func (m *Manager) cleanupFiles(ctx context.Context, rc store.RejectCleanup) {
+	ctx = context.WithoutCancel(ctx) // nothing refers to them anymore
 	for _, rel := range []string{rc.StagedPath, rc.LibraryPath, rc.ThumbPath} {
 		if rel == "" {
 			continue
 		}
-		if err := media.RemoveRel(m.cfg.MediaDir, rel); err != nil {
+		used, err := m.store.FileInUse(ctx, rel)
+		if err == nil && !used {
+			err = media.RemoveRel(m.cfg.MediaDir, rel)
+		}
+		if err != nil {
 			m.logger.Warn("remove media file", "path", rel, "err", err)
 		}
 	}

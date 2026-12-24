@@ -31,7 +31,7 @@ func (r *staleRig) page(path string) string {
 func (r *staleRig) staged(name string) store.Item {
 	r.t.Helper()
 	rel := "staging/" + name + ".jpg"
-	if err := os.WriteFile(filepath.Join(r.mediaDir, rel), []byte(name), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(r.mediaDir, rel), []byte("\x00"+name), 0o600); err != nil {
 		r.t.Fatal(err)
 	}
 	link := "https://x.com/demo/status/" + name

@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"errors"
 	"io"
+	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -31,16 +32,20 @@ done
 printf "video $n of $page" > "$dir/file.mp4"
 `
 
-// release0111 is a database of sift 0.11.1, with the listings it was made from.
-const release0111 = "testdata/v0.11.1/"
+const (
+	// release0111 is a database of sift 0.11.1, with the listings it was made from.
+	release0111 = "testdata/v0.11.1/"
+	// release0112 is a database of sift 0.11.2, with its media folder.
+	release0112 = "testdata/v0.11.2/"
+)
 
-// upgraded opens a copy of release0111. gallery-dl downloads "picture <address>"
-// or, with a filter, "file <number> of <address>". The edits are SQL to run
-// before the upgrade.
-func upgraded(t *testing.T, edits ...string) *pullRig {
+// upgraded opens a copy of the library of a release. gallery-dl downloads
+// "picture <address>" or, with a filter, "file <number> of <address>". The edits
+// are SQL to run before the upgrade.
+func upgraded(t *testing.T, release string, edits ...string) *pullRig {
 	t.Helper()
 	dir := t.TempDir()
-	dump, err := os.ReadFile(release0111 + "sift.sql")
+	dump, err := os.ReadFile(release + "sift.sql")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -63,6 +68,9 @@ func upgraded(t *testing.T, edits ...string) *pullRig {
 		MediaDir: filepath.Join(dir, "media"), CookiesFromBrowser: "none", Workers: 1,
 		YTDLPBin: filepath.Join(dir, "yt-dlp"), GalleryDLBin: filepath.Join(dir, "gallery-dl"), FFmpegBin: "missing", FFprobeBin: "missing",
 	}
+	if err := os.CopyFS(cfg.MediaDir, os.DirFS(release+"media")); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		t.Fatal(err)
+	}
 	if err := media.EnsureLayout(cfg.MediaDir); err != nil {
 		t.Fatal(err)
 	}
@@ -77,7 +85,7 @@ while [ $# -gt 0 ]; do
 done
 [ -z "$dir" ] && exec cat "$LISTING"
 case $page in
-*jpg*) printf "${n:+file $n of }picture $page" > "$dir/file.jpg" ;;
+*.jpg* | *.png) printf "${n:+file $n of }picture $page" > "$dir/file.jpg" ;;
 *) printf "file $n of $page" > "$dir/file.mp4" ;;
 esac
 `)
@@ -103,7 +111,7 @@ func (r *pullRig) rejected() map[string]store.RejectedSource {
 // Items saved with an address that lacked parameters are recognized, and what
 // was taken for them is found.
 func TestUpgradeFrom0111(t *testing.T) {
-	r := upgraded(t)
+	r := upgraded(t, release0111)
 	items, _, err := r.st.ListItems(t.Context(), store.ItemFilter{})
 	if err != nil {
 		t.Fatal(err)
@@ -193,7 +201,7 @@ func TestUpgradeFrom0111(t *testing.T) {
 // A source goes on with the address it had, also when it is saved again. What it
 // found there would come back under another address.
 func TestUpgradeSourceAddress(t *testing.T) {
-	r := upgraded(t)
+	r := upgraded(t, release0111)
 	src, err := r.st.GetSource(t.Context(), 7) // typed as a.test/search?s=cats&t=5
 	if err != nil {
 		t.Fatal(err)
@@ -206,7 +214,7 @@ func TestUpgradeSourceAddress(t *testing.T) {
 // Outside sift, SQLite leaves what refers to a deleted row as it is. That must
 // not keep sift from starting.
 func TestUpgradeWithoutSource(t *testing.T) {
-	if got := len(upgraded(t, "DELETE FROM sources WHERE id = 2").rejected()); got != 6 {
+	if got := len(upgraded(t, release0111, "DELETE FROM sources WHERE id = 2").rejected()); got != 6 {
 		t.Errorf("%d items are rejected, want 6", got)
 	}
 }
@@ -223,7 +231,7 @@ func TestUpgradeRestores(t *testing.T) {
 		"Photo 1": "picture https://b.test/photo.jpg?s=1",
 	}
 	t.Run("renamed creator", func(t *testing.T) {
-		r := upgraded(t)
+		r := upgraded(t, release0111)
 		if err := r.st.UpdateCreator(t.Context(), 1, "Renamed", "", nil); err != nil {
 			t.Fatal(err)
 		}
@@ -247,7 +255,7 @@ func TestUpgradeRestores(t *testing.T) {
 		r.gets(items[0], "video 3 of "+pair)
 	})
 	t.Run("new creator", func(t *testing.T) {
-		r := upgraded(t)
+		r := upgraded(t, release0111)
 		if err := r.mgr.DeleteCreator(t.Context(), 1); err != nil {
 			t.Fatal(err)
 		}
@@ -263,6 +271,95 @@ func TestUpgradeRestores(t *testing.T) {
 			}
 		}
 	})
+}
+
+// Items of a queue keep the files they have, also under their old names. An item
+// whose file was replaced by another one's, or is a web page, gets its own.
+func TestUpgradeFrom0112(t *testing.T) {
+	r := upgraded(t, release0112)
+	list := func() map[string]store.Item {
+		t.Helper()
+		items, _, err := r.st.ListItems(t.Context(), store.ItemFilter{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		byTitle := map[string]store.Item{}
+		for _, item := range items {
+			byTitle[item.Title] = item
+		}
+		return byTitle
+	}
+	ownFile := func(item store.Item) {
+		t.Helper()
+		if sum, err := media.FileSHA256(r.mgr.LocalFile(item)); err != nil || sum != item.ContentSHA256 {
+			t.Errorf("%s (%s) has the file %s: %v", item.Title, item.Status, sum, err)
+		}
+	}
+
+	items := list()
+	for _, title := range []string{"Two", "Alone", "Short", "Kept"} {
+		ownFile(items[title])
+	}
+	if file := r.mgr.LocalFile(items["One"]); file != "" {
+		t.Errorf("One has the file of Two: %s", file)
+	}
+	if one, two := r.mgr.ThumbFile(items["Clip 1"]), r.mgr.ThumbFile(items["Clip 2"]); one != "" || two == "" {
+		t.Errorf("the thumbnails of the clips are %q and %q, want only the second one's", one, two)
+	}
+
+	kept := items["Kept"].LibraryPath
+	for _, title := range []string{"One", "Two", "Alone", "Short", "Page"} {
+		if _, err := r.mgr.ApproveItem(t.Context(), items[title].ID, nil, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r.gets(items["One"], "picture "+items["One"].SourceURL)
+	r.gets(items["Page"], "file 1 of picture "+items["Page"].SourceURL)
+	items = list()
+	for _, title := range []string{"Two", "Alone", "Short", "Kept"} {
+		if ownFile(items[title]); items[title].Status != store.StatusApproved {
+			t.Errorf("%s is %s", title, items[title].Status)
+		}
+	}
+	if items["Kept"].LibraryPath != kept {
+		t.Errorf("a file of the library went from %s to %s", kept, items["Kept"].LibraryPath)
+	}
+	if left := filesIn(t, r.mgr, "staging"); len(left) > 0 {
+		t.Errorf("left in staging: %v", left)
+	}
+}
+
+// Files that items of the library share stay until the last one is gone.
+func TestUpgradeSharedLibraryFile(t *testing.T) {
+	r := upgraded(t, release0112,
+		`UPDATE items SET (status, library_path, thumb_path, staged_path) =
+			(SELECT status, library_path, thumb_path, '' FROM items WHERE title = 'Kept') WHERE title = 'Short'`,
+		`UPDATE items SET status = 'approved', library_path = 'library/clip.mp4' WHERE title = 'Clip 1'`)
+	items, _, err := r.st.ListItems(t.Context(), store.ItemFilter{Sort: "id"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	find := func(title string) store.Item {
+		return items[slices.IndexFunc(items, func(item store.Item) bool { return item.Title == title })]
+	}
+	file, thumb := r.mgr.LocalFile(find("Kept")), r.mgr.ThumbFile(find("Clip 1"))
+	if file == "" || r.mgr.LocalFile(find("Short")) != file || thumb == "" || r.mgr.ThumbFile(find("Clip 2")) != thumb {
+		t.Fatalf("the upgrade changed what the library has: %+v", items)
+	}
+	for _, step := range []struct {
+		remove, file string
+		stays        bool
+	}{
+		{"Short", file, true}, {"Kept", file, false},
+		{"Clip 2", thumb, true}, {"Clip 1", thumb, false},
+	} {
+		if err := r.mgr.RejectItem(t.Context(), find(step.remove).ID); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.Stat(step.file); (err == nil) != step.stays {
+			t.Errorf("after %s was removed: %v, want the file to stay: %v", step.remove, err, step.stays)
+		}
+	}
 }
 
 // restores restores a rejected item and checks the file it gets.

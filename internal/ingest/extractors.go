@@ -10,6 +10,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/xml"
 	"errors"
 	"fmt"
 	"io"
@@ -1035,7 +1036,52 @@ func (r stallReader) Read(p []byte) (int, error) {
 
 const userAgent = "sift/0.1"
 
-// DownloadDirect fetches rawURL over HTTP(S) into dstPath with a size limit.
+var errNotMedia = errors.New("the site sent something else than a picture or video")
+
+// notMedia reports whether an answer is a web page or a message in place of the
+// file, as some sites send for an expired link instead of an error. contentType
+// can be missing or wrong, so it takes head, the start of the answer, to tell:
+// no picture or video that sift supports is text. ext is that of the file.
+func notMedia(head []byte, contentType, ext string) bool {
+	found, root := http.DetectContentType(head), rootElement(head)
+	if len(head) > 0 && !strings.HasPrefix(found, "text/") || root == "svg" {
+		return false
+	}
+	// Other files that come with a post can be text, but not empty or a page.
+	return media.IsSupportedImageExt(ext) || media.IsSupportedVideoExt(ext) || len(head) == 0 ||
+		root == "html" || strings.HasPrefix(found, "text/html") || strings.Contains(strings.ToLower(contentType), "html")
+}
+
+// rootElement returns the first element of a web page or an SVG, the one kind of
+// picture that is text. It returns "" for anything else.
+func rootElement(head []byte) string {
+	doc := xml.NewDecoder(bytes.NewReader(head))
+	doc.Strict = false
+	doc.CharsetReader = func(_ string, in io.Reader) (io.Reader, error) { return in, nil }
+	for {
+		token, err := doc.Token()
+		if err != nil {
+			return ""
+		}
+		if element, ok := token.(xml.StartElement); ok {
+			return strings.ToLower(element.Name.Local)
+		}
+	}
+}
+
+// savedNotMedia is notMedia for a file on disk.
+func savedNotMedia(file string) bool {
+	f, err := os.Open(file)
+	if err != nil {
+		return false
+	}
+	defer func() { _ = f.Close() }()
+	head, _ := bufio.NewReader(f).Peek(4096)
+	return notMedia(head, "", filepath.Ext(file))
+}
+
+// DownloadDirect fetches rawURL over HTTP(S) into dstPath with a size limit. It
+// saves nothing, and returns errNotMedia, if a web page comes instead.
 func DownloadDirect(ctx context.Context, rawURL, dstPath, referer string, maxBytes int64) (string, error) {
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
@@ -1064,6 +1110,14 @@ func DownloadDirect(ctx context.Context, rawURL, dstPath, referer string, maxByt
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return "", fmt.Errorf("fetch %s: HTTP %d", rawURL, resp.StatusCode)
 	}
+	body := bufio.NewReader(stallReader{resp.Body, timer})
+	head, err := body.Peek(body.Size())
+	if err != nil && !errors.Is(err, io.EOF) {
+		return "", fmt.Errorf("fetch %s: %w", rawURL, cmp.Or(context.Cause(ctx), err))
+	}
+	if notMedia(head, resp.Header.Get("Content-Type"), filepath.Ext(dstPath)) {
+		return "", fmt.Errorf("fetch %s: %w", rawURL, errNotMedia)
+	}
 
 	if err := os.MkdirAll(filepath.Dir(dstPath), 0o755); err != nil {
 		return "", err
@@ -1078,7 +1132,7 @@ func DownloadDirect(ctx context.Context, rawURL, dstPath, referer string, maxByt
 		_ = os.Remove(tmpPath)
 	}
 
-	limited := io.LimitReader(stallReader{resp.Body, timer}, maxBytes+1)
+	limited := io.LimitReader(body, maxBytes+1)
 	n, err := io.Copy(tmp, limited)
 	if err != nil {
 		cleanup()

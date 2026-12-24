@@ -4,6 +4,8 @@ package media
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -105,6 +107,18 @@ func SafeFilename(name string) string {
 	return out
 }
 
+// itemFilename returns the file name for an item's ID. IDs that SafeFilename
+// makes alike, such as addresses that share their first 64 characters, stay
+// apart by a hash of the whole ID.
+func itemFilename(id string) string {
+	name := SafeFilename(id)
+	if name == id {
+		return name
+	}
+	sum := sha256.Sum256([]byte(id))
+	return name + "-" + hex.EncodeToString(sum[:6])
+}
+
 // LibraryRelPath builds a clean, readable relative path under library/.
 func LibraryRelPath(creatorSlug, platform, mediaType, publishedAt, sourceItemID, title, ext string) string {
 	ext = strings.ToLower(strings.TrimPrefix(strings.TrimSpace(ext), "."))
@@ -119,7 +133,7 @@ func LibraryRelPath(creatorSlug, platform, mediaType, publishedAt, sourceItemID,
 	if len(publishedAt) >= 10 {
 		datePrefix = publishedAt[:10]
 	}
-	base := fmt.Sprintf("%s_%s_%s.%s", SafeFilename(datePrefix), SafeFilename(sourceItemID), SafeFilename(title), ext)
+	base := fmt.Sprintf("%s_%s_%s.%s", SafeFilename(datePrefix), itemFilename(sourceItemID), SafeFilename(title), ext)
 	return filepath.ToSlash(filepath.Join("library", SafeFilename(creatorSlug), SafeFilename(platform), SafeFilename(mediaType), base))
 }
 
@@ -129,7 +143,7 @@ func StagedRelPath(creatorSlug, platform, sourceItemID, ext string) string {
 	if ext == "" {
 		ext = "bin"
 	}
-	return filepath.ToSlash(filepath.Join("staging", SafeFilename(creatorSlug), SafeFilename(platform), SafeFilename(sourceItemID)+"."+ext))
+	return filepath.ToSlash(filepath.Join("staging", SafeFilename(creatorSlug), SafeFilename(platform), itemFilename(sourceItemID)+"."+ext))
 }
 
 // ThumbRelPath builds a relative path under thumbs/.
@@ -138,7 +152,7 @@ func ThumbRelPath(creatorSlug, platform, sourceItemID, ext string) string {
 	if ext == "" {
 		ext = "jpg"
 	}
-	return filepath.ToSlash(filepath.Join("thumbs", SafeFilename(creatorSlug), SafeFilename(platform), SafeFilename(sourceItemID)+"."+ext))
+	return filepath.ToSlash(filepath.Join("thumbs", SafeFilename(creatorSlug), SafeFilename(platform), itemFilename(sourceItemID)+"."+ext))
 }
 
 // MoveFile moves src to dst, creating parent directories and falling back to

@@ -16,7 +16,7 @@ func TestManyDownloads(t *testing.T) {
 	const videos = 400
 	site := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "video/mp4")
-		_, _ = w.Write([]byte("clip"))
+		_, _ = w.Write([]byte("\x00clip"))
 	}))
 	t.Cleanup(site.Close)
 	r := youtubeRig(t)

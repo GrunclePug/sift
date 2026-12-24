@@ -328,7 +328,7 @@ func TestApproveDuringAnotherDecision(t *testing.T) {
 	if err := os.WriteFile(l.cfg.FFprobeBin, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(l.cfg.MediaDir, "staging", "clip.mp4"), []byte("clip"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(l.cfg.MediaDir, "staging", "clip.mp4"), []byte("\x00clip"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	var clip store.Item

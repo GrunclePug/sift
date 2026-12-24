@@ -66,7 +66,7 @@ func TestRejectQueuedDuringApproval(t *testing.T) {
 while [ ! -e "`+gate+`" ]; do sleep 0.02; done
 `)
 	staged := filepath.Join(mgr.cfg.MediaDir, "staging", "new.mp4")
-	if err := os.WriteFile(staged, []byte("clip"), 0o644); err != nil {
+	if err := os.WriteFile(staged, []byte("\x00clip"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	item := add(store.UpsertItemInput{SourceItemID: "new", SourceURL: "https://example.test/new", MediaType: store.MediaVideo, StagedPath: "staging/new.mp4"})
@@ -134,7 +134,7 @@ func TestExpiredLinkOfLaterFile(t *testing.T) {
 			http.Error(w, "expired", http.StatusForbidden)
 			return
 		}
-		_, _ = w.Write([]byte(r.URL.Path))
+		_, _ = w.Write([]byte("\x00" + r.URL.Path))
 	}))
 	defer site.Close()
 	mgr, add := reviewSetup(t, `echo '{"url":"https://cdn.test/first.mp4"}'
@@ -168,7 +168,7 @@ for arg; do case $arg in */tmp/*) echo first > "$(dirname "$arg")/first.mp4";; e
 	if streamErr != nil || played != site.URL+"/fresh2.mp4" {
 		t.Errorf("plays %q (%v), want the second file", played, streamErr)
 	}
-	if fileErr != nil || saved != "/fresh2.mp4" {
+	if fileErr != nil || saved != "\x00/fresh2.mp4" {
 		t.Errorf("saved %q (%v), want the second file", saved, fileErr)
 	}
 }
