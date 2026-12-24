@@ -340,30 +340,19 @@ func TestDeduplicationFingerprintsAndHydration(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Verify counts, OnlyDuplicates filter, and hydration of both DupItem and DupRejected.
+	// Both wait on the duplicates page instead of the queue, and know what they match.
 	counts, err := st.Counts(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if counts.FlaggedDuplicates != 2 {
-		t.Errorf("Counts.FlaggedDuplicates = %d, want 2", counts.FlaggedDuplicates)
+	if counts.Pending != 2 || counts.QueueClean != 0 || counts.OpenDuplicatePairs != 2 {
+		t.Errorf("Counts = %+v, want 2 pending items that are both in a pair", counts)
 	}
-
-	flagged, total, err := st.ListItems(ctx, ItemFilter{
-		Statuses:       []string{StatusPending},
-		OnlyDuplicates: true,
-	})
-	if err != nil || total != 2 || len(flagged) != 2 {
-		t.Fatalf("ListItems(OnlyDuplicates) total=%d len=%d err=%v", total, len(flagged), err)
+	if got, err := st.GetItem(ctx, dupPending.ID); err != nil || got.DupOfItemID != orig.ID {
+		t.Fatalf("DupOfItemID = %d err=%v, want %d", got.DupOfItemID, err, orig.ID)
 	}
-
-	loadedDupItem, err := st.GetItem(ctx, dupPending.ID)
-	if err != nil || loadedDupItem.DupItem == nil || loadedDupItem.DupItem.ID != orig.ID || loadedDupItem.DupItem.Title != "Dance Clip" {
-		t.Fatalf("DupItem hydration failed: %+v err=%v", loadedDupItem.DupItem, err)
-	}
-	loadedDupRej, err := st.GetItem(ctx, dupRej.ID)
-	if err != nil || loadedDupRej.DupRejected == nil || loadedDupRej.DupRejected.ID != rejs[0].ID {
-		t.Fatalf("DupRejected hydration failed: %+v err=%v", loadedDupRej.DupRejected, err)
+	if got, err := st.GetItem(ctx, dupRej.ID); err != nil || got.DupOfRejectedID != rejs[0].ID {
+		t.Fatalf("DupOfRejectedID = %d err=%v, want %d", got.DupOfRejectedID, err, rejs[0].ID)
 	}
 
 	// Rejecting a duplicate of an existing library item tombstones its URL without copying visual hashes.

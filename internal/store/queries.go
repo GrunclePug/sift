@@ -42,7 +42,6 @@ func (s *Store) Counts(ctx context.Context) (Counts, error) {
 	}
 	_ = s.read.QueryRowContext(ctx, `SELECT COUNT(*) FROM rejected_sources`).Scan(&c.Rejected)
 	_ = s.read.QueryRowContext(ctx, `SELECT COUNT(*) FROM duplicate_pairs WHERE status = ?`, DupStatusOpen).Scan(&c.OpenDuplicatePairs)
-	c.FlaggedDuplicates = c.OpenDuplicatePairs
 	_ = s.read.QueryRowContext(ctx, `
 		SELECT COUNT(*) FROM items i
 		WHERE i.status IN ('pending','downloading','failed')
@@ -714,11 +713,7 @@ func (s *Store) GetItem(ctx context.Context, id int64) (Item, error) {
 		return Item{}, err
 	}
 	it.Categories = cats
-	slice := []Item{it}
-	if err := s.hydrateDuplicates(ctx, slice); err != nil {
-		return Item{}, err
-	}
-	return slice[0], nil
+	return it, nil
 }
 
 // ListItems queries items matching f, returning the page and total count.
@@ -794,9 +789,6 @@ func (s *Store) ListItems(ctx context.Context, f ItemFilter) ([]Item, int, error
 		}
 		for i := range items {
 			items[i].Categories = catMap[items[i].ID]
-		}
-		if err := s.hydrateDuplicates(ctx, items); err != nil {
-			return nil, 0, err
 		}
 	}
 	return items, total, nil
@@ -1429,14 +1421,10 @@ func buildItemWhere(f ItemFilter) (string, []any) {
 			args = append(args, id)
 		}
 	}
-	// An open pair is what the duplicates page shows. The dup_of columns say what
-	// an item was matched with, also after that was decided.
-	const inOpenPair = `EXISTS (SELECT 1 FROM duplicate_pairs dp WHERE dp.status = 'open' AND (dp.left_item_id = i.id OR dp.right_item_id = i.id))`
-	if f.OnlyDuplicates {
-		clauses = append(clauses, inOpenPair)
-	}
 	if f.ExcludeDuplicates {
-		clauses = append(clauses, "NOT "+inOpenPair)
+		// An open pair is what the duplicates page shows. The dup_of columns say
+		// what an item was matched with, also after that was decided.
+		clauses = append(clauses, "NOT EXISTS (SELECT 1 FROM duplicate_pairs dp WHERE dp.status = 'open' AND (dp.left_item_id = i.id OR dp.right_item_id = i.id))")
 	}
 	if len(clauses) == 0 {
 		return "", nil

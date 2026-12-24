@@ -106,24 +106,6 @@ type Category struct {
 	TotalCount    int
 }
 
-// DupItemSummary carries comparison fields for a flagged duplicate's matched item.
-type DupItemSummary struct {
-	ID              int64
-	CreatorName     string
-	Platform        string
-	MediaType       string
-	Status          string
-	Title           string
-	SourceURL       string
-	ThumbPath       string
-	LibraryPath     string
-	StagedPath      string
-	Width           int
-	Height          int
-	DurationSeconds float64
-	FileSize        int64
-}
-
 // Item represents a single pulled media piece (video, short, or image).
 type Item struct {
 	ID              int64
@@ -158,8 +140,6 @@ type Item struct {
 	DupOfRejectedID int64
 	DupScore        int
 	DupReason       string
-	DupItem         *DupItemSummary
-	DupRejected     *RejectedSource
 	Categories      []Category
 }
 
@@ -315,7 +295,6 @@ type ItemFilter struct {
 	IDs               []int64
 	AfterID           int64  // only items with a higher ID; pages through Sort "id"
 	Sort              string // newest, approved, oldest, title, creator, fetched, id, tried
-	OnlyDuplicates    bool
 	ExcludeDuplicates bool
 	Limit             int
 	Offset            int
@@ -358,7 +337,6 @@ type Counts struct {
 	Rejected           int
 	QueueClean         int
 	OpenDuplicatePairs int
-	FlaggedDuplicates  int
 	Creators           int
 	Sources            int
 	Categories         int

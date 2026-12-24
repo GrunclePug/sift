@@ -778,16 +778,16 @@ printf '[[3, "%s/exact.jpg", {"tweet_id": "9001", "num": 1, "extension": "jpg", 
 	if !ok {
 		t.Fatalf("higher-res perceptual duplicate 9002_1 not queued")
 	}
-	if higher.DupOfItemID != orig.ID || higher.DupItem == nil || higher.DupScore < 88 {
-		t.Fatalf("9002_1 duplicate flag wrong: dupOf=%d score=%d dupItem=%+v", higher.DupOfItemID, higher.DupScore, higher.DupItem)
+	if higher.DupOfItemID != orig.ID || higher.DupScore < 88 {
+		t.Fatalf("9002_1 duplicate flag wrong: dupOf=%d score=%d", higher.DupOfItemID, higher.DupScore)
 	}
 
 	rejMatch, ok := byID["9003_1"]
 	if !ok {
 		t.Fatalf("rejected perceptual duplicate 9003_1 not queued")
 	}
-	if rejMatch.DupOfRejectedID == 0 || rejMatch.DupRejected == nil {
-		t.Fatalf("9003_1 should be flagged against rejected source: dupRejID=%d dupRej=%+v", rejMatch.DupOfRejectedID, rejMatch.DupRejected)
+	if rejMatch.DupOfRejectedID == 0 {
+		t.Fatalf("9003_1 should be flagged against rejected source")
 	}
 
 	// 5) Replace existing low-res library copy with higher-res Twitter copy.
