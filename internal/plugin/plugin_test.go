@@ -315,6 +315,48 @@ func TestReviewFromViewer(t *testing.T) {
 	}
 }
 
+// An approval that comes while another decision on the item still runs must not
+// claim to have approved it.
+func TestApproveDuringAnotherDecision(t *testing.T) {
+	l := newLibrary(t)
+	gate := filepath.Join(t.TempDir(), "gate")
+	l.cfg.FFprobeBin = gate + ".sh"
+	script := "#!/bin/sh\nwhile [ ! -e '" + gate + "' ]; do sleep 0.02; done\n"
+	if err := os.WriteFile(l.cfg.FFprobeBin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(l.cfg.MediaDir, "staging", "clip.mp4"), []byte("clip"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var clip store.Item
+	l.edit(func(ctx context.Context, st *store.Store) {
+		clip = l.add(ctx, st, store.UpsertItemInput{SourceItemID: "clip", SourceURL: "https://example.test/clip", MediaType: store.MediaVideo, StagedPath: "staging/clip.mp4"})
+	})
+	h := startPlugin(t, l.cfg)
+	if err := h.ingest(1, map[string]any{settingPath: l.cfg.MediaDir}); err != nil {
+		t.Fatal(err)
+	}
+
+	// One of the two gets to approve the item and waits at the gate.
+	messages := make(chan string, 2)
+	for range 2 {
+		go func() {
+			var message string
+			defer func() { messages <- message }()
+			message = h.act("approve", itemKey(id, clip.ID)).Message
+		}()
+	}
+	if message := <-messages; message != "sift: 1 already decided" {
+		t.Errorf("approval during another = %q", message)
+	}
+	if err := os.WriteFile(gate, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if message := <-messages; message != "sift: 1 approved" {
+		t.Errorf("the other approval = %q", message)
+	}
+}
+
 func TestSourceSettings(t *testing.T) {
 	l := newLibrary(t)
 	l.image("library/saved.png")

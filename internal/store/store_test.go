@@ -728,3 +728,39 @@ func TestLock(t *testing.T) {
 	}
 	_ = lock.Close()
 }
+
+// The first start through a link creates the database it leads to, so both
+// names have to share a lock before that.
+func TestLockNewDatabaseThroughLinks(t *testing.T) {
+	dir := t.TempDir()
+	for name, target := range map[string]string{"far/data": "../real", "link.db": "far/data/../sift.db"} {
+		if err := os.MkdirAll(filepath.Join(dir, "real"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Join(dir, "far"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(target, filepath.Join(dir, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	lock, err := Lock(filepath.Join(dir, "link.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = lock.Close() }()
+	if _, err := Lock(filepath.Join(dir, "sift.db")); !errors.Is(err, ErrInUse) {
+		t.Errorf("lock of the file the link leads to = %v, want ErrInUse", err)
+	}
+	st, err := Open(t.Context(), filepath.Join(dir, "link.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = st.Close() }()
+	if _, err := os.Stat(filepath.Join(dir, "sift.db")); err != nil {
+		t.Errorf("the database is not where its lock is: %v", err)
+	}
+	if _, err := Lock(filepath.Join(dir, "link.db")); !errors.Is(err, ErrInUse) {
+		t.Errorf("second lock through the link = %v, want ErrInUse", err)
+	}
+}

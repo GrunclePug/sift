@@ -45,7 +45,10 @@ func reviewSetup(t *testing.T, ytdlp, ffprobe string) (*Manager, func(store.Upse
 	mgr := NewManager(st, cfg, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	return mgr, func(in store.UpsertItemInput) store.Item {
 		t.Helper()
-		in.CreatorID, in.Platform, in.CanonicalURL = creator.ID, store.PlatformInstagram, in.SourceURL
+		in.CreatorID, in.Platform = creator.ID, store.PlatformInstagram
+		if in.CanonicalURL == "" {
+			in.CanonicalURL = in.SourceURL
+		}
 		item, _, err := st.InsertPendingItem(t.Context(), in)
 		if err != nil {
 			t.Fatal(err)
@@ -120,5 +123,56 @@ func TestResolveStreamExpiredLink(t *testing.T) {
 		if err != nil || stream.Video.URL != want {
 			t.Errorf("%s link plays from %q (%v), want %q", name, stream.Video.URL, err, want)
 		}
+	}
+}
+
+// The address of a post with several files leads to its first, so a later one
+// with an expired link has to be looked up by its own ID.
+func TestExpiredLinkOfLaterFile(t *testing.T) {
+	site := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/expired.mp4" {
+			http.Error(w, "expired", http.StatusForbidden)
+			return
+		}
+		_, _ = w.Write([]byte(r.URL.Path))
+	}))
+	defer site.Close()
+	mgr, add := reviewSetup(t, `echo '{"url":"https://cdn.test/first.mp4"}'
+for arg; do case $arg in */tmp/*) echo first > "$(dirname "$arg")/first.mp4";; esac; done
+`, "")
+	mgr.cfg.GalleryDLBin = filepath.Join(t.TempDir(), "gallery-dl")
+	item := add(store.UpsertItemInput{
+		SourceItemID: "CAR_2", SourceURL: "https://www.instagram.com/p/CAR/", CanonicalURL: "https://www.instagram.com/p/CAR/#2",
+		RemoteMediaURL: site.URL + "/expired.mp4", MediaType: store.MediaVideo,
+	})
+	resolve := func(script string) (string, string, error, error) {
+		t.Helper()
+		if err := os.WriteFile(mgr.cfg.GalleryDLBin, []byte("#!/bin/sh\n"+script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		stream, streamErr := mgr.ResolveStream(t.Context(), item.ID)
+		dir := filepath.Join(t.TempDir(), "tmp", "approve")
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		file, _, fileErr := mgr.downloadApprovedMedia(t.Context(), mgr.itemSource(t.Context(), item), item, dir)
+		content, _ := os.ReadFile(file)
+		return stream.Video.URL, string(content), streamErr, fileErr
+	}
+
+	var post string
+	for _, n := range []string{"1", "2", "3"} {
+		post += `echo '[3, "` + site.URL + `/fresh` + n + `.mp4", {"post_shortcode": "CAR", "num": ` + n + `, "extension": "mp4"}]'` + "\n"
+	}
+	played, saved, streamErr, fileErr := resolve(post)
+	if streamErr != nil || played != site.URL+"/fresh2.mp4" {
+		t.Errorf("plays %q (%v), want the second file", played, streamErr)
+	}
+	if fileErr != nil || saved != "/fresh2.mp4" {
+		t.Errorf("saved %q (%v), want the second file", saved, fileErr)
+	}
+	played, saved, streamErr, fileErr = resolve("exit 1\n")
+	if !errors.Is(streamErr, errLinkExpired) || !errors.Is(fileErr, errLinkExpired) {
+		t.Errorf("without a new link it plays %q (%v) and saves %q (%v), want errLinkExpired", played, streamErr, saved, fileErr)
 	}
 }

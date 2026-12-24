@@ -48,10 +48,15 @@ func (p *Plugin) approve(ctx context.Context, _ *sp.Context, in *sp.ActionExecut
 		if err != nil {
 			return "", err
 		}
-		if item.Status == store.StatusDownloading {
+		switch item.Status {
+		case store.StatusApproved:
+			return "approved", nil
+		case store.StatusDownloading:
 			return "downloading", nil
+		default:
+			// Another decision on the item is still running.
+			return "", ingest.ErrDecided
 		}
-		return "approved", nil
 	})
 }
 

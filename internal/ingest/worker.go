@@ -958,6 +958,33 @@ func videoPageURL(item store.Item) string {
 	return firstNonEmpty(item.SourceURL, item.RemoteMediaURL)
 }
 
+var errLinkExpired = errors.New("the link to this file expired and its post gave no new one")
+
+// freshMediaURL looks an item's post up again for a new link to the item's own
+// file, since such links expire while an item waits. It returns "" if there is
+// none.
+func (m *Manager) freshMediaURL(ctx context.Context, src store.Source, item store.Item) string {
+	if ResolveExtractor(src) != store.ExtractorGalleryDL || item.SourceURL == "" {
+		return ""
+	}
+	entries, err := DiscoverGalleryDL(ctx, m.cfg, src, PullTarget{URL: item.SourceURL})
+	if err != nil {
+		return ""
+	}
+	for _, e := range entries {
+		if e.SourceItemID == item.SourceItemID && !strings.HasPrefix(e.RemoteMediaURL, "ytdl:") {
+			return e.RemoteMediaURL
+		}
+	}
+	return ""
+}
+
+// laterInPost reports whether an item is the second or a later file of its
+// post. The post's address then leads to a different file.
+func laterInPost(item store.Item) bool {
+	return strings.Contains(item.CanonicalURL, "#")
+}
+
 func (m *Manager) downloadApprovedMedia(ctx context.Context, src store.Source, item store.Item, tmpDir string) (string, string, error) {
 	if item.MediaType == store.MediaImage {
 		if item.RemoteMediaURL != "" && !strings.HasPrefix(item.RemoteMediaURL, "ytdl:") {
@@ -967,19 +994,11 @@ func (m *Manager) downloadApprovedMedia(ctx context.Context, src store.Source, i
 				return dst, "", nil
 			}
 		}
-		// Refresh single-post metadata to download the exact matching carousel slide if the CDN URL expired.
-		if ResolveExtractor(src) == store.ExtractorGalleryDL && item.SourceURL != "" {
-			if entries, err := DiscoverGalleryDL(ctx, m.cfg, src, PullTarget{URL: item.SourceURL}); err == nil {
-				for _, e := range entries {
-					if e.SourceItemID == item.SourceItemID && e.RemoteMediaURL != "" && !strings.HasPrefix(e.RemoteMediaURL, "ytdl:") {
-						ext := extFromURLOrDefault(e.RemoteMediaURL, "jpg")
-						dst := filepath.Join(tmpDir, media.SafeFilename(item.SourceItemID)+"."+ext)
-						if _, dErr := DownloadDirect(ctx, m.httpClient, e.RemoteMediaURL, dst, item.SourceURL, maxImageBytes); dErr == nil {
-							return dst, "", nil
-						}
-						break
-					}
-				}
+		if fresh := m.freshMediaURL(ctx, src, item); fresh != "" {
+			ext := extFromURLOrDefault(fresh, "jpg")
+			dst := filepath.Join(tmpDir, media.SafeFilename(item.SourceItemID)+"."+ext)
+			if _, err := DownloadDirect(ctx, m.httpClient, fresh, dst, item.SourceURL, maxImageBytes); err == nil {
+				return dst, "", nil
 			}
 		}
 		return DownloadMediaGalleryDL(ctx, m.cfg, src, item.SourceURL, tmpDir)
@@ -992,6 +1011,14 @@ func (m *Manager) downloadApprovedMedia(ctx context.Context, src store.Source, i
 		dst := filepath.Join(tmpDir, media.SafeFilename(item.SourceItemID)+"."+ext)
 		if _, dErr := DownloadDirect(ctx, m.httpClient, item.RemoteMediaURL, dst, item.SourceURL, maxVideoBytes); dErr == nil {
 			return dst, "", nil
+		}
+		if fresh := m.freshMediaURL(ctx, src, item); fresh != "" {
+			if _, dErr := DownloadDirect(ctx, m.httpClient, fresh, dst, item.SourceURL, maxVideoBytes); dErr == nil {
+				return dst, "", nil
+			}
+		}
+		if laterInPost(item) {
+			return "", "", errLinkExpired
 		}
 	}
 

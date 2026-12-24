@@ -42,14 +42,20 @@ func (m *Manager) ResolveStream(ctx context.Context, itemID int64) (Stream, erro
 	if item.MediaType == store.MediaImage {
 		return Stream{}, errors.New("item is not a video")
 	}
+	src := m.itemSource(ctx, item)
 	if isDirectVideoURL(item.RemoteMediaURL, item.SourceURL) {
 		direct := StreamInput{URL: item.RemoteMediaURL, Headers: map[string]string{"Referer": item.SourceURL}}
 		if m.playable(ctx, direct) {
 			return Stream{Video: direct}, nil
 		}
-		// Such links expire while an item waits. Its page has a fresh one.
+		if direct.URL = m.freshMediaURL(ctx, src, item); direct.URL != "" {
+			return Stream{Video: direct}, nil
+		}
+		if laterInPost(item) {
+			return Stream{}, errLinkExpired
+		}
 	}
-	return resolveStreamYTDLP(ctx, m.cfg, m.itemSource(ctx, item), videoPageURL(item))
+	return resolveStreamYTDLP(ctx, m.cfg, src, videoPageURL(item))
 }
 
 // playable reports whether in's server still serves it.

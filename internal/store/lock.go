@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"os"
 	"path/filepath"
 
 	"github.com/grunclepug/rig/flock"
@@ -26,9 +27,7 @@ func Lock(path string) (*flock.Lock, error) {
 		}
 	}
 	// One database has one lock, whatever link it is opened through.
-	if resolved, err := filepath.EvalSymlinks(file); err == nil {
-		file = resolved
-	}
+	file = followLinks(file)
 	lock, err := flock.Acquire(file + ".lock")
 	if errors.Is(err, flock.ErrBusy) {
 		return nil, fmt.Errorf("%w (%s)", ErrInUse, file)
@@ -37,4 +36,23 @@ func Lock(path string) (*flock.Lock, error) {
 		return nil, fmt.Errorf("lock library: %w", err)
 	}
 	return lock, nil
+}
+
+// followLinks returns the file that opening path reads or creates. Unlike
+// filepath.EvalSymlinks it also follows a link to a file that doesn't exist yet.
+func followLinks(path string) string {
+	const maxLinks = 40 // as many as Linux follows
+	for range maxLinks {
+		target, err := os.Readlink(path)
+		if err != nil {
+			break
+		}
+		if !filepath.IsAbs(target) {
+			// Joining would drop "..", which is wrong behind a linked folder.
+			dir, _ := filepath.Split(path)
+			target = dir + target
+		}
+		path = target
+	}
+	return path
 }
