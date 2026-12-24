@@ -93,13 +93,13 @@ Mixed-Media-Spatial-Renderer starts sift itself and stops it on exit. Pulls and 
 * **Other layouts**: the Dimensions layout can use sift's fields as axes: `sift.creator`, `sift.platform`, `sift.type`, `sift.status`, `sift.category`, `sift.duplicate` and `sift.error`, along with date, size and duration. With `sift.status` as an axis, what waits for review stands apart from the library. The Folders shape groups items by creator, platform and type.
 * **Right-click menu**: **Approve** and **Reject** for queued items, **Restore to the library** and **Let pulls find it again** for rejected ones, **Open source page**, and **Open in sift**. Reject never touches approved media.
 * **Panel**, on the right of the screen:
-  * **Review** shows how much waits for review and what is running. **Approve** and **Reject** act on up to 64 selected items, **Approve by kind** takes, for example, all YouTube Shorts at once, and **Pull all** checks every source for new media.
+  * **Review** shows how much waits for review and what is running. **Approve** and **Reject** act on up to 64 selected items, **Approve by kind** takes, for example, all YouTube Shorts at once or tries failed downloads again, and **Pull all** checks every source for new media.
   * **Duplicates** goes through the pairs one by one, with both copies side by side in the scene. Keep one or both, or reject both. Keeping one deletes the other copy's file, so it asks for a second click. **All duplicates** scans for more, rejects every queued copy of what you have at once, and dismisses the pairs that only look similar.
   * **Rejected** shows up to 24 rejected items at a time in the scene, to restore them or let pulls find them again. sift gets their pictures from their sites and deletes them when the viewer closes. Items whose picture is gone show their title. Copies you decided against are listed on request.
   * **Go to them**, on both pages, moves the camera to the items. It needs the **sift** layout.
   * **Library** lists the categories, to add, rename or delete them. Select up to 64 items and press **Edit** there or on **Review** to sort them into categories or delete them from the library. Deleting asks for a second click. The items then stand under **Rejected**, or a later pull can get them again if you switch that off.
   * **Creators** adds, edits and deletes creators and their sources, and pulls one of them. **Save link** gets a single video or post for a creator; with only one creator, the form is on **Review** too. **Categories**, under **Edit**, chooses what new items of a creator start with. Deleting a creator deletes their files too, so it asks for a second click.
-  * **Jobs** lists what sift did lately with the errors, and says which of the external tools and cookies it found.
+  * **Jobs** lists what sift is doing and did lately, with the errors, and says which of the external tools and cookies it found.
 * **Web UI**: it stays available at `ADDR`, and **Open sift** in the right-click menu opens it. You need it only to choose the color of a category.
 
 ## Development
