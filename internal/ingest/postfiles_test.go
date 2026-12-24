@@ -299,3 +299,48 @@ func TestPostFiles(t *testing.T) {
 		}
 	}
 }
+
+// A listing can have posts with several files and pages with several videos. What
+// is new on top of either is queued, and nothing comes back.
+func TestNewFileAndNewVideo(t *testing.T) {
+	r := newPullRig(t, store.Source{Platform: store.PlatformGeneric, InputURL: "https://a.test/list", Extractor: store.ExtractorGalleryDL})
+	r.mgr.incrementalStopPosts = 100
+	list := func(files, videos []string) string {
+		var lines []string
+		for _, file := range files {
+			lines = append(lines, fmt.Sprintf(`[3, "https://cdn.test/f/%s.mp4", {"title": %[1]q, "category": "art", "id": 5, "post_url": "https://art.test/5", "extension": "mp4"}]`, file))
+		}
+		for i, video := range videos {
+			lines = append(lines, fmt.Sprintf(`[3, "ytdl:https://a.test/clips", {"title": %[1]q, "id": %[1]q, "category": "ytdl-bbc", "extractor_key": "BBC", "webpage_url": "https://a.test/clips", "playlist_webpage_url": "https://a.test/clips", "playlist_index": %d}]`, video, i+1))
+		}
+		return listing(lines...)
+	}
+	for i, c := range []struct {
+		files, videos []string
+		want          int
+	}{
+		{[]string{"f1", "f2"}, []string{"v1", "v2"}, 4},
+		{[]string{"f1", "f2"}, []string{"v1", "v2"}, 0},
+		{[]string{"f0", "f1", "f2"}, []string{"v0", "v1", "v2"}, 2},
+		{[]string{"f0", "f1", "f2"}, []string{"v0", "v1", "v2"}, 0},
+		{[]string{"f2"}, []string{"v2"}, 0},
+	} {
+		if job, _ := r.pull(list(c.files, c.videos)); job.Discovered != c.want || job.ErrorMessage != "" {
+			t.Errorf("pull %d: %s (%s), want %d queued", i+1, job.Message, job.ErrorMessage, c.want)
+		}
+		if i > 0 {
+			continue
+		}
+		items, _, err := r.st.ListItems(t.Context(), store.ItemFilter{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, item := range items {
+			if item.Title == "f1" || item.Title == "v1" {
+				if err := r.mgr.RejectItem(t.Context(), item.ID); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+	}
+}

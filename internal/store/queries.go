@@ -631,6 +631,28 @@ func (s *Store) Origins(ctx context.Context, platform, sourceItemID string) ([]O
 	return out, rows.Err()
 }
 
+// ItemsAt returns the items that were found at an address, rejected or not: the
+// one that has it, and those that have it with the number of a file behind. Only
+// their IDs, addresses and sources are set.
+func (s *Store) ItemsAt(ctx context.Context, canonicalURL string) ([]Item, error) {
+	const columns = "SELECT platform, source_item_id, source_url, canonical_url, remote_media_url, COALESCE(source_id, 0) FROM "
+	const at = " WHERE canonical_url = ?1 OR canonical_url > ?1 || '#' AND canonical_url < ?1 || '$'" // $ comes after #
+	rows, err := s.read.QueryContext(ctx, columns+"items"+at+" UNION "+columns+"rejected_sources"+at, canonicalURL)
+	if err != nil {
+		return nil, fmt.Errorf("find items by address: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var out []Item
+	for rows.Next() {
+		var item Item
+		if err := rows.Scan(&item.Platform, &item.SourceItemID, &item.SourceURL, &item.CanonicalURL, &item.RemoteMediaURL, &item.SourceID); err != nil {
+			return nil, err
+		}
+		out = append(out, item)
+	}
+	return out, rows.Err()
+}
+
 // InsertPendingItem inserts a newly discovered item into the approval queue and
 // attaches the creator's default categories. Returns (item, created, err); if the
 // item already exists or was rejected, created is false.
@@ -643,7 +665,11 @@ func (s *Store) InsertPendingItem(ctx context.Context, in UpsertItemInput) (Item
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	rejected, exists, err := isRejectedOrTracked(ctx, tx, in.Platform, in.SourceItemID, in.SourceURL, in.CanonicalURL)
+	source, canonical := in.SourceURL, in.CanonicalURL
+	if in.SharesAddress {
+		source, canonical = "", ""
+	}
+	rejected, exists, err := isRejectedOrTracked(ctx, tx, in.Platform, in.SourceItemID, source, canonical)
 	if err != nil || rejected || exists {
 		return Item{}, false, err
 	}

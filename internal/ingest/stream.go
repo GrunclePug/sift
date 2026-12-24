@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"slices"
 	"time"
 
 	"github.com/grunclepug/sift/internal/config"
@@ -53,11 +54,14 @@ func (m *Manager) ResolveStream(ctx context.Context, itemID int64) (Stream, erro
 			return Stream{Video: direct}, nil
 		}
 	}
-	page, number, ok := videoPage(item)
+	video, ok, err := m.videoToOpen(ctx, src, item)
+	if err != nil {
+		return Stream{}, err
+	}
 	if !ok {
 		return Stream{}, errLinkExpired
 	}
-	return resolveStreamYTDLP(ctx, m.cfg, src, page, number)
+	return resolveStreamYTDLP(ctx, m.cfg, src, video)
 }
 
 // playable reports whether in's server still serves it.
@@ -108,35 +112,37 @@ func (m *Manager) existingFile(rels ...string) string {
 	return ""
 }
 
-func resolveStreamYTDLP(ctx context.Context, cfg config.Config, src store.Source, targetURL string, number int) (Stream, error) {
+func resolveStreamYTDLP(ctx context.Context, cfg config.Config, src store.Source, video pageVideo) (Stream, error) {
 	args := []string{"--dump-json", "--no-warnings", "-f", streamFormat(effectiveMaxHeight(cfg.MaxVideoHeight, src.MaxVideoHeight))}
-	args = append(args, ytdlpNumberArgs(number)...)
 	args = appendCookieArgs(args, cfg, src, true)
-	args = append(args, "--", targetURL)
-
-	cmd := exec.CommandContext(ctx, cfg.YTDLPBin, args...)
-	cmd.WaitDelay = 3 * time.Second
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-	if err := cmd.Run(); err != nil {
-		return Stream{}, fmt.Errorf("yt-dlp resolve %s: %w (%s)", targetURL, err, truncateText(stderr.String(), 400))
-	}
 
 	var info struct {
 		StreamInput
 		Requested []StreamInput `json:"requested_formats"`
 	}
-	if err := json.NewDecoder(&stdout).Decode(&info); errors.Is(err, io.EOF) {
-		return Stream{}, errLinkExpired
-	} else if err != nil {
-		return Stream{}, fmt.Errorf("parse yt-dlp output for %s: %w", targetURL, err)
+	if err := video.open(ctx, cfg, src, func(pick []string) error {
+		cmd := exec.CommandContext(ctx, cfg.YTDLPBin, append(slices.Concat(args, pick), "--", video.page)...)
+		cmd.WaitDelay = 3 * time.Second
+		var stdout, stderr bytes.Buffer
+		cmd.Stdout = &stdout
+		cmd.Stderr = &stderr
+		if err := cmd.Run(); err != nil {
+			return fmt.Errorf("yt-dlp resolve %s: %w (%s)", video.page, err, truncateText(stderr.String(), 400))
+		}
+		if err := json.NewDecoder(&stdout).Decode(&info); errors.Is(err, io.EOF) {
+			return errNoMedia
+		} else if err != nil {
+			return fmt.Errorf("parse yt-dlp output for %s: %w", video.page, err)
+		}
+		return nil
+	}); err != nil {
+		return Stream{}, linkExpired(err)
 	}
 	if len(info.Requested) == 2 && info.Requested[0].URL != "" && info.Requested[1].URL != "" {
 		return Stream{Video: info.Requested[0], Audio: &info.Requested[1]}, nil
 	}
 	if info.URL == "" {
-		return Stream{}, fmt.Errorf("yt-dlp gave no address to play for %s", targetURL)
+		return Stream{}, fmt.Errorf("yt-dlp gave no address to play for %s", video.page)
 	}
 	return Stream{Video: info.StreamInput}, nil
 }

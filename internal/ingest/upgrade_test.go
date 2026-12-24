@@ -375,8 +375,8 @@ func (r *pullRig) restores(rejectedID int64, want string) store.Item {
 	return r.gets(item, want)
 }
 
-// gets waits for the download of an item and checks its file.
-func (r *pullRig) gets(item store.Item, want string) store.Item {
+// downloaded waits for the download of an item, which can fail.
+func (r *pullRig) downloaded(item store.Item) store.Item {
 	r.t.Helper()
 	waitUntil(r.t, 5*time.Second, func() bool {
 		var err error
@@ -385,6 +385,13 @@ func (r *pullRig) gets(item store.Item, want string) store.Item {
 		}
 		return item.Status != store.StatusDownloading
 	})
+	return item
+}
+
+// gets waits for the download of an item and checks its file.
+func (r *pullRig) gets(item store.Item, want string) store.Item {
+	r.t.Helper()
+	item = r.downloaded(item)
 	if item.Status != store.StatusApproved {
 		r.t.Errorf("%s is %s (%s)", item.Title, item.Status, item.ErrorMessage)
 	} else if got, err := os.ReadFile(r.mgr.LocalFile(item)); err != nil || string(got) != want {
