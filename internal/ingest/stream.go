@@ -1,0 +1,116 @@
+package ingest
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+
+	"github.com/grunclepug/sift/internal/config"
+	"github.com/grunclepug/sift/internal/media"
+	"github.com/grunclepug/sift/internal/store"
+)
+
+// StreamInput is an address a player can read, with the headers its server
+// expects.
+type StreamInput struct {
+	URL     string            `json:"url"`
+	Headers map[string]string `json:"http_headers"`
+}
+
+// Stream is where a video plays from. Audio is nil when Video carries it.
+type Stream struct {
+	Video StreamInput
+	Audio *StreamInput
+}
+
+// ResolveStream finds where an item's video plays from: its local file, or its
+// site while it waits for approval and has not been downloaded.
+func (m *Manager) ResolveStream(ctx context.Context, itemID int64) (Stream, error) {
+	item, err := m.store.GetItem(ctx, itemID)
+	if err != nil {
+		return Stream{}, err
+	}
+	if path := m.LocalFile(item); path != "" {
+		return Stream{Video: StreamInput{URL: path}}, nil
+	}
+	if item.MediaType == store.MediaImage {
+		return Stream{}, errors.New("item is not a video")
+	}
+	if isDirectVideoURL(item.RemoteMediaURL, item.SourceURL) {
+		return Stream{Video: StreamInput{
+			URL:     item.RemoteMediaURL,
+			Headers: map[string]string{"Referer": item.SourceURL},
+		}}, nil
+	}
+	return resolveStreamYTDLP(ctx, m.cfg, m.itemSource(ctx, item), videoPageURL(item))
+}
+
+// LocalFile returns the path of an item's media file, or "" if there is none.
+func (m *Manager) LocalFile(item store.Item) string {
+	return m.existingFile(item.LibraryPath, item.StagedPath)
+}
+
+// ThumbFile returns the path of an item's thumbnail, or "" if there is none.
+func (m *Manager) ThumbFile(item store.Item) string {
+	return m.existingFile(item.ThumbPath)
+}
+
+func (m *Manager) existingFile(rels ...string) string {
+	for _, rel := range rels {
+		path, err := media.ResolveContained(m.cfg.MediaDir, rel)
+		if err != nil {
+			continue
+		}
+		if info, err := os.Stat(path); err == nil && info.Mode().IsRegular() {
+			return path
+		}
+	}
+	return ""
+}
+
+func resolveStreamYTDLP(ctx context.Context, cfg config.Config, src store.Source, targetURL string) (Stream, error) {
+	args := []string{"--dump-json", "--no-playlist", "--no-warnings", "-f", streamFormat(effectiveMaxHeight(cfg.MaxVideoHeight, src.MaxVideoHeight))}
+	args = appendCookieArgs(args, cfg, src, true)
+	args = append(args, targetURL)
+
+	cmd := exec.CommandContext(ctx, cfg.YTDLPBin, args...)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		return Stream{}, fmt.Errorf("yt-dlp resolve %s: %w (%s)", targetURL, err, truncateText(stderr.String(), 400))
+	}
+
+	var info struct {
+		StreamInput
+		Requested []StreamInput `json:"requested_formats"`
+	}
+	if err := json.NewDecoder(&stdout).Decode(&info); err != nil {
+		return Stream{}, fmt.Errorf("parse yt-dlp output for %s: %w", targetURL, err)
+	}
+	if len(info.Requested) == 2 && info.Requested[0].URL != "" && info.Requested[1].URL != "" {
+		return Stream{Video: info.Requested[0], Audio: &info.Requested[1]}, nil
+	}
+	if info.URL == "" {
+		return Stream{}, fmt.Errorf("yt-dlp gave no address to play for %s", targetURL)
+	}
+	return Stream{Video: info.StreamInput}, nil
+}
+
+// streamFormat asks yt-dlp for formats a player can seek in: plain files over
+// HTTP first, then playlists. DASH fragments come last, since a player cannot
+// read them as one address.
+func streamFormat(maxHeight int) string {
+	limit := ""
+	if maxHeight > 0 {
+		limit = fmt.Sprintf("[height<=%d]", maxHeight)
+	}
+	const file, whole = "[protocol^=http][protocol!*=dash]", "[protocol!*=dash]"
+	return "bv*" + limit + file + "+ba" + file + "/b" + limit + file +
+		"/bv*" + limit + whole + "+ba" + whole + "/b" + limit + whole +
+		"/w" + whole + "/b"
+}

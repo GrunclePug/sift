@@ -293,7 +293,8 @@ type ItemFilter struct {
 	CategoryIDs       []int64
 	Category          string // category slug
 	Query             string
-	Sort              string // newest, approved, oldest, title, creator
+	AfterID           int64  // only items with a higher ID; pages through Sort "id"
+	Sort              string // newest, approved, oldest, title, creator, fetched, id
 	OnlyDuplicates    bool
 	ExcludeDuplicates bool
 	Limit             int

@@ -10,7 +10,7 @@ import (
 	"testing"
 )
 
-func TestResolveContainedAndMapSpatialPath(t *testing.T) {
+func TestResolveContained(t *testing.T) {
 	root := t.TempDir()
 
 	good, err := ResolveContained(root, "library/alice/youtube/video/clip.mp4")
@@ -26,14 +26,6 @@ func TestResolveContainedAndMapSpatialPath(t *testing.T) {
 		if _, err := ResolveContained(root, bad); err == nil {
 			t.Errorf("ResolveContained(%q) should have failed", bad)
 		}
-	}
-
-	mapped, err := MapSpatialPath(root, "/mnt/share/sift/", "library/alice/youtube/video/clip.mp4")
-	if err != nil {
-		t.Fatalf("MapSpatialPath: %v", err)
-	}
-	if mapped != "/mnt/share/sift/library/alice/youtube/video/clip.mp4" {
-		t.Errorf("mapped = %q", mapped)
 	}
 }
 

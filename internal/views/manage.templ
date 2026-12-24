@@ -23,7 +23,7 @@ templ CategoriesPage(d CategoriesPageData) {
 		</form>
 		if len(d.Categories) == 0 {
 			<div class="p-8 border border-line bg-panel text-center text-sm text-mute">
-				No categories yet. Categories can be attached to creators as defaults and used to filter both the web library and Spatial Viewer.
+				No categories yet. Categories can be attached to creators as defaults and used to filter the library, here and in the 3D viewer.
 			</div>
 		} else {
 			<div class="border border-line bg-panel divide-y divide-line">
@@ -59,7 +59,7 @@ templ JobsPage(d JobsPageData) {
 				<button type="submit" class="btn btn-primary">Scan &amp; Index Library</button>
 			</form>
 		</div>
-		<div class="grid grid-cols-1 lg:grid-cols-2 gap-4 mb-5">
+		<div class="mb-5">
 			<section class="p-3 bg-panel border border-line">
 				<h2 class="text-xs font-mono uppercase text-mute mb-2">External Tools</h2>
 				<div class="divide-y divide-line text-xs">
@@ -84,24 +84,6 @@ templ JobsPage(d JobsPageData) {
 						<span class="badge text-ink">{ d.GlobalCookies }</span>
 					</div>
 				</div>
-			</section>
-			<section class="p-3 bg-panel border border-line space-y-2">
-				<h2 class="text-xs font-mono uppercase text-mute">Mixed-Media-Spatial-Renderer</h2>
-				if d.Layout.SpatialURL != "" {
-					<p class="text-xs text-mute">Point the 3D viewer directly at sift's HTTP API:</p>
-					<div class="p-2 bg-well border border-line font-mono text-xs text-ink break-all">
-						{ SpatialCommand(d.Layout.SpatialURL, d.Layout.SpatialSession) }
-					</div>
-					<button
-						type="button"
-						class="btn text-xs"
-						data-copy-text={ SpatialCommand(d.Layout.SpatialURL, d.Layout.SpatialSession) }
-					>
-						Copy Command
-					</button>
-				} else {
-					<p class="text-xs text-mute">Spatial Viewer API is disabled (set <span class="font-mono">SPATIAL_ADDR</span> to enable).</p>
-				}
 			</section>
 		</div>
 		<section class="border border-line bg-panel">

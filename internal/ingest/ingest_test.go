@@ -190,9 +190,8 @@ printf '[[3, "%s/tw_img.png", {"tweet_id": "555", "num": 1, "extension": "png", 
 		CookiesFromBrowser: "none",
 	}
 
-	var catalogNotifications atomic.Int32
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	mgr := NewManager(st, cfg, logger, func() { catalogNotifications.Add(1) })
+	mgr := NewManager(st, cfg, logger)
 	mgr.Start(ctx)
 	defer mgr.Stop()
 
@@ -328,9 +327,6 @@ printf '[[3, "%s/tw_img.png", {"tweet_id": "555", "num": 1, "extension": "png", 
 	vidApproved, err := st.GetItem(ctx, bySourceID["vid1"].ID)
 	if err != nil || vidApproved.LibraryPath == "" {
 		t.Fatalf("approved video missing library path: %+v err=%v", vidApproved, err)
-	}
-	if catalogNotifications.Load() < 2 {
-		t.Errorf("expected >= 2 catalog change notifications, got %d", catalogNotifications.Load())
 	}
 }
 
@@ -534,7 +530,7 @@ printf '[[3, "%s/exact.jpg", {"tweet_id": "9001", "num": 1, "extension": "jpg", 
 		CookiesFromBrowser: "none",
 	}
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	mgr := NewManager(st, cfg, logger, nil)
+	mgr := NewManager(st, cfg, logger)
 	mgr.Start(ctx)
 	defer mgr.Stop()
 
@@ -846,7 +842,7 @@ emit old_deep DEEP1 1 "Deep historical post" false
 		CookiesFromBrowser: "none",
 	}
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	mgr := NewManager(st, cfg, logger, nil)
+	mgr := NewManager(st, cfg, logger)
 	mgr.incrementalStopPosts = 3 // CAR1 (1 post across 3 slides) + P1 (2) + P2 (3) -> stop!
 	mgr.Start(ctx)
 	defer mgr.Stop()
@@ -963,7 +959,7 @@ func TestLibraryDuplicateAndSimilarityScanAndResolution(t *testing.T) {
 
 	cfg := config.Config{MediaDir: mediaDir, Workers: 2}
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	mgr := NewManager(st, cfg, logger, nil)
+	mgr := NewManager(st, cfg, logger)
 	mgr.Start(ctx)
 	defer mgr.Stop()
 
@@ -1128,7 +1124,7 @@ printf '[3, "%s/fresh2.png", {"post_shortcode": "CAR9", "num": 2, "extension": "
 		CookiesFromBrowser: "none",
 	}
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	mgr := NewManager(st, cfg, logger, nil)
+	mgr := NewManager(st, cfg, logger)
 	mgr.Start(ctx)
 	defer mgr.Stop()
 

@@ -34,16 +34,14 @@ func setupTestServer(t *testing.T, user, pass string) (*Server, *store.Store, st
 	t.Cleanup(func() { _ = st.Close() })
 
 	cfg := config.Config{
-		Addr:           "127.0.0.1:8096",
-		SpatialAddr:    "127.0.0.1:8766",
-		SpatialSession: true,
-		MediaDir:       mediaDir,
-		User:           user,
-		Password:       pass,
-		Workers:        1,
+		Addr:     "127.0.0.1:8096",
+		MediaDir: mediaDir,
+		User:     user,
+		Password: pass,
+		Workers:  1,
 	}
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	mgr := ingest.NewManager(st, cfg, logger, nil)
+	mgr := ingest.NewManager(st, cfg, logger)
 	mgr.Start(ctx)
 	t.Cleanup(mgr.Stop)
 

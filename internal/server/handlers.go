@@ -34,14 +34,12 @@ func (s *Server) handleHealthz(w http.ResponseWriter, r *http.Request) {
 func (s *Server) layoutData(r *http.Request, title, activeNav string) views.LayoutData {
 	counts, _ := s.store.Counts(r.Context())
 	return views.LayoutData{
-		Title:          title,
-		ActiveNav:      activeNav,
-		Version:        s.version,
-		Counts:         counts,
-		SpatialURL:     s.spatialDisplayURL(),
-		SpatialSession: s.cfg.SpatialSession,
-		Notice:         strings.TrimSpace(r.URL.Query().Get("notice")),
-		Error:          strings.TrimSpace(r.URL.Query().Get("error")),
+		Title:     title,
+		ActiveNav: activeNav,
+		Version:   s.version,
+		Counts:    counts,
+		Notice:    strings.TrimSpace(r.URL.Query().Get("notice")),
+		Error:     strings.TrimSpace(r.URL.Query().Get("error")),
 	}
 }
 
@@ -495,16 +493,16 @@ func (s *Server) handleItemDetail(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	categories, _ := s.store.ListCategories(r.Context())
-	var spatialPath string
+	var libraryPath string
 	if item.LibraryPath != "" {
-		spatialPath, _ = media.MapSpatialPath(s.cfg.MediaDir, s.cfg.SpatialPathPrefix, item.LibraryPath)
+		libraryPath, _ = media.ResolveContained(s.cfg.MediaDir, item.LibraryPath)
 	}
 
 	data := views.ItemDetailData{
 		Layout:      s.layoutData(r, item.Title, "library"),
 		Item:        item,
 		Categories:  categories,
-		SpatialPath: spatialPath,
+		LibraryPath: libraryPath,
 	}
 	s.render(w, r, views.ItemDetailPage(data))
 }
@@ -521,7 +519,6 @@ func (s *Server) handleItemCategories(w http.ResponseWriter, r *http.Request) {
 		redirectWith(w, r, fmt.Sprintf("/library/%d", id), "", err.Error())
 		return
 	}
-	s.manager.NotifyCatalogChanged()
 	redirectWith(w, r, fmt.Sprintf("/library/%d", id), "Categories updated", "")
 }
 

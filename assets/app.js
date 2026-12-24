@@ -379,19 +379,6 @@
       return;
     }
 
-    var copyBtn = ev.target.closest("[data-copy-text]");
-    if (copyBtn && navigator.clipboard) {
-      var text = copyBtn.getAttribute("data-copy-text");
-      navigator.clipboard.writeText(text).then(function () {
-        var orig = copyBtn.textContent;
-        copyBtn.textContent = "Copied";
-        setTimeout(function () {
-          copyBtn.textContent = orig;
-        }, 1200);
-      });
-      return;
-    }
-
     var card = ev.target.closest(".queue-card");
     if (card) {
       var cards = getQueueCards();

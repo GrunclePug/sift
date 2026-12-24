@@ -62,7 +62,6 @@ type Manager struct {
 	cfg                  config.Config
 	logger               *slog.Logger
 	httpClient           *http.Client
-	onCatalogChange      func()
 	incrementalStopPosts int
 
 	tasks chan workerTask
@@ -80,13 +79,12 @@ type Manager struct {
 }
 
 // NewManager creates a Manager ready to be started with Start(ctx).
-func NewManager(st *store.Store, cfg config.Config, logger *slog.Logger, onCatalogChange func()) *Manager {
+func NewManager(st *store.Store, cfg config.Config, logger *slog.Logger) *Manager {
 	return &Manager{
 		store:           st,
 		cfg:             cfg,
 		logger:          logger,
 		httpClient:      &http.Client{Timeout: 60 * time.Second},
-		onCatalogChange: onCatalogChange,
 		tasks:           make(chan workerTask, 256),
 		activeSources:   make(map[int64]bool),
 		activeItems:     make(map[int64]bool),
@@ -248,7 +246,6 @@ func (m *Manager) ApproveItem(ctx context.Context, itemID int64, categoryIDs []i
 			if err := m.store.SetItemCategories(ctx, itemID, categoryIDs); err != nil {
 				return store.Item{}, err
 			}
-			m.notifyCatalogChange()
 		}
 		return m.store.GetItem(ctx, itemID)
 	}
@@ -393,24 +390,16 @@ func (m *Manager) retireReplacedItem(ctx context.Context, oldItem store.Item, re
 	}
 	if cleanup, err := m.store.DeleteItem(ctx, oldItem.ID); err == nil {
 		m.cleanupFiles(cleanup)
-		m.notifyCatalogChange()
 	}
 }
 
 // RejectItem tombstones the item in rejected_sources and deletes any local files.
 func (m *Manager) RejectItem(ctx context.Context, itemID int64) error {
-	before, err := m.store.GetItem(ctx, itemID)
-	if err != nil {
-		return err
-	}
 	cleanup, err := m.store.RejectItem(ctx, itemID)
 	if err != nil {
 		return err
 	}
 	m.cleanupFiles(cleanup)
-	if before.Status == store.StatusApproved {
-		m.notifyCatalogChange()
-	}
 	return nil
 }
 
@@ -420,18 +409,11 @@ func (m *Manager) DeleteItem(ctx context.Context, itemID int64, rememberReject b
 	if rememberReject {
 		return m.RejectItem(ctx, itemID)
 	}
-	before, err := m.store.GetItem(ctx, itemID)
-	if err != nil {
-		return err
-	}
 	cleanup, err := m.store.DeleteItem(ctx, itemID)
 	if err != nil {
 		return err
 	}
 	m.cleanupFiles(cleanup)
-	if before.Status == store.StatusApproved {
-		m.notifyCatalogChange()
-	}
 	return nil
 }
 
@@ -444,7 +426,6 @@ func (m *Manager) DeleteCreator(ctx context.Context, creatorID int64) error {
 	for _, rc := range cleanups {
 		m.cleanupFiles(rc)
 	}
-	m.notifyCatalogChange()
 	return nil
 }
 
@@ -860,17 +841,7 @@ func (m *Manager) runDownloadItem(ctx context.Context, jobID, itemID, replaceIte
 	}
 	_ = m.store.StartJob(ctx, jobID, fmt.Sprintf("Downloading %s", item.Title))
 
-	var src store.Source
-	if item.SourceID > 0 {
-		if loaded, err := m.store.GetSource(ctx, item.SourceID); err == nil {
-			src = loaded
-		}
-	}
-	if src.Platform == "" {
-		src.Platform = item.Platform
-		src.CreatorID = item.CreatorID
-		src.CreatorSlug = item.CreatorSlug
-	}
+	src := m.itemSource(ctx, item)
 
 	tmpDir, err := os.MkdirTemp(filepath.Join(m.cfg.MediaDir, "tmp"), "sift-approve-*")
 	if err != nil {
@@ -898,6 +869,25 @@ func (m *Manager) runDownloadItem(ctx context.Context, jobID, itemID, replaceIte
 		}
 	}
 	_ = m.store.FinishJob(ctx, jobID, store.JobCompleted, 0, 0, 1, fmt.Sprintf("Approved and downloaded %s", item.Title), "")
+}
+
+// itemSource returns the source an item came from, or what is known of it when
+// the source was deleted.
+func (m *Manager) itemSource(ctx context.Context, item store.Item) store.Source {
+	if item.SourceID > 0 {
+		if src, err := m.store.GetSource(ctx, item.SourceID); err == nil {
+			return src
+		}
+	}
+	return store.Source{Platform: item.Platform, CreatorID: item.CreatorID, CreatorSlug: item.CreatorSlug}
+}
+
+// videoPageURL returns the address yt-dlp takes for a video.
+func videoPageURL(item store.Item) string {
+	if after, ok := strings.CutPrefix(item.RemoteMediaURL, "ytdl:"); ok {
+		return firstNonEmpty(after, item.SourceURL)
+	}
+	return firstNonEmpty(item.SourceURL, item.RemoteMediaURL)
 }
 
 func (m *Manager) downloadApprovedMedia(ctx context.Context, src store.Source, item store.Item, tmpDir string) (string, string, error) {
@@ -938,11 +928,7 @@ func (m *Manager) downloadApprovedMedia(ctx context.Context, src store.Source, i
 	}
 
 	// Video or Short: use yt-dlp (supports format caps, audio/video muxing, cookies).
-	dlURL := firstNonEmpty(strings.TrimPrefix(item.RemoteMediaURL, "ytdl:"), item.SourceURL)
-	if !strings.HasPrefix(item.RemoteMediaURL, "ytdl:") && item.SourceURL != "" {
-		dlURL = item.SourceURL
-	}
-	if p, t, err := DownloadVideoYTDLP(ctx, m.cfg, src, dlURL, tmpDir); err == nil {
+	if p, t, err := DownloadVideoYTDLP(ctx, m.cfg, src, videoPageURL(item), tmpDir); err == nil {
 		return p, t, nil
 	} else {
 		if ResolveExtractor(src) == store.ExtractorGalleryDL {
@@ -1029,7 +1015,6 @@ func (m *Manager) finalizeLocalFile(ctx context.Context, item store.Item, srcAbs
 		return store.Item{}, err
 	}
 
-	m.notifyCatalogChange()
 	return m.store.GetItem(ctx, item.ID)
 }
 
@@ -1164,17 +1149,6 @@ func (m *Manager) cleanupFiles(rc store.RejectCleanup) {
 		if err := media.RemoveRel(m.cfg.MediaDir, rel); err != nil {
 			m.logger.Warn("remove media file", "path", rel, "err", err)
 		}
-	}
-}
-
-// NotifyCatalogChanged notifies any listeners (such as connected Spatial Viewer sessions).
-func (m *Manager) NotifyCatalogChanged() {
-	m.notifyCatalogChange()
-}
-
-func (m *Manager) notifyCatalogChange() {
-	if m.onCatalogChange != nil {
-		m.onCatalogChange()
 	}
 }
 

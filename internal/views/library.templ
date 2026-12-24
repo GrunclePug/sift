@@ -14,15 +14,6 @@ templ LibraryPage(d LibraryPageData) {
 				<h1 class="text-lg font-semibold">Approved Library</h1>
 				<p class="text-xs text-mute font-mono">{ strconv.Itoa(d.Total) } approved item(s)</p>
 			</div>
-			if d.Layout.SpatialURL != "" {
-				<button
-					type="button"
-					class="btn font-mono text-xs"
-					data-copy-text={ SpatialCommand(d.Layout.SpatialURL, d.Layout.SpatialSession) }
-				>
-					Copy 3D Viewer Command
-				</button>
-			}
 		</div>
 		<form
 			method="get"
@@ -222,10 +213,10 @@ templ ItemDetailPage(d ItemDetailData) {
 						if sz := FormatBytes(d.Item.FileSize); sz != "" {
 							<div class="flex justify-between gap-2"><dt class="text-faint">Size</dt><dd>{ sz }</dd></div>
 						}
-						if d.SpatialPath != "" {
+						if d.LibraryPath != "" {
 							<div class="pt-1 border-t border-line">
 								<dt class="text-faint mb-0.5">Path</dt>
-								<dd class="break-all text-[11px] text-ink">{ d.SpatialPath }</dd>
+								<dd class="break-all text-[11px] text-ink">{ d.LibraryPath }</dd>
 							</div>
 						}
 					</dl>

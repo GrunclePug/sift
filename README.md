@@ -1,10 +1,10 @@
 # sift
 
-A self-hosted creator media archiver with an approval queue, persistent rejection memory, searchable web library, and a native Mixed-Media-Spatial-Renderer API.
+A self-hosted creator media archiver with an approval queue, persistent rejection memory, and a searchable library. It runs as a [Mixed-Media-Spatial-Renderer](https://github.com/poipoi300/Mixed-Media-Spatial-Renderer) plugin or on its own.
 
 ## Overview
 
-sift pulls content across creator channels and social feeds (YouTube videos and Shorts independently, Twitter/X images and videos, Instagram photos and reels, and generic URLs), routes every discovered item through an approval queue, and permanently remembers rejected source IDs and URLs so they are never pulled again. Approved media is organized on disk, browsable and filterable by creator, platform, type, and category in the web UI, and served directly over HTTP to [Mixed-Media-Spatial-Renderer](https://github.com/poipoi300/Mixed-Media-Spatial-Renderer) for 3D exploration. It ships as a single static Go binary with all web assets and SQL migrations embedded.
+sift pulls content across creator channels and social feeds (YouTube videos and Shorts independently, Twitter/X images and videos, Instagram photos and reels, and generic URLs), routes every discovered item through an approval queue, and permanently remembers rejected source IDs and URLs so they are never pulled again. Approved media is organized on disk, browsable and filterable by creator, platform, type, and category in the web UI. As a [Mixed-Media-Spatial-Renderer](https://github.com/poipoi300/Mixed-Media-Spatial-Renderer) plugin, sift also shows the library and the queue in the 3D viewer, where you can approve and reject items. It ships as a single static Go binary with all web assets and SQL migrations embedded.
 
 ## Features
 
@@ -14,7 +14,7 @@ sift pulls content across creator channels and social feeds (YouTube videos and 
 * **Unified side-by-side duplicate & similarity review**: exact byte duplicates auto-skip during pulls, while perceptual duplicates (and optional visually similar items from an on-demand Library scan) live in a dedicated `/duplicates` workspace showing both copies side-by-side with highlighted resolutions, **Keep Left / Keep Both / Keep Right** (`1`/`2`/`3`), and permanent **Keep Both** dismissal memory.
 * **Persistent rejection memory & chunked deny-list review**: rejecting an item deletes local files and records its canonical platform ID, normalized URL, and media fingerprint in SQLite so future pulls skip it before downloading or flag cross-posts. Browse rejected items by source/type chunk (e.g. Instagram Images) in a Review Deck with zero-disk on-demand previews and one-key **Approve to Library** (`a`).
 * **Filterable media library**: search approved items by title, description, creator, platform, content type, and multiple categories, with inline HTML5 video playback and range streaming.
-* **Mixed-Media-Spatial-Renderer API**: built-in HTTP server implementing `GET /health`, `POST /catalog/stream`, `POST /projection`, and `POST /viewport`, with server-described 3D layouts (Folders, Creator x Timeline, Grid, Sphere), live filters, and optional path-prefix mapping for shared network mounts.
+* **3D viewer plugin**: browse the library and the approval queue in Mixed-Media-Spatial-Renderer, play queued videos before approving them, and approve or reject from the right-click menu. Changes appear in the scene as they happen.
 * **Single static binary**: pure Go (`CGO_ENABLED=0`) with embedded `templ` views, vendored htmx 4.0.2, compiled Tailwind CSS, and pure-Go SQLite (`modernc.org/sqlite`) with separate reader and writer pools.
 
 ## Installation
@@ -46,20 +46,21 @@ make run
 
 Open `http://127.0.0.1:8096` to add creators, attach sources, pull content, and triage the approval queue.
 
-To browse approved media in 3D with [Mixed-Media-Spatial-Renderer](https://github.com/poipoi300/Mixed-Media-Spatial-Renderer), point `spatial_viewer` at sift's Spatial API port:
+### As a viewer plugin
+
+Build sift, then start Mixed-Media-Spatial-Renderer from its own checkout with sift as a plugin:
 
 ```sh
-spatial_viewer --api http://127.0.0.1:8766 --session-vram-budget-mib 6144
+python3 scripts/launch_viewer.py host --path-plugin /path/to/sift
 ```
+
+Add the **Sift library** source in the viewer. See [Viewer Plugin](#viewer-plugin) for what it offers.
 
 ### Configuration
 
 | Variable | Flag | Default | Description |
 | --- | --- | --- | --- |
 | `ADDR` | `-addr` | `127.0.0.1:8096` | Web UI listen address |
-| `SPATIAL_ADDR` | `-spatial-addr` | `127.0.0.1:8766` | Mixed-Media-Spatial-Renderer API listen address (`off` to disable) |
-| `SPATIAL_SESSION` | | `true` | Advertise `session_viewport` + `rootless` for zero-config startup and live catalog updates |
-| `SPATIAL_PATH_PREFIX` | | | Replaces `MEDIA_DIR` in paths sent to the Spatial Viewer (for example `/mnt/share/sift`) |
 | `DB_PATH` | `-db` | `data/sift.db` | SQLite database file path |
 | `MEDIA_DIR` | `-media-dir` | `data/media` | Root directory for staged files, approved library files, and thumbnails |
 | `SIFT_USER` | | | Optional HTTP Basic Auth username for the web UI (requires `SIFT_PASSWORD`) |
@@ -82,14 +83,15 @@ spatial_viewer --api http://127.0.0.1:8766 --session-vram-budget-mib 6144
 * **Videos and Shorts** pull metadata and cached thumbnails into `MEDIA_DIR/thumbs/` by default. Approving dispatches a background download job into `MEDIA_DIR/library/`; sources can also opt into `Stage full videos before approval` when offline video playback is preferred during triage.
 * **Rejected items** delete any staged or cached files and write a persistent entry to `rejected_sources` keyed by `(platform, source_item_id)` plus canonical URL. Future pulls skip matching entries before downloading anything, even if the creator or source is deleted and recreated.
 
-## Spatial Viewer Integration
+## Viewer Plugin
 
-sift implements the Mixed-Media-Spatial-Renderer HTTP contract on `SPATIAL_ADDR`:
+Mixed-Media-Spatial-Renderer starts sift itself and stops it on exit. Pulls and downloads run only while the viewer or a standalone sift is open.
 
-* **Rootless session mode (`SPATIAL_SESSION=true`)**: `spatial_viewer` loads the approved catalog immediately on launch without choosing folders, and receives refreshed snapshots automatically when items are approved, removed, or re-categorized in the web UI.
-* **Finite mode (`SPATIAL_SESSION=false`)**: returns a single complete snapshot per `/catalog/stream` request without session VRAM caps.
-* **In-viewer controls**: switch between `Folders (Creator / Platform / Type)`, `Creator x Timeline`, `Flat Wall Grid`, and `Sphere`; toggle folder grouping (`auto`, `creator`, `category`, `platform`, `month`, or expanded); filter by creator, platform, content type, category, or search text; and adjust cube spacing.
-* **Remote media mounts**: because `spatial_viewer` opens media from local filesystem paths, set `SPATIAL_PATH_PREFIX` when sift writes to a shared storage path that is mounted at a different location on the workstation running the viewer.
+* **One library**: both modes read `.env` and `data/` in the sift directory. Only one sift can use a library at a time. If a standalone sift is running, the plugin waits for it to close.
+* **Source**: **Sift library** shows approved media. **Show the review queue** adds what waits for review, on by default. Queued videos stream from their site until approved.
+* **Layouts and filters**: items carry `sift.creator`, `sift.platform`, `sift.type`, `sift.status`, `sift.category`, `sift.duplicate` and `sift.error`, along with their date, size and duration. The folder layout groups them by creator, platform and type.
+* **Right-click menu**: **Approve** and **Reject** for queued items, **Open source page**, and **Open in sift**. Reject never touches approved media.
+* **Web UI**: it stays available at `ADDR` for creators, sources, categories and duplicates. **Open sift** in the menu opens it.
 
 ## Development
 

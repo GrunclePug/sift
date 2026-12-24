@@ -4,7 +4,9 @@ go 1.27.4
 
 require (
 	github.com/a-h/templ v0.3.1118
+	github.com/grunclepug/rig v0.1.0
 	github.com/joho/godotenv v1.5.1
+	github.com/poipoi300/Mixed-Media-Spatial-Renderer/viewer/sdk/go v0.0.0
 	modernc.org/sqlite v1.64.0
 )
 
@@ -42,3 +44,5 @@ tool (
 	golang.org/x/vuln/cmd/govulncheck
 	honnef.co/go/tools/cmd/staticcheck
 )
+
+replace github.com/poipoi300/Mixed-Media-Spatial-Renderer/viewer/sdk/go => github.com/poipoi300/Mixed-Media-Spatial-Renderer/sdk/go v0.0.0-20261222101821-cd0286639b08

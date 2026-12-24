@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -628,4 +629,86 @@ func TestRejectedChunksAndFilteredListing(t *testing.T) {
 	if err != nil || restored.Status != StatusPending || restored.RemoteMediaURL != "https://cdn.example.com/fresh.jpg" {
 		t.Fatalf("restored item = %+v err=%v", restored, err)
 	}
+}
+
+func TestSubscribeAndPaging(t *testing.T) {
+	ctx := t.Context()
+	st, err := Open(ctx, filepath.Join(t.TempDir(), "sift.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = st.Close() }()
+	creator, err := st.CreateCreator(ctx, "Alice", "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	changes, unsubscribe := st.Subscribe()
+	changed := func() bool {
+		select {
+		case <-changes:
+			return true
+		default:
+			return false
+		}
+	}
+	var ids []int64
+	for _, name := range []string{"a", "b", "c"} {
+		item, _, err := st.InsertPendingItem(ctx, UpsertItemInput{
+			CreatorID: creator.ID, Platform: PlatformGeneric, SourceItemID: name,
+			SourceURL: "https://example.test/" + name, CanonicalURL: "https://example.test/" + name, MediaType: MediaImage,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, item.ID)
+	}
+	if !changed() || changed() {
+		t.Error("three inserts should arrive as one change")
+	}
+	for _, step := range []struct {
+		name   string
+		change func() error
+	}{
+		{"download", func() error { return st.MarkItemDownloading(ctx, ids[0], nil, false) }},
+		{"failure", func() error { return st.MarkItemFailed(ctx, ids[0], "gone") }},
+		{"reject", func() error { _, err := st.RejectItem(ctx, ids[0]); return err }},
+	} {
+		if err := step.change(); err != nil {
+			t.Fatalf("%s: %v", step.name, err)
+		}
+		if !changed() {
+			t.Errorf("%s was not announced", step.name)
+		}
+	}
+	unsubscribe()
+	if err := st.MarkItemFailed(ctx, ids[1], "gone"); err != nil {
+		t.Fatal(err)
+	}
+	if changed() {
+		t.Error("change arrived after unsubscribing")
+	}
+
+	page, _, err := st.ListItems(ctx, ItemFilter{Sort: "id", AfterID: ids[0], Limit: 1})
+	if err != nil || len(page) != 1 || page[0].ID != ids[1] {
+		t.Errorf("page after %d = %+v, %v", ids[0], page, err)
+	}
+}
+
+func TestLock(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "sift.db")
+	lock, err := Lock(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Lock("file:" + path); !errors.Is(err, ErrInUse) {
+		t.Errorf("second lock = %v, want ErrInUse", err)
+	}
+	if err := lock.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if lock, err = Lock(path); err != nil {
+		t.Fatalf("lock after release: %v", err)
+	}
+	_ = lock.Close()
 }

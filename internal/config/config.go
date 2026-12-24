@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -16,9 +17,6 @@ import (
 // Config holds validated runtime configuration for sift.
 type Config struct {
 	Addr               string
-	SpatialAddr        string
-	SpatialSession     bool
-	SpatialPathPrefix  string
 	DBPath             string
 	MediaDir           string
 	User               string
@@ -45,9 +43,6 @@ func Load(envFile string) (Config, error) {
 
 	cfg := Config{
 		Addr:               envOr("ADDR", "127.0.0.1:8096"),
-		SpatialAddr:        envOr("SPATIAL_ADDR", "127.0.0.1:8766"),
-		SpatialSession:     true,
-		SpatialPathPrefix:  strings.TrimSpace(os.Getenv("SPATIAL_PATH_PREFIX")),
 		DBPath:             envOr("DB_PATH", "data/sift.db"),
 		MediaDir:           envOr("MEDIA_DIR", "data/media"),
 		User:               strings.TrimSpace(os.Getenv("SIFT_USER")),
@@ -63,13 +58,6 @@ func Load(envFile string) (Config, error) {
 		LogLevel:           slog.LevelInfo,
 	}
 
-	if v := strings.TrimSpace(os.Getenv("SPATIAL_SESSION")); v != "" {
-		b, err := strconv.ParseBool(v)
-		if err != nil {
-			return Config{}, fmt.Errorf("parse SPATIAL_SESSION %q: %w", v, err)
-		}
-		cfg.SpatialSession = b
-	}
 	if v := strings.TrimSpace(os.Getenv("WORKERS")); v != "" {
 		n, err := strconv.Atoi(v)
 		if err != nil {
@@ -102,14 +90,6 @@ func (c *Config) Validate() error {
 		return errors.New("ADDR must not be empty")
 	}
 
-	c.SpatialAddr = strings.TrimSpace(c.SpatialAddr)
-	if strings.EqualFold(c.SpatialAddr, "off") || strings.EqualFold(c.SpatialAddr, "none") {
-		c.SpatialAddr = ""
-	}
-	if c.SpatialAddr != "" && c.SpatialAddr == c.Addr {
-		return fmt.Errorf("SPATIAL_ADDR (%s) must differ from ADDR (%s)", c.SpatialAddr, c.Addr)
-	}
-
 	c.DBPath = strings.TrimSpace(c.DBPath)
 	if c.DBPath == "" {
 		return errors.New("DB_PATH must not be empty")
@@ -135,6 +115,18 @@ func (c *Config) Validate() error {
 		return fmt.Errorf("MAX_VIDEO_HEIGHT must be >= 0 (got %d)", c.MaxVideoHeight)
 	}
 	return nil
+}
+
+// WebURL returns the address a browser on this machine opens the web UI at.
+func (c Config) WebURL() string {
+	host, port, err := net.SplitHostPort(c.Addr)
+	if err != nil {
+		return "http://" + c.Addr
+	}
+	if ip := net.ParseIP(host); host == "" || (ip != nil && ip.IsUnspecified()) {
+		host = "127.0.0.1"
+	}
+	return "http://" + net.JoinHostPort(host, port)
 }
 
 func envOr(key, fallback string) string {

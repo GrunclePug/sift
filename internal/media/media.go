@@ -62,25 +62,6 @@ func ResolveContained(mediaDir, rel string) (string, error) {
 	return joined, nil
 }
 
-// MapSpatialPath translates a stored relative path under mediaDir into the
-// filesystem path reported to Mixed-Media-Spatial-Renderer. If spatialPrefix
-// is set, it replaces mediaDir as the root prefix.
-func MapSpatialPath(mediaDir, spatialPrefix, rel string) (string, error) {
-	if _, err := ResolveContained(mediaDir, rel); err != nil {
-		return "", err
-	}
-	cleanRel := filepath.Clean(filepath.FromSlash(rel))
-	if strings.TrimSpace(spatialPrefix) != "" {
-		prefix := strings.TrimRight(spatialPrefix, "/\\")
-		return prefix + "/" + filepath.ToSlash(cleanRel), nil
-	}
-	absRoot, err := filepath.Abs(mediaDir)
-	if err != nil {
-		return "", err
-	}
-	return filepath.Join(absRoot, cleanRel), nil
-}
-
 // SafeFilename strips unsafe characters and caps filename length.
 func SafeFilename(name string) string {
 	var b strings.Builder
@@ -325,6 +306,11 @@ func isImageExt(ext string) bool {
 	default:
 		return false
 	}
+}
+
+// MimeType returns the media type of a file, by its extension.
+func MimeType(path string) string {
+	return mimeForExt(strings.ToLower(filepath.Ext(path)))
 }
 
 func mimeForExt(ext string) string {
