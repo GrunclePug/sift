@@ -203,6 +203,7 @@ func TestGalleryFilter(t *testing.T) {
 		{"100_1", page, "'tweet_id': 100, 'num': 1", "True"},
 		{"100", page, "'id': 100", "True"}, // a site that doesn't number files
 		{"clip_1", page, "'id': 'clip_1'", "True"},
+		{"clip_2", page + "#2", "'id': 'clip_2', 'num': 2", "False"}, // another post
 		{"C-a_r_1", page, "'post_shortcode': 'C-a_r', 'post_id': 7, 'num': 1", "True"},
 		{"'+exit()+'_1", page, "'num': 1", "True"},
 		{"1001", story + "1001/", "'post_shortcode': 'USER', 'media_id': '1001', 'num': 1", "True"},

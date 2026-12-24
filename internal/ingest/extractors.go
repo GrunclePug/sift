@@ -931,7 +931,8 @@ func galleryFilter(item store.Item) string {
 		for _, field := range fields {
 			id = append(id, "locals().get('"+field+"')")
 		}
-		filter += " and str(" + strings.Join(id, " or ") + ") in ('" + post + "', '" + item.SourceItemID + "')" // the ID itself can end like that
+		// Where files have no number, the post's own ID can end like one.
+		filter += " and str(" + strings.Join(id, " or ") + ") == ('" + post + "' if locals().get('num') or locals().get('index') else '" + item.SourceItemID + "')"
 	}
 	return filter
 }
