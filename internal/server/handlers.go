@@ -135,8 +135,7 @@ func (s *Server) handleApproveItem(w http.ResponseWriter, r *http.Request) {
 	retURL := safeReturnPath(r.FormValue("return_to"), "/queue")
 
 	item, err := s.manager.ApproveItem(r.Context(), id, catIDs, replaceCats)
-	if errors.Is(err, store.ErrNotFound) {
-		http.Error(w, "item not found", http.StatusNotFound)
+	if stalePage(w, r, retURL, err) {
 		return
 	}
 	if err != nil {
@@ -176,8 +175,7 @@ func (s *Server) handleReplaceItem(w http.ResponseWriter, r *http.Request) {
 	replaceCats := r.FormValue("categories_submitted") == "1" && len(catIDs) > 0
 
 	item, err := s.manager.ReplaceDuplicateItem(r.Context(), id, catIDs, replaceCats)
-	if errors.Is(err, store.ErrNotFound) {
-		http.Error(w, "item not found", http.StatusNotFound)
+	if stalePage(w, r, "/queue", err) {
 		return
 	}
 	if err != nil {
@@ -223,19 +221,19 @@ func (s *Server) handleRejectDuplicates(w http.ResponseWriter, r *http.Request) 
 		if p.LeftItem == nil {
 			continue
 		}
+		action := ""
 		switch {
-		case p.RightRejected != nil && p.LeftItem.Status != store.StatusApproved:
-			if _, err := s.manager.ResolveDuplicatePair(r.Context(), p.ID, "keep_right"); err == nil {
-				rejected++
-			}
-		case p.RightItem != nil && p.LeftItem.Status == store.StatusApproved && p.RightItem.Status != store.StatusApproved:
-			if _, err := s.manager.ResolveDuplicatePair(r.Context(), p.ID, "keep_left"); err == nil {
-				rejected++
-			}
-		case p.RightItem != nil && p.RightItem.Status == store.StatusApproved && p.LeftItem.Status != store.StatusApproved:
-			if _, err := s.manager.ResolveDuplicatePair(r.Context(), p.ID, "keep_right"); err == nil {
-				rejected++
-			}
+		case p.RightRejected != nil && p.LeftItem.Undecided():
+			action = "keep_right"
+		case p.RightItem != nil && p.LeftItem.Status == store.StatusApproved && p.RightItem.Undecided():
+			action = "keep_left"
+		case p.RightItem != nil && p.RightItem.Status == store.StatusApproved && p.LeftItem.Undecided():
+			action = "keep_right"
+		default:
+			continue
+		}
+		if _, err := s.manager.ResolveDuplicatePair(r.Context(), p.ID, action); err == nil {
+			rejected++
 		}
 	}
 	redirectWith(w, r, retURL, fmt.Sprintf("Rejected %d incoming duplicate(s) already matched in your library/rejected list", rejected), "")
@@ -250,9 +248,8 @@ func (s *Server) handleRejectItem(w http.ResponseWriter, r *http.Request) {
 	_ = r.ParseForm()
 	retURL := safeReturnPath(r.FormValue("return_to"), "/queue")
 
-	if err := s.manager.RejectItem(r.Context(), id); err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			http.Error(w, "item not found", http.StatusNotFound)
+	if err := s.manager.RejectQueued(r.Context(), id); err != nil {
+		if stalePage(w, r, retURL, err) {
 			return
 		}
 		if isHTMX(r) {
@@ -360,13 +357,13 @@ func (s *Server) handleResolveDuplicate(w http.ResponseWriter, r *http.Request) 
 	action := strings.TrimSpace(r.FormValue("action"))
 	retURL := safeReturnPath(r.FormValue("return_to"), "/duplicates")
 
+	pair, err := s.store.GetDuplicatePair(r.Context(), id)
+	if err == nil && r.PostForm.Has("seen") && r.PostForm.Get("seen") != views.PairState(pair) {
+		stalePage(w, r, retURL, ingest.ErrDecided)
+		return
+	}
 	res, err := s.manager.ResolveDuplicatePair(r.Context(), id, action)
-	if errors.Is(err, store.ErrNotFound) {
-		if isHTMX(r) {
-			w.WriteHeader(http.StatusOK)
-			return
-		}
-		redirectWith(w, r, retURL, "Pair already resolved", "")
+	if stalePage(w, r, retURL, err) {
 		return
 	}
 	if err != nil {
@@ -876,7 +873,7 @@ func (s *Server) handleRestoreRejected(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		return
 	}
-	redirectWith(w, r, retURL, "Removed from rejected list; future pulls may include it again", "")
+	redirectWith(w, r, retURL, "Removed from the rejected list. Pulls can include it again, but an older post needs a Full Rescan of its source.", "")
 }
 
 func (s *Server) handleJobs(w http.ResponseWriter, r *http.Request) {
@@ -981,17 +978,44 @@ func isHTMX(r *http.Request) bool {
 }
 
 func redirectWith(w http.ResponseWriter, r *http.Request, target, notice, errMsg string) {
-	q := url.Values{}
-	if notice != "" {
-		q.Set("notice", notice)
+	http.Redirect(w, r, withMessage(target, notice, errMsg), http.StatusSeeOther)
+}
+
+// withMessage returns target, which can have a query of its own, with the
+// message for the page to show.
+func withMessage(target, notice, errMsg string) string {
+	path, query, _ := strings.Cut(target, "?")
+	q, err := url.ParseQuery(query)
+	if err != nil {
+		q = url.Values{}
 	}
-	if errMsg != "" {
-		q.Set("error", errMsg)
+	for name, message := range map[string]string{"notice": notice, "error": errMsg} {
+		q.Del(name)
+		if message != "" {
+			q.Set(name, message)
+		}
 	}
-	if enc := q.Encode(); enc != "" {
-		target += "?" + enc
+	if len(q) > 0 {
+		path += "?" + q.Encode()
 	}
-	http.Redirect(w, r, target, http.StatusSeeOther)
+	return path
+}
+
+// stalePage answers a decision on an item that was decided or removed after
+// its page was loaded: it loads the page again and says why. It reports whether
+// err is such a case.
+func stalePage(w http.ResponseWriter, r *http.Request, retURL string, err error) bool {
+	if !errors.Is(err, ingest.ErrDecided) && !errors.Is(err, store.ErrNotFound) {
+		return false
+	}
+	const message = "Nothing was changed: this item was already decided or is being downloaded. The page is up to date now."
+	if isHTMX(r) {
+		w.Header().Set("HX-Redirect", withMessage(retURL, "", message))
+		w.WriteHeader(http.StatusConflict)
+		return true
+	}
+	redirectWith(w, r, retURL, "", message)
+	return true
 }
 
 func parseInt64(s string) int64 {

@@ -102,7 +102,7 @@ func (p *Plugin) review(ctx context.Context, keys []string, decide func(context.
 		if err != nil {
 			return nil, err
 		}
-		if item.Status != store.StatusPending && item.Status != store.StatusFailed {
+		if !item.Undecided() {
 			count("already decided")
 			continue
 		}

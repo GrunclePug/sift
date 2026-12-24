@@ -161,6 +161,11 @@ type Item struct {
 	Categories      []Category
 }
 
+// Undecided reports whether the item waits to be approved or rejected.
+func (i Item) Undecided() bool {
+	return i.Status == StatusPending || i.Status == StatusFailed
+}
+
 // RejectedSource records a rejected item so future pulls skip it permanently
 // unless explicitly restored.
 type RejectedSource struct {

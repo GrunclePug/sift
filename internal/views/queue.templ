@@ -328,6 +328,7 @@ templ QueueReviewSlide(it store.Item, categories []store.Category, active bool, 
 					type="submit"
 					data-action="reject"
 					class="btn btn-bad w-full justify-center py-2.5 text-sm font-semibold"
+					disabled?={ it.Status == store.StatusDownloading }
 				>
 					Reject (R)
 				</button>
@@ -517,6 +518,7 @@ templ QueueCard(it store.Item, categories []store.Category, focused bool) {
 					data-action="reject"
 					class="btn btn-bad w-full justify-center"
 					title="Reject and remember this link so future pulls skip it"
+					disabled?={ it.Status == store.StatusDownloading }
 				>
 					Reject (R)
 				</button>

@@ -170,6 +170,9 @@ func (m *Manager) ResolveDuplicatePair(ctx context.Context, pairID int64, action
 		_ = m.store.SetDuplicatePairStatus(ctx, pair.ID, store.DupStatusResolved)
 		return ResolveResult{NeedsRefresh: true, Message: "Cleared stale duplicate pair"}, nil
 	}
+	if pair.Status != store.DupStatusOpen {
+		return ResolveResult{}, ErrDecided
+	}
 
 	switch action {
 	case "keep_left":

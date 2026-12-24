@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	_ "embed"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -92,6 +93,7 @@ func DiscoverYTDLP(ctx context.Context, cfg config.Config, src store.Source, tar
 
 // StreamYTDLP streams entries line-by-line via yt-dlp --flat-playlist --dump-json,
 // invoking onEntry as each item arrives. Returning ErrStopDiscovery stops early cleanly.
+// A listing that broke off returns an error after its entries.
 func StreamYTDLP(ctx context.Context, cfg config.Config, src store.Source, target PullTarget, onEntry func(DiscoveredEntry) error) error {
 	if _, err := exec.LookPath(cfg.YTDLPBin); err != nil {
 		return fmt.Errorf("yt-dlp binary %q not found on PATH: %w", cfg.YTDLPBin, err)
@@ -103,7 +105,7 @@ func StreamYTDLP(ctx context.Context, cfg config.Config, src store.Source, targe
 		"--ignore-errors",
 	}
 	args = appendCookieArgs(args, cfg, src, true)
-	args = append(args, target.URL)
+	args = append(args, "--", target.URL)
 
 	cmdCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -154,17 +156,24 @@ func StreamYTDLP(ctx context.Context, cfg config.Config, src store.Source, targe
 	if callbackErr != nil {
 		return callbackErr
 	}
-	if scanErr != nil && emitted == 0 {
-		return fmt.Errorf("read yt-dlp output %s: %w", target.URL, scanErr)
+	if emitted == 0 && strings.Contains(stderr.String(), "This channel does not have a ") {
+		return nil // such as a channel without Shorts
 	}
-	if runErr != nil && emitted == 0 {
-		msg := strings.TrimSpace(stderr.String())
-		if msg == "" {
-			msg = runErr.Error()
-		}
-		return fmt.Errorf("yt-dlp discover %s: %s", target.URL, msg)
+	return listingError("yt-dlp", target.URL, scanErr, runErr, stderr.String())
+}
+
+// listingError tells whether an extractor listed everything, however much it
+// had already listed. With --flat-playlist, yt-dlp does not open the videos
+// themselves, so a private or removed one is no error.
+func listingError(tool, url string, scanErr, runErr error, stderr string) error {
+	if scanErr != nil {
+		return fmt.Errorf("read %s output %s: %w", tool, url, scanErr)
 	}
-	return nil
+	// ErrWaitDelay means the tool succeeded but left a child process behind.
+	if runErr == nil || errors.Is(runErr, exec.ErrWaitDelay) {
+		return nil
+	}
+	return fmt.Errorf("%s discover %s: %s", tool, url, firstNonEmpty(strings.TrimSpace(stderr), runErr.Error()))
 }
 
 type ytdlpJSON struct {
@@ -279,7 +288,8 @@ func DiscoverGalleryDL(ctx context.Context, cfg config.Config, src store.Source,
 // items queue and job progress updates live as pages arrive. If the target uses
 // a nested Dispatch extractor (emitting Message.Queue), it falls back to
 // --resolve-json. If streaming exits cleanly with zero items, a fast --range 1
-// resolve probe surfaces silent DataJob errors such as AuthRequired.
+// resolve probe surfaces silent DataJob errors such as AuthRequired. A listing
+// that broke off returns an error after its entries.
 func StreamGalleryDL(ctx context.Context, cfg config.Config, src store.Source, target PullTarget, onEntry func(DiscoveredEntry) error) error {
 	if _, err := exec.LookPath(cfg.GalleryDLBin); err != nil {
 		return fmt.Errorf("gallery-dl binary %q not found on PATH: %w", cfg.GalleryDLBin, err)
@@ -290,8 +300,18 @@ func StreamGalleryDL(ctx context.Context, cfg config.Config, src store.Source, t
 		"-o", "output.jsonl=true",
 		"--no-download",
 	}
+	modules, err := writeGalleryDLModules()
+	if err != nil {
+		return fmt.Errorf("prepare gallery-dl: %w", err)
+	}
+	defer func() { _ = os.RemoveAll(modules) }()
+	sources, err := json.Marshal([]any{modules, nil}) // null stands for gallery-dl's own
+	if err != nil {
+		return err
+	}
+	args = append(args, "-o", "extractor.module-sources="+string(sources))
 	args = appendCookieArgs(args, cfg, src, false)
-	args = append(args, target.URL)
+	args = append(args, "--", target.URL)
 
 	cmdCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -374,54 +394,45 @@ func StreamGalleryDL(ctx context.Context, cfg config.Config, src store.Source, t
 			sawQueue = true
 		}
 		gdlErrs = append(gdlErrs, errs...)
-		if len(entries) > 0 {
-			if !deliver(entries) && callbackErr != nil {
-				return callbackErr
-			}
-			return nil
+		if !deliver(entries) {
+			return callbackErr
 		}
 	}
 
-	if emitted > 0 {
-		return nil
-	}
 	if ctx.Err() != nil {
 		return ctx.Err()
+	}
+	if emitted > 0 {
+		if len(gdlErrs) > 0 {
+			return formatGalleryDLError(cfg, src, target.URL, gdlErrs)
+		}
+		return listingError("gallery-dl", target.URL, scanErr, runErr, stderr.String())
 	}
 
 	// If gallery-dl emitted Message.Queue without resolving children, re-run with --resolve-json.
 	if sawQueue {
 		entries, err := discoverGalleryDLResolve(ctx, cfg, src, target, false)
-		if err != nil {
-			return err
+		if !deliver(entries) {
+			return callbackErr
 		}
-		deliver(entries)
-		return callbackErr
+		return err
 	}
 
-	// gallery-dl's DataJob swallows exceptions (like AuthRequired) when output.jsonl=true.
+	// A gallery-dl that doesn't load gallerydl/sift_report_errors.py hides errors like AuthRequired here.
 	// Run a fast single-item --resolve-json probe whenever streaming exits cleanly with zero items.
 	if len(gdlErrs) == 0 && runErr == nil && extractGalleryDLErrorLine(stderr.String()) == "" {
 		entries, err := discoverGalleryDLResolve(ctx, cfg, src, target, true)
-		if err != nil {
-			return err
+		if !deliver(entries) {
+			return callbackErr
 		}
-		deliver(entries)
-		return callbackErr
+		return err
 	}
 
 	if len(gdlErrs) > 0 {
 		return formatGalleryDLError(cfg, src, target.URL, gdlErrs)
 	}
-	if scanErr != nil {
-		return fmt.Errorf("read gallery-dl output %s: %w", target.URL, scanErr)
-	}
-	if runErr != nil {
-		msg := strings.TrimSpace(stderr.String())
-		if msg == "" {
-			msg = runErr.Error()
-		}
-		return fmt.Errorf("gallery-dl discover %s: %s", target.URL, msg)
+	if err := listingError("gallery-dl", target.URL, scanErr, runErr, stderr.String()); err != nil {
+		return err
 	}
 	if errLine := extractGalleryDLErrorLine(stderr.String()); errLine != "" {
 		return fmt.Errorf("gallery-dl %s: %s", target.URL, errLine)
@@ -429,6 +440,24 @@ func StreamGalleryDL(ctx context.Context, cfg config.Config, src store.Source, t
 	return nil
 }
 
+//go:embed gallerydl/sift_report_errors.py
+var galleryDLModule []byte
+
+// writeGalleryDLModules writes the module that makes gallery-dl report broken
+// off listings to a new folder, since gallery-dl loads every module in one.
+func writeGalleryDLModules() (string, error) {
+	dir, err := os.MkdirTemp("", "sift-gallery-dl-*")
+	if err != nil {
+		return "", err
+	}
+	if err := os.WriteFile(filepath.Join(dir, "sift_report_errors.py"), galleryDLModule, 0o600); err != nil {
+		_ = os.RemoveAll(dir)
+		return "", err
+	}
+	return dir, nil
+}
+
+// discoverGalleryDLResolve returns what it found along with any error.
 func discoverGalleryDLResolve(ctx context.Context, cfg config.Config, src store.Source, target PullTarget, probeOnly bool) ([]DiscoveredEntry, error) {
 	args := []string{
 		"--resolve-json",
@@ -441,7 +470,7 @@ func discoverGalleryDLResolve(ctx context.Context, cfg config.Config, src store.
 		args = append(args, "-o", "extractor.instagram.include=posts,reels")
 	}
 	args = appendCookieArgs(args, cfg, src, false)
-	args = append(args, target.URL)
+	args = append(args, "--", target.URL)
 
 	cmd := exec.CommandContext(ctx, cfg.GalleryDLBin, args...)
 	var stdout, stderr bytes.Buffer
@@ -450,17 +479,13 @@ func discoverGalleryDLResolve(ctx context.Context, cfg config.Config, src store.
 
 	runErr := cmd.Run()
 	entries, gdlErrs, _ := parseGalleryDLOutputWithHint(stdout.Bytes(), src.Platform, target.URL, target.MediaTypeHint)
+	if len(gdlErrs) > 0 {
+		return entries, formatGalleryDLError(cfg, src, target.URL, gdlErrs)
+	}
+	if err := listingError("gallery-dl", target.URL, nil, runErr, stderr.String()); err != nil {
+		return entries, err
+	}
 	if len(entries) == 0 {
-		if len(gdlErrs) > 0 {
-			return nil, formatGalleryDLError(cfg, src, target.URL, gdlErrs)
-		}
-		if runErr != nil {
-			msg := strings.TrimSpace(stderr.String())
-			if msg == "" {
-				msg = runErr.Error()
-			}
-			return nil, fmt.Errorf("gallery-dl discover %s: %s", target.URL, msg)
-		}
 		if errLine := extractGalleryDLErrorLine(stderr.String()); errLine != "" {
 			return nil, fmt.Errorf("gallery-dl %s: %s", target.URL, errLine)
 		}
@@ -823,7 +848,7 @@ func DownloadVideoYTDLP(ctx context.Context, cfg config.Config, src store.Source
 		args = append(args, "-f", fmt.Sprintf("bestvideo[height<=%d]+bestaudio/best[height<=%d]/best", maxHeight, maxHeight))
 	}
 	args = appendCookieArgs(args, cfg, src, true)
-	args = append(args, targetURL)
+	args = append(args, "--", targetURL)
 
 	cmd := exec.CommandContext(ctx, cfg.YTDLPBin, args...)
 	var out bytes.Buffer
@@ -845,7 +870,7 @@ func DownloadMediaGalleryDL(ctx context.Context, cfg config.Config, src store.So
 	}
 	args := []string{"-D", tempDir}
 	args = appendCookieArgs(args, cfg, src, false)
-	args = append(args, targetURL)
+	args = append(args, "--", targetURL)
 
 	cmd := exec.CommandContext(ctx, cfg.GalleryDLBin, args...)
 	var out bytes.Buffer

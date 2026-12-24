@@ -206,6 +206,7 @@ templ DuplicatePairSlide(p store.DuplicatePair, active bool, returnURL string) {
 					>
 						<input type="hidden" name="action" value="keep_left"/>
 						<input type="hidden" name="return_to" value={ returnURL }/>
+						<input type="hidden" name="seen" value={ PairState(p) }/>
 						<button type="submit" data-action="keep-left" class="btn btn-good w-full justify-center py-2.5 text-sm font-semibold">
 							if p.RightItem != nil {
 								Keep Left · { FormatResolutionPretty(p.LeftItem.Width, p.LeftItem.Height) } (1)
@@ -224,6 +225,7 @@ templ DuplicatePairSlide(p store.DuplicatePair, active bool, returnURL string) {
 						>
 							<input type="hidden" name="action" value="keep_both"/>
 							<input type="hidden" name="return_to" value={ returnURL }/>
+							<input type="hidden" name="seen" value={ PairState(p) }/>
 							<button type="submit" data-action="keep-both" class="btn btn-primary w-full sm:w-auto justify-center px-5 py-2.5 text-sm font-semibold whitespace-nowrap">
 								Keep Both (2)
 							</button>
@@ -240,6 +242,7 @@ templ DuplicatePairSlide(p store.DuplicatePair, active bool, returnURL string) {
 					>
 						<input type="hidden" name="action" value="keep_right"/>
 						<input type="hidden" name="return_to" value={ returnURL }/>
+						<input type="hidden" name="seen" value={ PairState(p) }/>
 						if p.RightItem != nil {
 							<button type="submit" data-action="keep-right" class="btn btn-good w-full justify-center py-2.5 text-sm font-semibold">
 								Keep Right · { FormatResolutionPretty(p.RightItem.Width, p.RightItem.Height) } (3)
@@ -262,6 +265,7 @@ templ DuplicatePairSlide(p store.DuplicatePair, active bool, returnURL string) {
 						>
 							<input type="hidden" name="action" value="reject_both"/>
 							<input type="hidden" name="return_to" value={ returnURL }/>
+							<input type="hidden" name="seen" value={ PairState(p) }/>
 							<button type="submit" data-action="reject-both" class="btn btn-bad text-xs">
 								Reject Both (R)
 							</button>

@@ -124,3 +124,29 @@ printf clip > "$(dirname "$out")/clip.mp4"
 		t.Errorf("a source that was not being pulled has error %q", src.LastError)
 	}
 }
+
+// A sift that was killed leaves its work folders behind.
+func TestLeftoverTempFiles(t *testing.T) {
+	dir := t.TempDir()
+	tmp := filepath.Join(dir, "media", "tmp")
+	leftover, other := filepath.Join(tmp, "sift-approve-1", "clip.mp4.part"), filepath.Join(tmp, "mine.txt")
+	if err := os.MkdirAll(filepath.Dir(leftover), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{leftover, other} {
+		if err := os.WriteFile(path, []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	a := must[*App](t)(Open(t.Context(), config.Config{
+		Addr: "127.0.0.1:0", DBPath: filepath.Join(dir, "sift.db"), MediaDir: filepath.Join(dir, "media"),
+		Workers: 1, YTDLPBin: "false", GalleryDLBin: "false", CookiesFromBrowser: "none",
+	}, "test", slog.New(slog.NewTextHandler(io.Discard, nil))))
+	defer func() { _ = a.Close(t.Context()) }()
+	if _, err := os.Stat(filepath.Dir(leftover)); !os.IsNotExist(err) {
+		t.Errorf("the leftover folder is still there: %v", err)
+	}
+	if _, err := os.Stat(other); err != nil {
+		t.Errorf("a file that isn't sift's is gone: %v", err)
+	}
+}

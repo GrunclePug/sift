@@ -121,7 +121,9 @@ templ JobsTable(jobs []store.Job) {
 							<td class="px-3 py-2 font-mono text-faint">#{ strconv.FormatInt(j.ID, 10) }</td>
 							<td class="px-3 py-2 font-mono"><span class="badge">{ j.Kind }</span></td>
 							<td class="px-3 py-2 font-mono">
-								if j.Status == store.JobCompleted {
+								if j.Status == store.JobCompleted && j.ErrorMessage != "" {
+									<span class="badge text-warn border-warn/60">incomplete</span>
+								} else if j.Status == store.JobCompleted {
 									<span class="badge text-good border-good/60">{ j.Status }</span>
 								} else if j.Status == store.JobFailed {
 									<span class="badge text-bad border-bad/60">{ j.Status }</span>

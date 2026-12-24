@@ -440,7 +440,7 @@ func (m *Manager) RejectQueued(ctx context.Context, itemID int64) error {
 	if err != nil {
 		return err
 	}
-	if item.Status != store.StatusPending && item.Status != store.StatusFailed {
+	if !item.Undecided() {
 		return ErrDecided
 	}
 	return m.RejectItem(ctx, itemID)
@@ -545,6 +545,23 @@ func (m *Manager) incrementalStopLimit() int {
 	return defaultIncrementalStopPosts
 }
 
+// failedPosts counts the posts that a pull found but could not save.
+type failedPosts struct {
+	count int
+	first string
+}
+
+func (f *failedPosts) add(entry DiscoveredEntry, err error) {
+	f.count++
+	if f.first == "" {
+		f.first = fmt.Sprintf("%s: %v", entry.SourceURL, err)
+	}
+}
+
+func (f *failedPosts) String() string {
+	return fmt.Sprintf("%d item(s) could not be saved, the first being %s", f.count, f.first)
+}
+
 func (m *Manager) runPullSource(ctx context.Context, jobID, sourceID int64, fullRescan bool) {
 	src, err := m.store.GetSource(ctx, sourceID)
 	if err != nil {
@@ -573,6 +590,7 @@ func (m *Manager) runPullSource(ctx context.Context, jobID, sourceID int64, full
 		downloaded          int
 		stoppedEarlyTargets int
 		errs                []string
+		failed              failedPosts
 		addedThisJob        = make(map[string]bool)
 		lastProgress        = time.Now()
 	)
@@ -602,6 +620,7 @@ func (m *Manager) runPullSource(ctx context.Context, jobID, sourceID int64, full
 			res, inErr := m.ingestDiscovered(ctx, src, entry)
 			if inErr != nil {
 				m.logger.Warn("ingest entry failed", "source_id", sourceID, "item", entry.SourceItemID, "err", inErr)
+				failed.add(entry, inErr)
 				return nil
 			}
 			if res.skipped {
@@ -663,18 +682,30 @@ func (m *Manager) runPullSource(ctx context.Context, jobID, sourceID int64, full
 		}
 	}
 
+	next := "The next pull checks every post again."
+	sourceErr := strings.Join(errs, "; ")
+	if failed.count > 0 {
+		errs = append(errs, failed.String())
+		if sourceErr == "" && src.LastError != "" {
+			// This was already the second try. Without a limit, one broken post
+			// would make every pull a full one.
+			next = "Full Rescan tries the missing posts again."
+		} else {
+			sourceErr = strings.Join(errs, "; ")
+		}
+	}
+	_ = m.store.MarkSourcePulled(ctx, sourceID, sourceErr)
 	errSummary := strings.Join(errs, "; ")
-	_ = m.store.MarkSourcePulled(ctx, sourceID, errSummary)
 	if len(errs) > 0 && discovered == 0 && skipped == 0 {
 		_ = m.store.FinishJob(ctx, jobID, store.JobFailed, discovered, skipped, downloaded, "Pull failed", errSummary)
 		return
 	}
 	msg := fmt.Sprintf("Pull finished: %d queued, %d skipped, %d staged", discovered, skipped, downloaded)
-	if stoppedEarlyTargets > 0 {
+	switch {
+	case errSummary != "":
+		msg = fmt.Sprintf("Pull incomplete: %d queued, %d skipped, %d staged. %s", discovered, skipped, downloaded, next)
+	case stoppedEarlyTargets > 0:
 		msg += " (caught up)"
-	}
-	if errSummary != "" {
-		msg += " (partial errors)"
 	}
 	_ = m.store.FinishJob(ctx, jobID, store.JobCompleted, discovered, skipped, downloaded, msg, errSummary)
 }
@@ -711,6 +742,7 @@ func (m *Manager) runPullSingleURL(ctx context.Context, task workerTask) {
 
 	discovered, skipped, downloaded := 0, 0, 0
 	var errs []string
+	var failed failedPosts
 	lastProgress := time.Now()
 	onEntry := func(entry DiscoveredEntry) error {
 		if ctx.Err() != nil {
@@ -719,6 +751,7 @@ func (m *Manager) runPullSingleURL(ctx context.Context, task workerTask) {
 		res, inErr := m.ingestDiscovered(ctx, syntheticSrc, entry)
 		if inErr != nil {
 			m.logger.Warn("ingest single url entry", "url", norm, "err", inErr)
+			failed.add(entry, inErr)
 			return nil
 		}
 		if res.skipped {
@@ -758,13 +791,20 @@ func (m *Manager) runPullSingleURL(ctx context.Context, task workerTask) {
 		_ = m.store.FinishJob(ctx, task.jobID, store.JobCancelled, discovered, skipped, downloaded, "Cancelled", ctx.Err().Error())
 		return
 	}
+	if failed.count > 0 {
+		errs = append(errs, failed.String())
+	}
 	errSummary := strings.Join(errs, "; ")
 	if len(errs) > 0 && discovered == 0 && skipped == 0 {
 		_ = m.store.FinishJob(ctx, task.jobID, store.JobFailed, 0, 0, 0, "URL pull failed", errSummary)
 		return
 	}
+	outcome := "finished"
+	if errSummary != "" {
+		outcome = "incomplete"
+	}
 	_ = m.store.FinishJob(ctx, task.jobID, store.JobCompleted, discovered, skipped, downloaded,
-		fmt.Sprintf("URL pull finished: %d queued, %d skipped, %d staged", discovered, skipped, downloaded), errSummary)
+		fmt.Sprintf("URL pull %s: %d queued, %d skipped, %d staged", outcome, discovered, skipped, downloaded), errSummary)
 }
 
 // ingestDiscovered applies rejection memory and the hybrid staging model:
@@ -967,10 +1007,7 @@ func (m *Manager) freshMediaURL(ctx context.Context, src store.Source, item stor
 	if ResolveExtractor(src) != store.ExtractorGalleryDL || item.SourceURL == "" {
 		return ""
 	}
-	entries, err := DiscoverGalleryDL(ctx, m.cfg, src, PullTarget{URL: item.SourceURL})
-	if err != nil {
-		return ""
-	}
+	entries, _ := DiscoverGalleryDL(ctx, m.cfg, src, PullTarget{URL: item.SourceURL})
 	for _, e := range entries {
 		if e.SourceItemID == item.SourceItemID && !strings.HasPrefix(e.RemoteMediaURL, "ytdl:") {
 			return e.RemoteMediaURL

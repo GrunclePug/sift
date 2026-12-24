@@ -546,7 +546,25 @@
     }
   });
 
+  // htmx leaves the page as it is when an action fails, so say what went wrong.
+  function showActionError(message) {
+    var box = document.getElementById("action-error");
+    box.textContent = message;
+    box.classList.toggle("hidden", !message);
+  }
+
+  document.addEventListener("htmx:response:error", function (ev) {
+    var ctx = ev.detail.ctx;
+    if (ctx.response.headers.get("HX-Redirect")) return;
+    showActionError(ctx.text.trim() || "sift answered with error " + ctx.response.status + ".");
+  });
+
+  document.addEventListener("htmx:error", function (ev) {
+    if (ev.detail.ctx) showActionError("The action failed: " + ev.detail.error.message);
+  });
+
   document.addEventListener("htmx:before:request", function (ev) {
+    showActionError("");
     var slide = ev.detail.ctx.sourceElement.closest(".review-slide");
     if (!slide) return;
     slide.setAttribute("data-submitting", "1");

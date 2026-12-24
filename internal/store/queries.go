@@ -316,14 +316,21 @@ func (s *Store) UpdateSource(ctx context.Context, src Source) error {
 	if src.Extractor == "" {
 		src.Extractor = ExtractorAuto
 	}
+	// Pulls stop at posts sift already has, so posts that the new settings let in
+	// need a pull like the first one.
 	res, err := s.write.ExecContext(ctx, `
 		UPDATE sources SET
+			last_pulled_at = CASE
+				WHEN input_url <> ? OR include_videos < ? OR include_shorts < ? OR include_images < ? THEN ''
+				ELSE last_pulled_at
+			END,
 			platform = ?, label = ?, input_url = ?,
 			include_videos = ?, include_shorts = ?, include_images = ?,
 			stage_videos = ?, max_video_height = ?,
 			cookies_from_browser = ?, cookies_file = ?, extractor = ?, enabled = ?,
 			updated_at = ?
 		WHERE id = ?`,
+		src.InputURL, boolToInt(src.IncludeVideos), boolToInt(src.IncludeShorts), boolToInt(src.IncludeImages),
 		src.Platform, strings.TrimSpace(src.Label), src.InputURL,
 		boolToInt(src.IncludeVideos), boolToInt(src.IncludeShorts), boolToInt(src.IncludeImages),
 		boolToInt(src.StageVideos), src.MaxVideoHeight,
