@@ -138,7 +138,7 @@ func fileKey(address string) string {
 
 // oldIDs returns the other IDs that the entry can be saved with. 0.11.2 had none
 // with a site, and 0.11.4 named some sites in another way. All files that a site
-// doesn't number had the ID of their post until 0.11.5, and a post's only file
+// doesn't number had the ID of their post until 0.11.6, and a post's only file
 // still has. The post may have had more of them before.
 func (e DiscoveredEntry) oldIDs() []string {
 	if e.Site == "" {

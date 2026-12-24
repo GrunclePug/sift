@@ -146,7 +146,7 @@ case $page in *.mp4*) page=${page%%\?*} && printf '\0file /files/%s' "${page##*/
 	}
 }
 
-// Until 0.11.5, only the first file of such a post was queued, with the ID of the
+// Until 0.11.6, only the first file of such a post was queued, with the ID of the
 // post. It stays known, and the others are queued now. The items are from 0.11.2.
 func TestUpgradeFilesWithOneID(t *testing.T) {
 	const site = "UPDATE items SET source_item_id = 'old ' || source_item_id WHERE source_id IS NULL; UPDATE rejected_sources SET source_item_id = 'old ' || source_item_id WHERE source_id IS NULL;"
