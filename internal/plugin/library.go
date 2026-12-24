@@ -182,6 +182,7 @@ func (p *panel) itemsPage(ctx context.Context, at int) ([]widget, error) {
 	if err != nil {
 		return nil, err
 	}
+	p.form = pageItems + " " + names(p.editing)
 	with := make(map[int64]int)
 	var states []string
 	count := make(map[string]int)
@@ -220,6 +221,7 @@ func (p *panel) itemsPage(ctx context.Context, at int) ([]widget, error) {
 	page = append(page, divider())
 	if saved := count[whereSaved]; saved > 0 {
 		page = append(page,
+			widget{Kind: "hidden", Name: "seen", Value: savedNames(items)},
 			toggle("remember", "Move to Rejected, so pulls skip it", true),
 			button("Delete from the library", "delete-items").confirm("Delete "+plural(saved, "file")+"?"),
 		)
@@ -241,11 +243,26 @@ func (p *panel) categorize(ctx context.Context, category int64, on bool) (outcom
 	return outcome{}, p.lib.Store.CategorizeItems(ctx, ids, category, on)
 }
 
+// savedNames names the approved ones of items, so that only what the user saw
+// is deleted.
+func savedNames(items []store.Item) string {
+	var ids []int64
+	for _, item := range items {
+		if item.Status == store.StatusApproved {
+			ids = append(ids, item.ID)
+		}
+	}
+	return names(ids)
+}
+
 // deleteItems deletes the approved ones. Others are for the review.
 func (p *panel) deleteItems(ctx context.Context, form form) (outcome, error) {
 	items, err := p.items(ctx)
 	if err != nil {
 		return outcome{}, err
+	}
+	if savedNames(items) != form["seen"] {
+		return outcome{}, errors.New("these are other items now; have another look")
 	}
 	deleted := 0
 	for _, item := range items {

@@ -3,6 +3,7 @@ package plugin
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strconv"
 	"strings"
@@ -93,13 +94,18 @@ func (p *panel) allDuplicatesPage(ctx context.Context, id int64) ([]widget, erro
 
 // queuedCopies counts the queued items that are copies, and names them, so that
 // only what the user saw is rejected.
-func (p *panel) queuedCopies(ctx context.Context) (n int, names string, err error) {
+func (p *panel) queuedCopies(ctx context.Context) (n int, seen string, err error) {
 	incoming, err := p.lib.Manager.IncomingDuplicates(ctx, 0)
-	var ids []string
+	var ids []int64
 	for _, in := range incoming {
-		ids = append(ids, strconv.FormatInt(in.ItemID, 10))
+		ids = append(ids, in.ItemID)
 	}
-	return len(ids), strings.Join(ids, " "), err
+	return len(ids), names(ids), err
+}
+
+// names makes one text of ids, to compare what a page showed with what is there.
+func names(ids []int64) string {
+	return strings.Trim(fmt.Sprint(ids), "[]")
 }
 
 func scan() []widget {

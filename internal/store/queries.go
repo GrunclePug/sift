@@ -7,6 +7,9 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+
+	"modernc.org/sqlite"
+	sqlite3 "modernc.org/sqlite/lib"
 )
 
 // Counts returns high-level entity and queue counters.
@@ -476,7 +479,7 @@ func (s *Store) CreateCategory(ctx context.Context, name, color string) (Categor
 		name, slug, color, now,
 	)
 	if err != nil {
-		return Category{}, fmt.Errorf("insert category: %w", err)
+		return Category{}, categoryError("insert category", err)
 	}
 	id, err := res.LastInsertId()
 	if err != nil {
@@ -501,12 +504,21 @@ func (s *Store) UpdateCategory(ctx context.Context, id int64, name, color string
 		name, slug, sanitizeColor(color), id,
 	)
 	if err != nil {
-		return fmt.Errorf("update category: %w", err)
+		return categoryError("update category", err)
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
 		return ErrNotFound
 	}
 	return nil
+}
+
+// categoryError says in plain words that a name is taken.
+func categoryError(doing string, err error) error {
+	var dbErr *sqlite.Error
+	if errors.As(err, &dbErr) && dbErr.Code() == sqlite3.SQLITE_CONSTRAINT_UNIQUE {
+		return errors.New("there is already a category with this name")
+	}
+	return fmt.Errorf("%s: %w", doing, err)
 }
 
 // DeleteCategory removes a category and its item/creator associations.
@@ -733,6 +745,8 @@ func (s *Store) ListItems(ctx context.Context, f ItemFilter) ([]Item, int, error
 		orderBy = ` ORDER BY i.fetched_at DESC, i.id DESC`
 	case "id":
 		orderBy = ` ORDER BY i.id ASC`
+	case "tried": // the longest ago first
+		orderBy = ` ORDER BY i.decided_at ASC, i.id ASC`
 	}
 
 	querySQL := `

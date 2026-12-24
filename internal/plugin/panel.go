@@ -25,6 +25,7 @@ type panel struct {
 	// A page can set these.
 	front []ref  // the items it wants in front in the viewer
 	at    string // its name, if not the one it was asked by
+	form  string // what its fields are about, if other pages have them too
 	busy  bool   // it changes soon
 }
 
@@ -43,6 +44,9 @@ type form map[string]string
 type panelView struct {
 	Page    string   `json:"page"`
 	Widgets []widget `json:"widgets"`
+	// Form names what the fields are about, so that the panel keeps what was
+	// typed on the way to a page with the same. Without it, that is the page.
+	Form string `json:"form,omitempty"`
 	// Busy asks the panel to refresh soon, because something is running.
 	Busy bool `json:"busy"`
 	// Notice tells how a button's work went.
@@ -146,7 +150,7 @@ func (p *panel) answer(ctx context.Context, in panelRequest) (panelView, error) 
 	view.Widgets, err = p.page(ctx, view.Page)
 	if errors.Is(err, store.ErrNotFound) {
 		// It was deleted, or the panel is from another version.
-		view.Page, p.front, p.at = tabOf(view.Page), nil, ""
+		view.Page, p.front, p.at, p.form = tabOf(view.Page), nil, "", ""
 		view.Widgets, err = p.page(ctx, view.Page)
 	}
 	if err != nil {
@@ -155,6 +159,7 @@ func (p *panel) answer(ctx context.Context, in panelRequest) (panelView, error) 
 	if p.at != "" {
 		view.Page = p.at
 	}
+	view.Form = p.form
 	p.scene.show(p.lib, p.front)
 	pairs, err := p.lib.Store.DuplicatePairCounts(ctx)
 	if err != nil {
@@ -172,7 +177,7 @@ func (p *panel) answer(ctx context.Context, in panelRequest) (panelView, error) 
 
 const (
 	pageReview        = "review"
-	pageKinds         = "kinds"
+	pageKinds         = "kinds"          // kinds/failed has failed downloads
 	pageDuplicates    = "duplicates"     // duplicates/ID of a pair
 	pageAllDuplicates = "all-duplicates" // all-duplicates/ID of a pair
 	pageRejected      = "rejected"       // rejected/copies has copies of others too
@@ -268,7 +273,7 @@ func (p *panel) page(ctx context.Context, name string) ([]widget, error) {
 	case pageReview:
 		return p.reviewPage(ctx)
 	case pageKinds:
-		return p.kindsPage(ctx)
+		return p.kindsPage(ctx, word(name, 1))
 	case pageDuplicates:
 		return p.duplicatesPage(ctx, id)
 	case pageAllDuplicates:
@@ -314,8 +319,7 @@ func (p *panel) press(ctx context.Context, in panelRequest) (outcome, error) {
 	case "pull-all":
 		return p.pullAll(ctx)
 	case "approve-kind":
-		n, _ := strconv.Atoi(word(in.Do, 4))
-		return p.approveKind(ctx, word(in.Do, 1), word(in.Do, 2), word(in.Do, 3), n)
+		return p.approveKind(ctx, word(in.Do, 1), word(in.Do, 2), word(in.Do, 3), in.Form)
 	case "pull-link":
 		return p.pullLink(ctx, id, in.Form)
 	case "keep_left", "keep_right", "keep_both", "reject_both":

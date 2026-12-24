@@ -181,19 +181,10 @@ func TestDuplicatesInViewer(t *testing.T) {
 		t.Errorf("the panel leads to %+v, want x = %v", look, want)
 	}
 
-	seen := func(view panelView) form {
-		for _, w := range view.Widgets {
-			if w.Name == "seen" {
-				return form{"seen": w.Value}
-			}
-		}
-		t.Fatal("the page does not say what it shows")
-		return nil
-	}
 	if view := h.press("duplicates/1", "keep_left/1", form{"seen": "something else"}); !view.Failed || view.Page != "duplicates/1" {
 		t.Errorf("deciding on an outdated page: %q on %s", view.Notice, view.Page)
 	}
-	second := h.press("duplicates/1", "keep_left/1", seen(page))
+	second := h.press("duplicates/1", "keep_left/1", h.seen(page))
 	if second.Failed || second.Page != "duplicates/2" || !strings.Contains(says(second), "1 of 1") {
 		t.Errorf("after keeping one: %q\n%s", second.Notice, says(second))
 	}
@@ -201,7 +192,7 @@ func TestDuplicatesInViewer(t *testing.T) {
 	if !slices.Equal(update.Removals, []string{key(1)}) || len(update.Items) != 3 {
 		t.Errorf("update after deciding = %+v", update)
 	}
-	if view := h.press("duplicates/2", "keep_both/2", seen(second)); view.Page != pageDuplicates || !strings.Contains(says(view), "No duplicates wait") {
+	if view := h.press("duplicates/2", "keep_both/2", h.seen(second)); view.Page != pageDuplicates || !strings.Contains(says(view), "No duplicates wait") {
 		t.Errorf("after the last pair: %s\n%s", view.Page, says(view))
 	}
 	if update := h.nextItems(); len(update) != 2 || update[key(2)].Facets[facetPlace] != nil {
@@ -251,21 +242,11 @@ func TestCopiesInPanel(t *testing.T) {
 		t.Errorf("an image whose download failed = %+v", item)
 	}
 
-	seen := func(view panelView) form {
-		t.Helper()
-		for _, w := range view.Widgets {
-			if w.Name == "seen" {
-				return form{"seen": w.Value}
-			}
-		}
-		t.Fatalf("no pair on %s:\n%s", view.Page, says(view))
-		return nil
-	}
 	page := h.expect("duplicates/1", "", nil, "duplicates/1", "Its file is missing.")
-	h.refuse("duplicates/1", "keep_left/1", seen(page), "file of the copy to keep is missing")
+	h.refuse("duplicates/1", "keep_left/1", h.seen(page), "file of the copy to keep is missing")
 	h.expect("all-duplicates/1", "", nil, "all-duplicates/1", "Reject the queued copies (1)")
 	h.refuse("all-duplicates/1", "reject-copies", form{"seen": "1 2"}, "other copies now")
-	if view := h.press("all-duplicates/1", "reject-copies", seen(h.press("all-duplicates/1", "", nil))); view.Notice != "Rejected 1 queued item" || strings.Contains(says(view), "queued copies") {
+	if view := h.press("all-duplicates/1", "reject-copies", h.seen(h.press("all-duplicates/1", "", nil))); view.Notice != "Rejected 1 queued item" || strings.Contains(says(view), "queued copies") {
 		t.Errorf("after rejecting queued copies: %q\n%s", view.Notice, says(view))
 	}
 	for path, there := range map[string]bool{kept: true, staged: false} {

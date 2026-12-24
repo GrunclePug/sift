@@ -45,11 +45,16 @@ func TestManageLibrary(t *testing.T) {
 	h.refuse(pageLibrary, "add-category", form{"name": " "}, "name is required")
 	h.expect(pageLibrary, "add-category", form{"name": "Clips"}, pageLibrary, "Clips")
 	h.expect(pageLibrary, "add-category", form{"name": "Art"}, pageLibrary, "Art")
+	h.refuse(pageLibrary, "add-category", form{"name": "art"}, "already a category with this name")
+	h.refuse("category/1", "rename-category/1", form{"name": "Art"}, "already a category with this name")
 	h.expect("category/1", "rename-category/1", form{"name": "Short clips"}, pageLibrary, "Short clips")
 
 	// Turning a category on gives it to all, also when some have it already.
 	h.editItems(savedKey)
 	page := h.expect(pageItems, "", nil, pageItems, "The saved")
+	if more := h.press(pageItems+"/1", "", nil); page.Form != "items 1" || more.Form != page.Form {
+		t.Errorf("the pages about an item have the forms %q and %q", page.Form, more.Form)
+	}
 	for _, want := range []string{"Alice, in the library", "Twitter / X", "4x3"} {
 		if !strings.Contains(says(page), strings.ReplaceAll(want, " / ", "/")) {
 			t.Errorf("the page of an item lacks %q:\n%s", want, says(page))
@@ -70,14 +75,20 @@ func TestManageLibrary(t *testing.T) {
 	h.expect("defaults/1", "default-category/1/1/1", nil, "defaults/1", "Art on")
 	h.expect("defaults/1", "default-category/1/2/0", nil, "defaults/1", "Short clips on")
 
-	// Deleting takes the files of what is in the library and nothing else.
+	// Deleting takes the files of what is in the library and nothing else, and
+	// only while that is what the page showed.
 	h.editItems(savedKey, queuedKey)
-	if view := h.expect(pageItems, "delete-items", form{"remember": "1"}, pageLibrary, ""); view.Notice != "Deleted 1 item" {
+	one := h.seen(h.press(pageItems, "", nil))
+	h.editItems(savedKey, queuedKey, otherKey)
+	h.refuse(pageItems, "delete-items", one, "other items now")
+	h.editItems(savedKey, queuedKey)
+	one["remember"] = "1"
+	if view := h.expect(pageItems, "delete-items", one, pageLibrary, ""); view.Notice != "Deleted 1 item" {
 		t.Errorf("notice = %q", view.Notice)
 	}
 	h.expect(pageItems, "", nil, pageItems, "The queued")
 	h.editItems(otherKey)
-	h.expect(pageItems, "delete-items", nil, pageLibrary, "")
+	h.expect(pageItems, "delete-items", h.seen(h.press(pageItems, "", nil)), pageLibrary, "")
 	for _, path := range []string{saved, other} {
 		if _, err := os.Stat(path); !os.IsNotExist(err) {
 			t.Errorf("%s is still there: %v", path, err)
@@ -118,16 +129,17 @@ func TestApproveByKind(t *testing.T) {
 		}
 	})
 	h := startPlugin(t, l.cfg)
-	page := h.expect(pageKinds, "", nil, pageKinds, "X Videos (1)")
+	h.expect(pageKinds+"/failed", "", nil, pageKinds+"/failed", "X Videos (1)")
+	page := h.expect(pageKinds, "", nil, pageKinds, "Failed downloads")
 	images, ok := find(page, "X Images (2)")
-	if !ok || images.Do != "approve-kind/pending/twitter/image/2" || images.Confirm != "Approve 2 items?" {
+	if !ok || images.Do != "approve-kind/pending/twitter/image" || images.Confirm != "Approve 2 items?" {
 		t.Fatalf("the images are not offered without their copies:\n%s", says(page))
 	}
-	// What came after the page was drawn waits for the next look at it.
-	if view := h.press(pageKinds, "approve-kind/pending/twitter/image/1", nil); view.Notice != "Approved 1 item" || !strings.Contains(says(view), "X Images (1)") {
-		t.Errorf("after approving one: %q\n%s", view.Notice, says(view))
+	// Only what the page was about counts, and only while it may be approved.
+	if view := h.press(pageKinds, images.Do, form{"twitter/image": "1 3"}); view.Notice != "Approved 1 of 2 items" || !strings.Contains(says(view), "X Images (1)") {
+		t.Errorf("after approving one and a copy: %q\n%s", view.Notice, says(view))
 	}
-	if view := h.press(pageKinds, images.Do, nil); view.Notice != "Approved 1 item" || strings.Contains(says(view), "Images") {
+	if view := h.press(pageKinds, images.Do, form{"twitter/image": "2"}); view.Notice != "Approved 1 item" || strings.Contains(says(view), "Images") {
 		t.Errorf("after approving the rest: %q\n%s", view.Notice, says(view))
 	}
 	h.expect(pageReview, "", nil, pageReview, "Library 2")

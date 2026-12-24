@@ -46,6 +46,7 @@ const ROOT: NodeId = 1;
 #[serde(crate = "spatial_viewer_sdk::json::serde", default)]
 struct View {
     page: String,
+    form: String,
     widgets: Vec<Widget>,
     busy: bool,
     notice: String,
@@ -54,6 +55,15 @@ struct View {
 }
 
 impl View {
+    /// What the fields are about.
+    fn form(&self) -> &str {
+        if self.form.is_empty() {
+            &self.page
+        } else {
+            &self.form
+        }
+    }
+
     /// The hidden values, which tell sift what the user saw.
     fn facts(&self) -> Vec<&str> {
         let hidden = self.widgets.iter().filter(|w| w.kind == "hidden");
@@ -260,6 +270,8 @@ impl Panel {
                 if moved {
                     self.since_moved = -TICK;
                     self.arranged = false;
+                }
+                if old.is_none_or(|old| old.form() != view.form()) {
                     self.edits.clear();
                 } else if view.saved {
                     let sent = &self.sent;
@@ -742,6 +754,22 @@ mod tests {
             &json!({"page": "creators", "widgets": []}),
         );
         assert!(panel.edits.is_empty());
+    }
+
+    #[test]
+    fn keeps_the_form_on_the_way_to_its_other_pages() {
+        let view = |page: &str, form: &str| {
+            let remember =
+                json!({"kind": "toggle", "name": "remember", "text": "Remember", "on": true});
+            json!({"page": page, "form": form, "widgets": [remember]})
+        };
+        let mut panel = Panel::default();
+        answer(&mut panel, true, &view("items", "items 1"));
+        panel.toggled(node(&panel, "remember"), false);
+        answer(&mut panel, true, &view("items/1", "items 1"));
+        assert_eq!(texts(&panel), ["Remember false"]);
+        answer(&mut panel, true, &view("items/1", "items 2"));
+        assert_eq!(texts(&panel), ["Remember true"]);
     }
 
     #[test]

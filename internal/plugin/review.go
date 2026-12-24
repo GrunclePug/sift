@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strconv"
+	"strings"
 
 	"github.com/grunclepug/sift/internal/store"
 	"github.com/grunclepug/sift/internal/views"
@@ -67,77 +68,111 @@ func (p *panel) reviewPage(ctx context.Context) ([]widget, error) {
 		page = append(page, text(short(jobs[0].Message, maxJobText)))
 	}
 	if len(jobs) > 1 {
-		page = append(page, open(fmt.Sprintf("Show all %d jobs", len(jobs)), pageJobs))
+		page = append(page, open(fmt.Sprintf("Recent jobs (%d active)", len(jobs)), pageJobs))
 	}
 	return page, nil
 }
 
 // kindsPage approves what waits for review without another look, one kind of
-// media at a time. Pairs of duplicates have a page of their own.
-func (p *panel) kindsPage(ctx context.Context) ([]widget, error) {
+// media at a time. Pairs of duplicates have a page of their own, and so do
+// failed downloads.
+func (p *panel) kindsPage(ctx context.Context, status string) ([]widget, error) {
 	page := []widget{heading(pageReview, "Approve by kind"), text("Approves items without a closer look. It leaves out those that wait under Duplicates.")}
-	found := false
-	for _, group := range []struct{ status, title string }{
-		{store.StatusPending, ""}, {store.StatusFailed, "Try failed downloads again"},
-	} {
-		chunks, _, err := p.lib.Store.QueueChunks(ctx, []string{group.status}, 0, 0)
+	if status == store.StatusFailed {
+		page = []widget{heading(pageKinds, "Failed downloads"), text("Tries to download them once more.")}
+	} else {
+		status = store.StatusPending
+	}
+	chunks, _, err := p.lib.Store.QueueChunks(ctx, []string{status}, 0, 0)
+	if err != nil {
+		return nil, err
+	}
+	if len(chunks) == 0 {
+		page = append(page, text("Nothing waits here."))
+	}
+	for _, chunk := range chunks {
+		items, total, err := p.lib.Store.ListItems(ctx, ofKind(status, chunk.Platform, chunk.MediaType))
 		if err != nil {
 			return nil, err
 		}
-		if len(chunks) > 0 && group.title != "" {
-			page = append(page, divider(), widget{Kind: "title", Text: group.title})
+		ids := make([]int64, len(items))
+		for i, item := range items {
+			ids[i] = item.ID
 		}
-		for _, chunk := range chunks {
-			found = true
-			n := min(chunk.Count, bulkApprove)
-			count := strconv.Itoa(n)
-			if n < chunk.Count {
-				count += " of " + strconv.Itoa(chunk.Count)
-			}
-			page = append(page, button(
-				views.ChunkLabel(chunk.Platform, chunk.MediaType)+" ("+count+")",
-				fmt.Sprintf("approve-kind/%s/%s/%s/%d", group.status, chunk.Platform, chunk.MediaType, n),
-			).confirm("Approve "+plural(n, "item")+"?"))
+		count := strconv.Itoa(len(ids))
+		if len(ids) < total {
+			count += " of " + strconv.Itoa(total)
 		}
+		kind := chunk.Platform + "/" + chunk.MediaType
+		page = append(page,
+			widget{Kind: "hidden", Name: kind, Value: names(ids)},
+			button(views.ChunkLabel(chunk.Platform, chunk.MediaType)+" ("+count+")", "approve-kind/"+status+"/"+kind).
+				confirm("Approve "+plural(len(ids), "item")+"?"))
 	}
-	if !found {
-		page = append(page, text("Nothing waits here."))
+	if status == store.StatusPending {
+		counts, err := p.lib.Store.Counts(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if counts.Failed > 0 {
+			page = append(page, divider(), open("Failed downloads", pageKinds+"/"+store.StatusFailed))
+		}
 	}
 	return page, nil
 }
 
-// approveKind approves the first n items of a kind, which are those the page
-// counted: new ones come last.
-func (p *panel) approveKind(ctx context.Context, status, platform, mediaType string, n int) (outcome, error) {
+// ofKind selects what one click approves: the oldest items, or those that were
+// tried the longest ago.
+func ofKind(status, platform, mediaType string) store.ItemFilter {
+	order := "id"
+	if status == store.StatusFailed {
+		order = "tried"
+	}
+	return store.ItemFilter{
+		Statuses: []string{status}, Platform: platform, MediaType: mediaType, ExcludeDuplicates: true, Sort: order, Limit: bulkApprove,
+	}
+}
+
+// approveKind approves the items of a kind that the page counted, except for
+// those that were decided or turned out to be duplicates since.
+func (p *panel) approveKind(ctx context.Context, status, platform, mediaType string, form form) (outcome, error) {
+	ids := strings.Fields(form[platform+"/"+mediaType])
 	counts, err := p.lib.Store.Counts(ctx)
 	if err != nil {
 		return outcome{}, err
 	}
-	n = min(n, bulkApprove, maxDownloads-counts.Downloading)
-	if n <= 0 {
+	room := min(bulkApprove, maxDownloads-counts.Downloading)
+	if room <= 0 {
 		return outcome{}, fmt.Errorf("sift still downloads %s; try again later", plural(counts.Downloading, "item"))
 	}
-	items, _, err := p.lib.Store.ListItems(ctx, store.ItemFilter{
-		Statuses: []string{status}, Platform: platform, MediaType: mediaType, ExcludeDuplicates: true, Sort: "id", Limit: n,
-	})
-	if err != nil {
-		return outcome{}, err
-	}
 	approved := 0
-	for _, item := range items {
-		if !item.Undecided() {
+	var failed error // the last one; the others still get their turn
+	for _, id := range ids[:min(room, len(ids))] {
+		id, err := strconv.ParseInt(id, 10, 64)
+		if err != nil {
+			return outcome{}, err
+		}
+		// Approving takes a while, and a pull can find a duplicate meanwhile.
+		filter := ofKind(status, platform, mediaType)
+		filter.IDs = []int64{id}
+		items, _, err := p.lib.Store.ListItems(ctx, filter)
+		if err == nil && len(items) > 0 {
+			_, err = p.lib.Manager.ApproveItem(ctx, id, nil, false)
+		}
+		if err != nil {
+			failed = err
 			continue
 		}
-		if _, approveErr := p.lib.Manager.ApproveItem(ctx, item.ID, nil, false); approveErr != nil {
-			err = approveErr
-			continue
-		}
-		approved++
+		approved += len(items)
 	}
-	if err != nil {
-		return outcome{}, fmt.Errorf("approved %s; the rest failed: %w", plural(approved, "item"), err)
+	done := plural(len(ids), "item")
+	if approved < len(ids) {
+		done = strconv.Itoa(approved) + " of " + done
 	}
-	return outcome{notice: "Approved " + plural(approved, "item")}, nil
+	if failed != nil {
+		return outcome{}, fmt.Errorf("approved %s: %w", done, failed)
+	}
+	return outcome{notice: "Approved " + done}, nil
 }
 
 // linkForm saves a single video or post of a creator.

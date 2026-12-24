@@ -54,6 +54,18 @@ func (h *fakeHost) refuse(page, do string, values form, want string) {
 	}
 }
 
+// seen is the form with what a page says it shows.
+func (h *fakeHost) seen(view panelView) form {
+	h.t.Helper()
+	for _, w := range view.Widgets {
+		if w.Name == "seen" {
+			return form{"seen": w.Value}
+		}
+	}
+	h.t.Fatalf("%s does not say what it shows:\n%s", view.Page, says(view))
+	return nil
+}
+
 // flat lists widgets with those in rows and cards.
 func flat(widgets []widget) []widget {
 	var out []widget
