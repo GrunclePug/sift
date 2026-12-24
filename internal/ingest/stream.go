@@ -85,6 +85,11 @@ func (m *Manager) LocalFile(item store.Item) string {
 	return m.existingFile(item.LibraryPath, item.StagedPath)
 }
 
+// FileMissing reports whether an item of the library has lost its file.
+func (m *Manager) FileMissing(item store.Item) bool {
+	return item.Status == store.StatusApproved && m.LocalFile(item) == ""
+}
+
 // ThumbFile returns the path of an item's thumbnail, or "" if there is none.
 func (m *Manager) ThumbFile(item store.Item) string {
 	return m.existingFile(item.ThumbPath)

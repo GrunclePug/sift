@@ -322,6 +322,9 @@ func (m *Manager) resolveKeepOne(
 
 	// Already approved: immediately merge categories and retire the dropped copy.
 	if keep.Status == store.StatusApproved {
+		if m.FileMissing(*keep) {
+			return ResolveResult{}, errors.New("the file of the copy to keep is missing, and the other one would be deleted")
+		}
 		if len(mergedCats) > len(keep.Categories) {
 			if err := m.store.SetItemCategories(ctx, keep.ID, mergedCats); err != nil {
 				return ResolveResult{}, err

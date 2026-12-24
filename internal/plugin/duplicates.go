@@ -19,13 +19,9 @@ func (p *panel) duplicatesPage(ctx context.Context, id int64) ([]widget, error) 
 	if err != nil {
 		return nil, err
 	}
-	scan := []widget{
-		divider(),
-		toggle("similar", "Also what only looks similar", false),
-		button("Look for duplicates", "scan-duplicates"),
-	}
 	if len(open) == 0 {
-		return append([]widget{text("No duplicates wait for a decision.")}, scan...), nil
+		p.at = pageDuplicates
+		return append([]widget{text("No duplicates wait for a decision."), divider()}, scan()...), nil
 	}
 	at := max(slices.Index(open, id), 0)
 	id = open[at]
@@ -35,29 +31,27 @@ func (p *panel) duplicatesPage(ctx context.Context, id int64) ([]widget, error) 
 		return nil, err
 	}
 
+	p.front = p.copies(pair)
 	page := []widget{
 		row(openPair("<", open, at-1), widget{Kind: "title", Text: strconv.Itoa(at+1) + " of " + strconv.Itoa(len(open))}, openPair(">", open, at+1)),
 		text(pair.Reason + "."),
-		p.scene.look(),
+		look(len(p.front)),
 		// The decision counts for the pair as it is shown here.
 		{Kind: "hidden", Name: "seen", Value: pair.State()},
 	}
 	if pair.LeftItem != nil {
-		p.front = append(p.front, ref{item: pair.LeftItem.ID})
-		page = append(page, copyInfo("Left", pair.LeftItem, pair.RightItem)...)
+		page = append(page, p.copyInfo("Left", pair.LeftItem, pair.RightItem)...)
 	}
 	do := func(text, action string) widget { return button(text, action+"/"+strconv.FormatInt(id, 10)) }
 	var decide []widget
 	switch {
 	case pair.RightItem != nil:
-		p.front = append(p.front, ref{item: pair.RightItem.ID})
-		page = append(page, copyInfo("Right", pair.RightItem, pair.LeftItem)...)
+		page = append(page, p.copyInfo("Right", pair.RightItem, pair.LeftItem)...)
 		decide = []widget{
 			row(do("Keep left", "keep_left").confirm("Delete right?"), do("Keep both", "keep_both"), do("Keep right", "keep_right").confirm("Delete left?")),
 			do("Reject both", "reject_both").confirm("Delete both copies?"),
 		}
 	case pair.RightRejected != nil:
-		p.front = append(p.front, ref{rejected: pair.RightRejected.ID})
 		page = append(page,
 			widget{Kind: "title", Text: "Right: rejected before"},
 			text(about(siteAndType(pair.RightRejected.Platform, pair.RightRejected.MediaType), views.FormatDuration(pair.RightRejected.DurationSeconds))),
@@ -68,18 +62,32 @@ func (p *panel) duplicatesPage(ctx context.Context, id int64) ([]widget, error) 
 		decide = []widget{text("Decided. This waits for a download.")}
 	}
 	page = append(append(page, divider()), decide...)
+	return append(page, widget{Kind: "button", Text: "All duplicates", Open: join(pageAllDuplicates, id)}), nil
+}
 
+// allDuplicatesPage has what is not about one pair. It leads back to the one
+// with this ID.
+func (p *panel) allDuplicatesPage(ctx context.Context, id int64) ([]widget, error) {
 	counts, err := p.lib.Store.DuplicatePairCounts(ctx)
 	if err != nil {
 		return nil, err
 	}
-	if counts.Queue > 0 && counts.Duplicates > 0 {
-		page = append(page, button("Reject all queued copies", "reject-copies").confirm("Reject what the library has?"))
+	page := []widget{heading(join(pageDuplicates, id), "All duplicates"), text(plural(counts.Total, "pair") + " to decide on")}
+	if counts.Incoming > 0 {
+		page = append(page,
+			text("Some queued items are copies of what is in the library or was rejected before."),
+			button("Reject the queued copies ("+strconv.Itoa(counts.Incoming)+")", "reject-copies").confirm("Delete the queued copies?"))
 	}
 	if counts.Clearable > 0 {
-		page = append(page, button("Dismiss similar ones ("+strconv.Itoa(counts.Clearable)+")", "clear-similar").confirm("Dismiss them all?"))
+		page = append(page,
+			text("Some pairs only look similar. Dismissing them keeps both."),
+			button("Dismiss similar ones ("+strconv.Itoa(counts.Clearable)+")", "clear-similar").confirm("Dismiss them all?"))
 	}
-	return append(page, scan...), nil
+	return append(append(page, divider()), scan()...), nil
+}
+
+func scan() []widget {
+	return []widget{toggle("similar", "Also what only looks similar", false), button("Look for duplicates", "scan-duplicates")}
 }
 
 // openPair leads to the pair at a place in the list, which goes round.
@@ -87,8 +95,22 @@ func openPair(text string, pairs []int64, at int) widget {
 	return open(text, join(pageDuplicates, pairs[(at+len(pairs))%len(pairs)]))
 }
 
+// copies lists what the viewer can show of a pair.
+func (p *panel) copies(pair store.DuplicatePair) []ref {
+	var out []ref
+	for _, item := range []*store.Item{pair.LeftItem, pair.RightItem} {
+		if item != nil && !p.lib.Manager.FileMissing(*item) {
+			out = append(out, ref{item: item.ID})
+		}
+	}
+	if pair.RightRejected != nil {
+		out = append(out, ref{rejected: pair.RightRejected.ID})
+	}
+	return out
+}
+
 // copyInfo tells what speaks for one copy over the other.
-func copyInfo(side string, item, other *store.Item) []widget {
+func (p *panel) copyInfo(side string, item, other *store.Item) []widget {
 	where := strings.ToLower(statusLabel(item.Status))
 	if item.Status == store.StatusApproved {
 		where = "in the library"
@@ -103,6 +125,9 @@ func copyInfo(side string, item, other *store.Item) []widget {
 	}
 	if item.Title != "" {
 		lines = append(lines, text(short(item.Title, maxTitleText)))
+	}
+	if p.lib.Manager.FileMissing(*item) {
+		lines = append(lines, problem("Its file is missing."))
 	}
 	return lines
 }

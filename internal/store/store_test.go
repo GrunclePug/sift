@@ -489,7 +489,7 @@ func TestDuplicatePairsQueueChunksAndKeptBothMemory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if pc.Total != 2 || pc.Duplicates != 1 || pc.Similar != 1 || pc.LibraryOnly != 1 || pc.Queue != 1 {
+	if pc.Total != 2 || pc.Duplicates != 1 || pc.Similar != 1 || pc.LibraryOnly != 1 || pc.Queue != 1 || pc.Incoming != 0 {
 		t.Errorf("DuplicatePairCounts = %+v", pc)
 	}
 

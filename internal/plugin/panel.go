@@ -76,8 +76,9 @@ type widget struct {
 
 	// Items are the widgets in a row or in the card about the selection.
 	Items []widget `json:"items,omitempty"`
-	// Look is a place in the scene and how far to see around it. The button
-	// is there while an axis is called Value; otherwise Hint is.
+	// Look is a place in the scene: how far right, how far below the top of
+	// the scene, how deep, and how far to see around it. The button is there
+	// while an axis is called Value; otherwise Hint is.
 	Look *[4]float32 `json:"look,omitempty"`
 }
 
@@ -142,7 +143,7 @@ func (p *panel) answer(ctx context.Context, in panelRequest) (panelView, error) 
 	view.Widgets, err = p.page(ctx, view.Page)
 	if errors.Is(err, store.ErrNotFound) {
 		// It was deleted, or the panel is from another version.
-		view.Page, p.front = tabOf(view.Page), nil
+		view.Page, p.front, p.at = tabOf(view.Page), nil, ""
 		view.Widgets, err = p.page(ctx, view.Page)
 	}
 	if err != nil {
@@ -167,17 +168,18 @@ func (p *panel) answer(ctx context.Context, in panelRequest) (panelView, error) 
 }
 
 const (
-	pageReview       = "review"
-	pageDuplicates   = "duplicates" // duplicates/ID of a pair
-	pageRejected     = "rejected"
-	pageRejectedKind = "rejected-kind" // rejected-kind/PART/PLATFORM/TYPE
-	pageCreators     = "creators"      // creators/PART
-	pageCreator      = "creator"       // creator/ID/PART
-	pageEdit         = "edit"          // edit/ID of a creator
-	pageAddSource    = "add-source"    // add-source/ID of a creator
-	pageLink         = "link"          // link/ID of a creator
-	pageSource       = "source"        // source/ID
-	pageSourceSite   = "source-site"   // source-site/ID
+	pageReview        = "review"
+	pageDuplicates    = "duplicates"     // duplicates/ID of a pair
+	pageAllDuplicates = "all-duplicates" // all-duplicates/ID of a pair
+	pageRejected      = "rejected"       // rejected/copies has copies of others too
+	pageRejectedKind  = "rejected-kind"  // rejected-kind/PART/PLATFORM/TYPE/copies
+	pageCreators      = "creators"       // creators/PART
+	pageCreator       = "creator"        // creator/ID/PART
+	pageEdit          = "edit"           // edit/ID of a creator
+	pageAddSource     = "add-source"     // add-source/ID of a creator
+	pageLink          = "link"           // link/ID of a creator
+	pageSource        = "source"         // source/ID
+	pageSourceSite    = "source-site"    // source-site/ID
 )
 
 // split takes apart a page's or button's name, such as "creator/3" or
@@ -198,6 +200,14 @@ func word(name string, i int) string {
 
 func join(kind string, id int64) string {
 	return kind + "/" + strconv.FormatInt(id, 10)
+}
+
+// look is a button that shows the user the n items in front.
+func look(n int) widget {
+	return widget{
+		Kind: "look", Text: "Go to them", Value: axisWall, Look: new(wallLook(n)),
+		Hint: `To see them in front, open Catalog and choose the layout "sift".`,
+	}
 }
 
 // heading names the page and leads back to the one above it.
@@ -223,6 +233,8 @@ func tabOf(page string) string {
 	switch kind := word(page, 0); kind {
 	case pageReview, pageDuplicates, pageRejected:
 		return kind
+	case pageAllDuplicates:
+		return pageDuplicates
 	case pageRejectedKind:
 		return pageRejected
 	default:
@@ -237,10 +249,12 @@ func (p *panel) page(ctx context.Context, name string) ([]widget, error) {
 		return p.reviewPage(ctx)
 	case pageDuplicates:
 		return p.duplicatesPage(ctx, id)
+	case pageAllDuplicates:
+		return p.allDuplicatesPage(ctx, id)
 	case pageRejected:
-		return p.rejectedPage(ctx)
+		return p.rejectedPage(ctx, word(name, 1))
 	case pageRejectedKind:
-		return p.rejectedKindPage(ctx, int(id), word(name, 2), word(name, 3))
+		return p.rejectedKindPage(ctx, int(id), word(name, 2), word(name, 3), word(name, 4))
 	case pageCreators:
 		return p.creatorsPage(ctx, int(id))
 	case pageCreator:

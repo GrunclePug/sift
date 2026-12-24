@@ -22,7 +22,7 @@ const (
 )
 
 // sourceItem describes an item to the viewer. It reports false for an item
-// with nothing to show, such as an image whose file is gone.
+// with nothing to show, such as one in the library whose file is gone.
 func sourceItem(mgr *ingest.Manager, alias string, item store.Item) (sp.SourceItem, bool) {
 	out, primary := describe(itemKey(alias, item.ID), item)
 	switch path := mgr.LocalFile(item); {
@@ -31,8 +31,11 @@ func sourceItem(mgr *ingest.Manager, alias string, item store.Item) (sp.SourceIt
 		primary.Access = sp.FilePathAccess(path)
 		out.LocalFile = &path
 		out.Representations = []sp.Representation{primary}
-	case item.Status == store.StatusApproved || item.MediaType == store.MediaImage:
+	case mgr.FileMissing(item) || item.MediaType == store.MediaImage && !item.Undecided():
 		return sp.SourceItem{}, false
+	case item.MediaType == store.MediaImage:
+		// Its download failed. The viewer shows its title.
+		out.Representations = []sp.Representation{}
 	default:
 		// Not downloaded yet. It plays from its site when opened.
 		out.Representations = streamed(primary, item.ID, mgr.ThumbFile(item))
@@ -174,7 +177,7 @@ func statusLabel(status string) string {
 	case store.StatusPending:
 		return "Waiting for review"
 	case store.StatusDownloading:
-		return "Downloading"
+		return statusDownloading
 	case store.StatusFailed:
 		return "Download failed"
 	default:

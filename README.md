@@ -94,8 +94,8 @@ Mixed-Media-Spatial-Renderer starts sift itself and stops it on exit. Pulls and 
 * **Right-click menu**: **Approve** and **Reject** for queued items, **Restore to the library** and **Let pulls find it again** for rejected ones, **Open source page**, and **Open in sift**. Reject never touches approved media.
 * **Panel**, on the right of the screen:
   * **Review** shows how much waits for review and what is running. **Approve** and **Reject** act on up to 64 selected items, and **Pull all** checks every source for new media.
-  * **Duplicates** goes through the pairs one by one, with both copies side by side in the scene. Keep one or both, or reject both. Keeping one deletes the other copy's file, so it asks for a second click.
-  * **Rejected** shows up to 24 rejected items at a time in the scene, to restore them or let pulls find them again. sift gets their pictures from their sites and deletes them when the viewer closes. Items whose picture is gone show their title.
+  * **Duplicates** goes through the pairs one by one, with both copies side by side in the scene. Keep one or both, or reject both. Keeping one deletes the other copy's file, so it asks for a second click. **All duplicates** scans for more, rejects every queued copy of what you have at once, and dismisses the pairs that only look similar.
+  * **Rejected** shows up to 24 rejected items at a time in the scene, to restore them or let pulls find them again. sift gets their pictures from their sites and deletes them when the viewer closes. Items whose picture is gone show their title. Copies you decided against are listed on request.
   * **Go to them**, on both pages, moves the camera to the items. It needs the **sift** layout.
   * **Creators** adds, edits and deletes creators and their sources, and pulls one of them. **Save link** gets a single video or post for a creator; with only one creator, the form is on **Review** too. Deleting a creator deletes their files too, so it asks for a second click.
 * **Web UI**: it stays available at `ADDR` for categories and the job history. **Open sift** in the right-click menu opens it.

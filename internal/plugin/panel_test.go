@@ -35,6 +35,25 @@ func (h *fakeHost) press(page, do string, values form) panelView {
 	return view
 }
 
+// expect presses a button, or opens the page without one, and checks where that
+// leads.
+func (h *fakeHost) expect(page, do string, values form, wantPage, wantText string) panelView {
+	h.t.Helper()
+	view := h.press(page, do, values)
+	if text := says(view); view.Failed || view.Page != wantPage || !strings.Contains(text, wantText) {
+		h.t.Fatalf("%s on %s led to %s (%q, failed: %v):\n%s\nwant %s with %q", do, page, view.Page, view.Notice, view.Failed, text, wantPage, wantText)
+	}
+	return view
+}
+
+// refuse presses a button that must fail.
+func (h *fakeHost) refuse(page, do string, values form, want string) {
+	h.t.Helper()
+	if view := h.press(page, do, values); !view.Failed || view.Saved || view.Page != page || !strings.Contains(view.Notice, want) {
+		h.t.Errorf("%s on %s = %q on %s, saved: %v; want an error with %q", do, page, view.Notice, view.Page, view.Saved, want)
+	}
+}
+
 // flat lists widgets with those in rows and cards.
 func flat(widgets []widget) []widget {
 	var out []widget
@@ -86,21 +105,7 @@ func TestManageCreators(t *testing.T) {
 	l := newLibrary(t)
 	h := startPlugin(t, l.cfg)
 
-	press := func(page, do string, values form, wantPage, wantText string) panelView {
-		t.Helper()
-		view := h.press(page, do, values)
-		if text := says(view); view.Failed || view.Page != wantPage || !strings.Contains(text, wantText) {
-			t.Fatalf("%s on %s led to %s (%q, failed: %v):\n%s\nwant %s with %q", do, page, view.Page, view.Notice, view.Failed, text, wantPage, wantText)
-		}
-		return view
-	}
-	refuse := func(page, do string, values form, want string) {
-		t.Helper()
-		if view := h.press(page, do, values); !view.Failed || view.Saved || view.Page != page || !strings.Contains(view.Notice, want) {
-			t.Errorf("%s on %s = %q on %s, saved: %v; want an error with %q", do, page, view.Notice, view.Page, view.Saved, want)
-		}
-	}
-
+	press, refuse := h.expect, h.refuse
 	press(pageReview, "", nil, pageReview, "Save one link")
 	refuse(pageCreators, "add-creator", form{"name": " "}, "name is required")
 	if view := press(pageCreators, "add-creator", form{"name": "Bob"}, "add-source/2", "Bob"); !view.Saved {
@@ -212,7 +217,7 @@ func TestPanelLeadsEverywhere(t *testing.T) {
 			}
 		}
 	}
-	for _, page := range []string{"creators/1", "creator/1/1", "edit/1", "add-source/1", "source/7", "source-site/7", "duplicates/1", "rejected-kind/1/twitter/video"} {
+	for _, page := range []string{"creators/1", "creator/1/1", "edit/1", "add-source/1", "source/7", "source-site/7", "duplicates/1", "all-duplicates/1", "rejected/copies", "rejected-kind/1/twitter/video", "rejected-kind/1/twitter/video/copies"} {
 		if !seen[page] {
 			t.Errorf("nothing leads to %s", page)
 		}

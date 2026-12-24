@@ -24,7 +24,8 @@ const IDLE_REFRESH: f32 = 10.;
 const CHANGED_REFRESH: f32 = 0.5;
 
 /// A second click confirms from the first of these seconds, so that a
-/// double-click does not, until the second.
+/// double-click does not, until the second. A new page takes no decisions
+/// before the first either.
 const CONFIRM_FROM: f32 = 0.5;
 const CONFIRM_UNTIL: f32 = 6.;
 
@@ -44,6 +45,14 @@ struct View {
     notice: String,
     failed: bool,
     saved: bool,
+}
+
+impl View {
+    /// The hidden values, which tell sift what the user saw.
+    fn facts(&self) -> Vec<&str> {
+        let hidden = self.widgets.iter().filter(|w| w.kind == "hidden");
+        hidden.map(|w| w.value.as_str()).collect()
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
@@ -126,6 +135,8 @@ pub struct Panel {
     /// The last request came from a click, and others wait for its answer.
     working: bool,
     since_request: f32,
+    /// Seconds since another page came up.
+    since_moved: f32,
     action: Option<u64>,
     stale: bool,
     scene: Scene,
@@ -148,6 +159,7 @@ impl Panel {
     /// Passes time and returns the request to send, if it is time for one.
     pub fn tick(&mut self, seconds: f32) -> Option<Command> {
         self.since_request += seconds;
+        self.since_moved += seconds;
         if let Some((_, waited)) = &mut self.armed {
             let so_far = waited.map_or(0., |waited| waited + seconds);
             *waited = Some(so_far);
@@ -226,8 +238,13 @@ impl Panel {
         match result.and_then(|body| json::parse::<View>(&body)) {
             Ok(mut view) => {
                 let moved = self.page() != view.page;
-                if moved {
+                // What a second click confirms is what the page said at the first.
+                let old = self.view.as_ref();
+                if moved || old.is_none_or(|old| old.facts() != view.facts()) {
                     self.armed = None;
+                }
+                if moved {
+                    self.since_moved = 0.;
                     self.edits.clear();
                 } else if view.saved {
                     let sent = &self.sent;
@@ -274,6 +291,10 @@ impl Panel {
         if !widget.action.is_empty() && !self.can_act() {
             return None;
         }
+        // The second half of a double-click is not meant for this page.
+        if !widget.work.is_empty() && self.since_moved < CONFIRM_FROM {
+            return None;
+        }
         if !widget.confirm.is_empty() {
             match armed {
                 Some((id, Some(waited))) if id == node && waited >= CONFIRM_FROM => {}
@@ -288,8 +309,9 @@ impl Panel {
             }
         }
         if widget.kind == "look" {
-            let [x, y, z, radius] = widget.look;
-            return Some(Command::Look([x, y, z], radius));
+            let [x, down, z, radius] = widget.look;
+            let (_, [_, top, _]) = self.scene.bounds?;
+            return Some(Command::Look([x, top - down, z], radius));
         }
         if !widget.action.is_empty() {
             Some(Command::Act(widget.action))
@@ -545,6 +567,7 @@ mod tests {
         let mut panel = Panel::default();
         let view = json!({"page": page, "widgets": widgets});
         assert_eq!(answer(&mut panel, false, &view), None);
+        panel.since_moved = 1.;
         panel
     }
 
@@ -722,6 +745,26 @@ mod tests {
     }
 
     #[test]
+    fn asks_again_when_the_pair_changed() {
+        let page = |seen: &str| {
+            json!({"page": "duplicates/1", "widgets": [
+                {"kind": "hidden", "name": "seen", "value": seen},
+                {"kind": "button", "text": "Keep left", "do": "keep_left/1", "confirm": "Delete right?"},
+            ]})
+        };
+        let mut panel = Panel::default();
+        answer(&mut panel, false, &page("pending"));
+        assert_eq!(click(&mut panel, "Keep left"), None);
+        assert_eq!(texts(&panel), ["Keep left"], "a double-click decides");
+        panel.tick(CONFIRM_FROM);
+        for (seen, armed) in [("pending", true), ("approved", false)] {
+            assert_eq!(click(&mut panel, "Keep left"), None);
+            answer(&mut panel, false, &page(seen));
+            assert_eq!(texts(&panel) == ["*Delete right?*"], armed, "{seen}");
+        }
+    }
+
+    #[test]
     fn waits_for_the_answer_to_a_click() {
         let button = json!([{"kind": "button", "text": "Pull", "do": "pull"}]);
         let mut panel = showing("review", button);
@@ -769,7 +812,7 @@ mod tests {
         let mut panel = showing(
             "duplicates",
             json!([{"kind": "look", "text": "Go to them", "value": "To decide",
-                "hint": "Choose the layout.", "look": [1.5, 4., 0., 2.]}]),
+                "hint": "Choose the layout.", "look": [1.5, 0.5, 0., 2.]}]),
         );
         assert_eq!(texts(&panel), ["Choose the layout."]);
         panel.scene(Scene {
@@ -780,7 +823,7 @@ mod tests {
         assert_eq!(texts(&panel), ["Go to them"]);
         assert_eq!(
             click(&mut panel, "Go to them"),
-            Some(json!([[1.5, 4., 0.], 2.]))
+            Some(json!([[1.5, 3.5, 0.], 2.]))
         );
         assert!(panel.tick(CHANGED_REFRESH).is_some(), "items moved");
     }

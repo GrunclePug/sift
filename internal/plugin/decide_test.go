@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	sp "github.com/poipoi300/Mixed-Media-Spatial-Renderer/viewer/sdk/go"
 
@@ -46,21 +47,22 @@ func TestArrangement(t *testing.T) {
 		{id: 10, status: "Waiting for review", creator: "Alice", kind: "YouTube Short"},
 		{id: 11, status: "Download failed", creator: "Alice", kind: "YouTube Short"},
 	}
+	downloading := placed{id: 12, status: statusDownloading, creator: "Alice", kind: "YouTube Short"}
 
-	points, _ := arrangement(slices.Concat(library, queue))
+	points := arrangement(slices.Concat(library, queue, []placed{downloading}))
 	slots, groups := arranged(t, points)
-	if len(slots) != 7 {
-		t.Fatalf("%d of 7 items have a place", len(slots))
+	if len(slots) != 8 {
+		t.Fatalf("%d of 8 items have a place", len(slots))
 	}
-	if groups[1] != groups[2] || len(slices.Compact(slices.Sorted(maps.Values(groups)))) != 6 {
+	if groups[1] != groups[2] || len(slices.Compact(slices.Sorted(maps.Values(groups)))) != 7 {
 		t.Errorf("folders = %v, want one for each creator and kind, and none for the queue", groups)
 	}
 	if slots[10][1] != slots[11][1] || slots[10][0]+1 != slots[11][0] || slots[10][2] != slots[11][2]+1 {
 		t.Errorf("queued items at %v and %v are not side by side", slots[10], slots[11])
 	}
-	for id := range uint64(5) {
-		if slots[id+1][1] >= slots[10][1] {
-			t.Errorf("item %d at %v is not below the queue at %v", id+1, slots[id+1], slots[10])
+	for _, id := range []uint64{1, 2, 3, 4, 5, 12} {
+		if at := slots[id]; at[1] >= slots[10][1] || at[0] <= slots[11][0] || at[2] <= slots[10][2] {
+			t.Errorf("item %d at %v is not below the queue at %v, or would move it when its folder opens", id, at, slots[10])
 		}
 	}
 
@@ -69,25 +71,26 @@ func TestArrangement(t *testing.T) {
 	for id := range uint64(24) {
 		front = append(front, placed{id: 100 + id, place: strconv.Itoa(24 - int(id)), status: statusRejected, creator: "Alice"})
 	}
-	points, look := arrangement(slices.Concat(front, queue))
+	points, look := arrangement(slices.Concat(front, queue)), wallLook(24)
 	slots, groups = arranged(t, points)
-	if groups[10] == groups[11] || slots[10][1] >= slots[100][1] {
+	if groups[10] == groups[11] || !strings.Contains(groups[10], "YouTube Short") || slots[10][1] >= slots[100][1] {
 		t.Errorf("the queue is still in front: %v in %q", slots[10], groups[10])
 	}
 	first, last := slots[123], slots[100]
 	if first[0] > last[0] || first[1] <= last[1] || slots[122][1] != first[1] || slots[122][0] != first[0]+1 {
 		t.Errorf("the wall goes from %v over %v to %v", first, slots[122], last)
 	}
+	middle := [3]float32{look[0], float32(first[1]) - look[1], look[2]}
 	for axis := range 3 {
-		if want := (float32(first[axis]) + float32(last[axis])) / 2; look[axis] != want {
-			t.Errorf("the middle of the wall is %v, want %v on axis %d", look[:3], want, axis)
+		if want := (float32(first[axis]) + float32(last[axis])) / 2; middle[axis] != want {
+			t.Errorf("the middle of the wall is %v, want %v on axis %d", middle, want, axis)
 		}
 	}
 	if rows := float32(first[1]-last[1]) + 1; look[3] < rows/2 {
 		t.Errorf("a view %v around the middle cuts off some of %v rows", look[3], rows)
 	}
 
-	if points, _ := arrangement(nil); len(points) != 0 {
+	if points := arrangement(nil); len(points) != 0 {
 		t.Errorf("an empty scene has %d points", len(points))
 	}
 }
@@ -207,6 +210,68 @@ func TestDuplicatesInViewer(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(l.cfg.MediaDir, "library", "1.png")); !os.IsNotExist(err) {
 		t.Errorf("the other copy is still there: %v", err)
 	}
+	h.expect(pageRejected, "", nil, pageRejected, "Nothing is rejected")
+	copies := h.expect("rejected/copies", "", nil, "rejected/copies", "X Images")
+	if kind, _ := find(copies, "X Images"); kind.Open != "rejected-kind/0/twitter/image/copies" {
+		t.Errorf("the copies are on %q", kind.Open)
+	}
+	h.expect("rejected-kind/0/twitter/image/copies", "", nil, "rejected-kind/0/twitter/image/copies", "1 rejected item")
+}
+
+func TestCopiesInPanel(t *testing.T) {
+	t.Parallel()
+	l := newLibrary(t)
+	lost, kept, staged := l.image("library/lost.png"), l.image("library/kept.png"), l.image("staging/new.png")
+	var failed store.Item
+	l.edit(func(ctx context.Context, st *store.Store) {
+		add := func(name, staged string) store.Item {
+			return l.add(ctx, st, store.UpsertItemInput{SourceItemID: name, SourceURL: "https://example.test/" + name, MediaType: store.MediaImage, StagedPath: staged})
+		}
+		left, right, queued := add("lost", ""), add("kept", ""), add("new", "staging/new.png")
+		approve(t, ctx, st, left, "library/lost.png")
+		approve(t, ctx, st, right, "library/kept.png")
+		for _, pair := range [][2]int64{{left.ID, right.ID}, {queued.ID, right.ID}} {
+			if _, err := st.UpsertDuplicatePair(ctx, pair[0], pair[1], 0, 100, "Same picture", store.DupMatchExact); err != nil {
+				t.Fatal(err)
+			}
+		}
+		failed = add("failed", "")
+		if err := st.MarkItemFailed(ctx, failed.ID, "gone"); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if err := os.Remove(lost); err != nil {
+		t.Fatal(err)
+	}
+	h := startPlugin(t, l.cfg)
+	if err := h.ingest(1, map[string]any{settingPath: l.cfg.MediaDir}); err != nil {
+		t.Fatal(err)
+	}
+	if item, ok := h.nextItems()[itemKey(id, failed.ID)]; !ok || len(item.Representations) != 0 || !slices.Contains(item.Caps, capQueued) {
+		t.Errorf("an image whose download failed = %+v", item)
+	}
+
+	seen := func(view panelView) form {
+		t.Helper()
+		for _, w := range view.Widgets {
+			if w.Name == "seen" {
+				return form{"seen": w.Value}
+			}
+		}
+		t.Fatalf("no pair on %s:\n%s", view.Page, says(view))
+		return nil
+	}
+	page := h.expect("duplicates/1", "", nil, "duplicates/1", "Its file is missing.")
+	h.refuse("duplicates/1", "keep_left/1", seen(page), "file of the copy to keep is missing")
+	h.expect("all-duplicates/1", "", nil, "all-duplicates/1", "Reject the queued copies (1)")
+	if view := h.press("all-duplicates/1", "reject-copies", nil); view.Notice != "Rejected 1 queued item" || strings.Contains(says(view), "queued copies") {
+		t.Errorf("after rejecting queued copies: %q\n%s", view.Notice, says(view))
+	}
+	for path, there := range map[string]bool{kept: true, staged: false} {
+		if _, err := os.Stat(path); os.IsNotExist(err) == there {
+			t.Errorf("%s: %v, want it there: %v", path, err, there)
+		}
+	}
 }
 
 func TestRejectedInViewer(t *testing.T) {
@@ -300,5 +365,67 @@ func TestRejectedInViewer(t *testing.T) {
 	}
 	if view := h.press(kind.Open, "", nil); view.Page != pageRejected || !strings.Contains(says(view), "Nothing is rejected") {
 		t.Errorf("after the last one: %s\n%s", view.Page, says(view))
+	}
+}
+
+// TestPicturesOutliveTheirPage leaves the page and changes it while its pictures
+// are on their way.
+func TestPicturesOutliveTheirPage(t *testing.T) {
+	t.Parallel()
+	l := newLibrary(t)
+	picture, err := os.ReadFile(l.image("tmp/picture.png"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	site := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "image/png")
+		_, _ = w.Write(picture)
+	}))
+	t.Cleanup(site.Close)
+	// The posts have to be looked up for their pictures, and that takes a while.
+	dir := t.TempDir()
+	l.cfg.GalleryDLBin = filepath.Join(dir, "gallery-dl")
+	script := fmt.Sprintf(`#!/bin/sh
+for post; do :; done
+echo "$post" >> '%[1]s/lookups'
+while [ ! -e '%[1]s/gate' ]; do sleep 0.02; done
+echo '[[3, "%[2]s/a.png", {"tweet_id": "1", "num": 1, "extension": "png"}]]'
+`, dir, site.URL)
+	if err := os.WriteFile(l.cfg.GalleryDLBin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	lookups := func() int {
+		raw, _ := os.ReadFile(filepath.Join(dir, "lookups"))
+		return strings.Count(string(raw), "\n")
+	}
+	l.edit(func(ctx context.Context, st *store.Store) {
+		for _, name := range []string{"a", "b", "c"} {
+			item := l.add(ctx, st, store.UpsertItemInput{SourceItemID: name, SourceURL: "https://x.com/alice/status/" + name, MediaType: store.MediaImage})
+			if _, err := st.RejectItem(ctx, item.ID); err != nil {
+				t.Fatal(err)
+			}
+		}
+	})
+	h := startPlugin(t, l.cfg)
+	wait := func(what string, done func() bool) {
+		t.Helper()
+		for deadline := time.Now().Add(10 * time.Second); !done(); time.Sleep(10 * time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatalf("%s:\n%s", what, says(h.press("rejected-kind/0/twitter/image", "", nil)))
+			}
+		}
+	}
+	h.press("rejected-kind/0/twitter/image", "", nil)
+	wait("the posts are not looked up", func() bool { return lookups() == 3 })
+	h.act("forget_selected", rejectedKey(id, 1))
+	h.press("rejected-kind/0/twitter/image", "", nil)
+	h.press(pageReview, "", nil)
+	h.press("rejected-kind/0/twitter/image", "", nil)
+	if err := os.WriteFile(filepath.Join(dir, "gate"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	wait("the pictures do not arrive", func() bool { return !h.press("rejected-kind/0/twitter/image", "", nil).Busy })
+	if text := says(h.press("rejected-kind/0/twitter/image", "", nil)); strings.Contains(text, "without a picture") || lookups() != 3 {
+		t.Errorf("after %d lookups:\n%s", lookups(), text)
 	}
 }

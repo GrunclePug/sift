@@ -458,13 +458,16 @@ func (s *Store) DuplicatePairCounts(ctx context.Context) (DuplicateCounts, error
 			COALESCE(SUM(CASE WHEN dp.match_kind IN ('exact', 'duplicate') THEN 1 ELSE 0 END), 0),
 			COALESCE(SUM(CASE WHEN dp.match_kind = 'similar' THEN 1 ELSE 0 END), 0),
 			COALESCE(SUM(CASE WHEN dp.match_kind = 'similar' AND 'downloading' NOT IN (li.status, COALESCE(ri.status, '')) THEN 1 ELSE 0 END), 0),
+			COALESCE(SUM(CASE WHEN dp.match_kind IN ('exact', 'duplicate') AND (
+				li.status IN ('pending', 'failed') AND (dp.right_rejected_id IS NOT NULL OR ri.status = 'approved')
+				OR li.status = 'approved' AND ri.status IN ('pending', 'failed')) THEN 1 ELSE 0 END), 0),
 			COALESCE(SUM(CASE WHEN li.status = 'approved' AND COALESCE(ri.status, '') = 'approved' THEN 1 ELSE 0 END), 0),
 			COALESCE(SUM(CASE WHEN li.status <> 'approved' OR dp.right_rejected_id IS NOT NULL OR COALESCE(ri.status, '') <> 'approved' THEN 1 ELSE 0 END), 0)
 		FROM duplicate_pairs dp
 		JOIN items li ON li.id = dp.left_item_id
 		LEFT JOIN items ri ON ri.id = dp.right_item_id
 		WHERE dp.status = ?`, DupStatusOpen,
-	).Scan(&c.Total, &c.Duplicates, &c.Similar, &c.Clearable, &c.LibraryOnly, &c.Queue)
+	).Scan(&c.Total, &c.Duplicates, &c.Similar, &c.Clearable, &c.Incoming, &c.LibraryOnly, &c.Queue)
 	return c, err
 }
 

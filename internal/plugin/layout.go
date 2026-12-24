@@ -17,8 +17,9 @@ const (
 	// facetPlace is the place of an item that the panel's page wants in front.
 	facetPlace = "sift.place"
 
-	statusLibrary  = "Library"
-	statusRejected = "Rejected"
+	statusLibrary     = "Library"
+	statusRejected    = "Rejected"
+	statusDownloading = "Downloading"
 
 	// axisWall names the upward axis, by which the panel knows this layout.
 	axisWall = "To decide"
@@ -49,8 +50,7 @@ func (p *Plugin) arrange(_ context.Context, _ *sp.Context, in *sp.LayoutProjectP
 			kind: strings.TrimSpace(columns["sift.platform"][i] + " " + columns["sift.type"][i]),
 		}
 	}
-	points, wall := arrangement(items)
-	p.scene.arranged(wall)
+	points := arrangement(items)
 	from := min(max(in.Offset, 0), len(points))
 	to := len(points)
 	if in.Limit > 0 {
@@ -89,7 +89,7 @@ type placed struct {
 
 // waits reports whether the item is in the review queue.
 func (p placed) waits() bool {
-	return p.status != "" && p.status != statusLibrary && p.status != statusRejected
+	return !slices.Contains([]string{"", statusLibrary, statusRejected, statusDownloading}, p.status)
 }
 
 func (p placed) folder() [2]string {
@@ -99,13 +99,11 @@ func (p placed) folder() [2]string {
 	case p.status == statusLibrary:
 		return [2]string{p.creator, p.kind}
 	default:
-		return [2]string{p.creator, p.status}
+		return [2]string{p.creator, p.kind + ", " + p.status}
 	}
 }
 
-// arrangement also returns the middle of the wall, and how far to see around
-// it to have all of it in view.
-func arrangement(items []placed) ([]sp.LayoutPointOutput, [4]float32) {
+func arrangement(items []placed) []sp.LayoutPointOutput {
 	var wall, rest []placed
 	inFront := func(p placed) bool { return p.place != "" }
 	if !slices.ContainsFunc(items, inFront) {
@@ -135,35 +133,50 @@ func arrangement(items []placed) ([]sp.LayoutPointOutput, [4]float32) {
 	slices.SortFunc(names, func(a, b [2]string) int { return slices.Compare(a[:], b[:]) })
 
 	// Neighbors are a diagonal apart from side to side.
-	wallWidth := max(int(math.Ceil(math.Sqrt(float64(len(wall))*wallShape/math.Sqrt2))), 1)
-	shelfWidth := max(min(max(wallWidth, minShelf), len(names)), 1)
-	width := max(wallWidth, shelfWidth)
-	wallRows, shelfRows := rows(len(wall), wallWidth), rows(len(names), shelfWidth)
-	slot := func(column, row int) [3]uint32 {
-		return [3]uint32{uint32(column), uint32(row), uint32(width - 1 - column)}
+	wallWidth, wallRows := wallSize(len(wall))
+	shelfWidth := min(max(wallWidth, minShelf), len(names))
+	shelfRows := rows(len(names), shelfWidth)
+	// An open folder pushes aside what comes after it on every axis. The wall
+	// comes first from side to side, so the shelf can only lift it.
+	slot := func(from, width, column, row int) [3]uint32 {
+		return [3]uint32{uint32(from + column), uint32(row), uint32(from + width - 1 - column)}
 	}
 
 	points := make([]sp.LayoutPointOutput, 0, len(items))
 	for i, item := range wall {
-		index := slot((width-wallWidth)/2+i%wallWidth, shelfRows+wallRows-i/wallWidth)
+		index := slot(0, wallWidth, i%wallWidth, shelfRows+wallRows-i/wallWidth)
 		points = append(points, point(item, "sift front "+strconv.FormatUint(item.id, 10), index, [3]float32{}))
 	}
 	for i, name := range names {
-		index := slot((width-shelfWidth)/2+i%shelfWidth, shelfRows-1-i/shelfWidth)
+		index := slot(wallWidth, shelfWidth, i%shelfWidth, shelfRows-1-i/shelfWidth)
 		side := int(math.Ceil(math.Cbrt(float64(len(folders[name])))))
 		for n, item := range folders[name] {
 			points = append(points, point(item, "sift "+strings.Join(name[:], " / "), index, cell(n, side, len(folders[name]))))
 		}
 	}
-	middle := float32((width-wallWidth)/2) + float32(min(len(wall), wallWidth)-1)/2
-	across := float32(wallWidth-1)*math.Sqrt2 + 1
-	return points, [4]float32{
-		middle, float32(shelfRows+1) + float32(wallRows-1)/2, float32(width-1) - middle,
-		max(float32(wallRows), across/wallShape) / 2,
-	}
+	return points
 }
 
-func rows(n, width int) int { return (n + width - 1) / width }
+// wallSize is how many columns and rows a wall of n items has.
+func wallSize(n int) (width, height int) {
+	width = int(math.Ceil(math.Sqrt(float64(n) * wallShape / math.Sqrt2)))
+	return width, rows(n, width)
+}
+
+// wallLook is the look of a widget that shows a wall of n items.
+func wallLook(n int) [4]float32 {
+	width, height := wallSize(n)
+	middle := float32(min(n, width)-1) / 2
+	across := float32(width-1)*math.Sqrt2 + 1
+	return [4]float32{middle, float32(height-1) / 2, float32(width-1) - middle, max(float32(height), across/wallShape) / 2}
+}
+
+func rows(n, width int) int {
+	if n == 0 {
+		return 0
+	}
+	return (n + width - 1) / width
+}
 
 // cell is where an item is in its folder of n when the user opens it, from the
 // middle of a block with side items in each row.

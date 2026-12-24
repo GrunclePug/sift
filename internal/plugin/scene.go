@@ -32,16 +32,16 @@ type scene struct {
 
 	mu       sync.Mutex
 	front    []ref
-	wall     [4]float32       // where the layout "sift" last put them
 	previews map[int64]string // picture files by rejected ID, "" for those without one
 	folder   string           // of the pictures, once there are any
-	stop     context.CancelFunc
 	closed   bool
+	loading  map[int64]bool // rejected IDs whose pictures are being fetched
+	workers  int            // that fetch them
 	fetching sync.WaitGroup
 }
 
 func newScene(ctx context.Context, mediaDir string, logger *slog.Logger) *scene {
-	return &scene{ctx: ctx, logger: logger, tmp: filepath.Join(mediaDir, "tmp"), previews: make(map[int64]string), stop: func() {}}
+	return &scene{ctx: ctx, logger: logger, tmp: filepath.Join(mediaDir, "tmp"), previews: make(map[int64]string), loading: make(map[int64]bool)}
 }
 
 // show brings items to the front, instead of those that were.
@@ -51,28 +51,24 @@ func (s *scene) show(lib *app.App, front []ref) {
 	if s.closed || slices.Equal(front, s.front) {
 		return
 	}
-	s.front = front
-	s.stop()
-	ctx, stop := context.WithCancel(s.ctx)
-	s.stop = stop
-	wanted := make(chan int64, len(front))
 	for _, at := range front {
-		if at.rejected > 0 && s.previews[at.rejected] == "" {
+		if s.previews[at.rejected] == "" && !slices.Contains(s.front, at) {
 			delete(s.previews, at.rejected) // try again
-			wanted <- at.rejected
 		}
 	}
-	close(wanted)
-	for range min(previewWorkers, len(wanted)) {
-		s.fetching.Go(func() { s.fetch(ctx, lib, wanted) })
+	s.front = front
+	for ; s.workers < previewWorkers; s.workers++ {
+		s.fetching.Go(func() { s.fetch(lib) })
 	}
 	lib.Store.Wake()
 }
 
-func (s *scene) fetch(ctx context.Context, lib *app.App, wanted <-chan int64) {
-	for id := range wanted {
-		path, err := s.preview(ctx, lib, id)
-		if ctx.Err() != nil {
+// fetch gets pictures until every item in front has one or cannot have one. It
+// finishes those that are no longer in front, since they may be soon again.
+func (s *scene) fetch(lib *app.App) {
+	for id := s.wanted(); id > 0; id = s.wanted() {
+		path, err := s.preview(s.ctx, lib, id)
+		if s.ctx.Err() != nil {
 			return
 		}
 		if err != nil {
@@ -80,9 +76,25 @@ func (s *scene) fetch(ctx context.Context, lib *app.App, wanted <-chan int64) {
 		}
 		s.mu.Lock()
 		s.previews[id] = path
+		delete(s.loading, id)
 		s.mu.Unlock()
 		lib.Store.Wake()
 	}
+}
+
+// wanted returns the next rejected item to get a picture of, for the worker
+// that asks. The worker must stop when it gets 0.
+func (s *scene) wanted() int64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, at := range s.front {
+		if _, done := s.previews[at.rejected]; at.rejected > 0 && !done && !s.loading[at.rejected] {
+			s.loading[at.rejected] = true
+			return at.rejected
+		}
+	}
+	s.workers--
+	return 0
 }
 
 // preview saves the picture of a rejected item to a temporary file.
@@ -130,23 +142,6 @@ func (s *scene) pictures(front []ref) (loading, without int) {
 		}
 	}
 	return loading, without
-}
-
-// arranged notes where the layout put what stands in front.
-func (s *scene) arranged(wall [4]float32) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.wall = wall
-}
-
-// look is a button that shows the user what stands in front.
-func (s *scene) look() widget {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return widget{
-		Kind: "look", Text: "Go to them", Value: axisWall, Look: new(s.wall),
-		Hint: `To see them in front, open Catalog and choose the layout "sift".`,
-	}
 }
 
 // now returns what stands in front, and the pictures there are.
