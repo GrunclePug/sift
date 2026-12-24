@@ -425,10 +425,10 @@ func (s *Server) handleClearSimilar(w http.ResponseWriter, r *http.Request) {
 }
 
 func safeReturnPath(raw, fallback string) string {
-	raw = strings.TrimSpace(raw)
+	raw, _, _ = strings.Cut(strings.TrimSpace(raw), "#") // redirects take it for a part of the path
 	// "//" starts another site's address, and browsers read a backslash as a slash.
 	u, err := url.Parse(raw)
-	if err == nil && strings.HasPrefix(raw, "/") && !strings.HasPrefix(raw, "//") && !strings.Contains(u.Path+u.Fragment, `\`) {
+	if err == nil && strings.HasPrefix(raw, "/") && !strings.HasPrefix(raw, "//") && !strings.Contains(u.Path, `\`) {
 		return raw
 	}
 	return fallback

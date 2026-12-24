@@ -41,7 +41,7 @@ func TestLocalHostOnly(t *testing.T) {
 
 func TestSafeReturnPath(t *testing.T) {
 	for raw, want := range map[string]string{
-		"/queue?q=a%2Fb#top": "/queue?q=a%2Fb#top",
+		"/queue?q=a%2Fb#top": "/queue?q=a%2Fb",
 		"/library?q=a\\b":    "/library?q=a\\b",
 		"":                   "/fallback",
 		"queue":              "/fallback",
@@ -54,7 +54,7 @@ func TestSafeReturnPath(t *testing.T) {
 		"//?q=1":             "/fallback",
 		"/./\\evil.test":     "/fallback", // redirects shorten the path
 		"/x/../\\evil.test":  "/fallback",
-		"/x#/../\\evil.test": "/fallback",
+		"/x#/../\\evil.test": "/x",
 	} {
 		if got := safeReturnPath(raw, "/fallback"); got != want {
 			t.Errorf("safeReturnPath(%q) = %q, want %q", raw, got, want)

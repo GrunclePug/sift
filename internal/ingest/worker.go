@@ -1319,19 +1319,17 @@ func (m *Manager) cacheThumb(ctx context.Context, creatorSlug string, entry Disc
 	if err != nil {
 		return "", err
 	}
-	video := firstNonEmpty(entry.VideoURL, entry.RemoteMediaURL)
+	video := webAddress(firstNonEmpty(entry.VideoURL, entry.RemoteMediaURL))
 	switch {
 	case entry.ThumbURL != "":
 		_, err = DownloadDirect(ctx, entry.ThumbURL, abs, entry.SourceURL, maxThumbBytes)
-	case isDirectVideoURL(video, ""), entry.VideoURL != "" && media.IsSupportedVideoExt(entry.Ext):
+	case isDirectVideoURL(video, ""), video != "" && entry.VideoURL != "" && media.IsSupportedVideoExt(entry.Ext):
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, posterTimeout)
 		defer cancel()
 		args := []string{"-protocol_whitelist", "http,https,tls,tcp", "-user_agent", userAgent}
-		// ffmpeg sends the referer as it is, so a line break in it would let a
-		// site add requests of its own. Parsing refuses those.
-		if _, err := url.Parse(entry.SourceURL); err == nil {
-			args = append(args, "-referer", entry.SourceURL)
+		if page := webAddress(entry.SourceURL); page != "" {
+			args = append(args, "-referer", page)
 		}
 		err = media.MakeVideoThumb(ctx, m.cfg.FFmpegBin, video, abs, args...)
 	default:
@@ -1383,6 +1381,18 @@ func applyProbeToInput(in *store.UpsertItemInput, pr media.ProbeResult) {
 	if pr.MimeType != "" {
 		in.MimeType = pr.MimeType
 	}
+}
+
+// webAddress returns a site's address without its fragment, or nothing if it
+// isn't valid. ffmpeg sends addresses as they are, so a line break in one would
+// let a site add requests of its own.
+func webAddress(raw string) string {
+	raw, _, _ = strings.Cut(raw, "#") // parsing doesn't refuse line breaks there
+	u, err := url.Parse(raw)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") {
+		return ""
+	}
+	return raw
 }
 
 func isDirectVideoURL(remoteURL, sourceURL string) bool {

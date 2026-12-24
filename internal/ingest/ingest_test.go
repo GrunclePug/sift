@@ -513,10 +513,32 @@ func TestZenProfileInBothFolders(t *testing.T) {
 			}
 		}
 	}
+
+	// One folder can have the name for its own and the other as what Zen shows.
+	side := filepath.Join(folders[0], "At work")
+	if err := os.Mkdir(side, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(side, "cookies.sqlite"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for age, want := range map[time.Duration]string{0: side, time.Hour: filepath.Join(folders[1], "work")} {
+		if err := os.Chtimes(filepath.Join(side, "cookies.sqlite"), now, now.Add(-age)); err != nil {
+			t.Fatal(err)
+		}
+		got := ResolveCookies(config.Config{CookiesFromBrowser: "zen:At work::Personal"}, store.Source{})
+		if got.GalleryArg != "zen:"+want+"::Personal" || got.YTDLPArg != "firefox:"+want+"::Personal" || got.missingProfile() != nil {
+			t.Errorf("last used %v ago: %+v, want the profile in %s", age, got, want)
+		}
+	}
+
 	for _, root := range folders {
 		if err := os.Remove(filepath.Join(root, "profiles.ini")); err != nil {
 			t.Fatal(err)
 		}
+	}
+	if err := os.RemoveAll(side); err != nil {
+		t.Fatal(err)
 	}
 	if got := ResolveCookies(config.Config{CookiesFromBrowser: "auto"}, store.Source{}); got.GalleryArg != "zen:"+filepath.Join(folders[1], "work") {
 		t.Errorf("without a list of profiles, auto = %s", got.GalleryArg)

@@ -220,7 +220,7 @@ func TestThumbnailFromRemoteVideo(t *testing.T) {
 		t.Skip("ffmpeg not installed on PATH")
 	}
 	dir := t.TempDir()
-	for name, picture := range map[string]string{"clip": "testsrc2=duration=2", "short": "testsrc2=duration=0.5", "split": "testsrc=duration=2", "get": "smptebars=duration=2", "black": "color=black:duration=2"} {
+	for name, picture := range map[string]string{"clip": "testsrc2=duration=2", "short": "testsrc2=duration=0.5", "split": "testsrc=duration=2", "get": "smptebars=duration=2", "hash": "testsrc2=duration=1.5", "black": "color=black:duration=2"} {
 		cmd := exec.CommandContext(t.Context(), ffmpeg, "-v", "error", "-f", "lavfi", "-i", picture+":size=64x48:rate=10", "-pix_fmt", "yuv420p", filepath.Join(dir, name+".mp4"))
 		if out, err := cmd.CombinedOutput(); err != nil {
 			t.Fatalf("%v: %s", err, out)
@@ -230,7 +230,7 @@ func TestThumbnailFromRemoteVideo(t *testing.T) {
 	files := http.FileServer(http.Dir(dir))
 	site := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("X-Added") != "" {
-			t.Error("a post's address added a header")
+			t.Errorf("an address added a header to the request for %s", r.URL)
 		}
 		want := post
 		if r.URL.Path == "/split.mp4" {
@@ -254,8 +254,13 @@ func TestThumbnailFromRemoteVideo(t *testing.T) {
 			SourceURL: post, CanonicalURL: post + "#" + name, RemoteMediaURL: site.URL + "/" + name + ".mp4",
 		}
 	}
-	split := onX("split")
-	split.SourceURL += "\r\nX-Added: 1"
+	const added = " HTTP/1.1\r\nX-Added: 1\r\nX-Rest:"
+	split, hash, splitVideo := onX("split"), onX("hash"), onX("clip")
+	split.SourceURL += added
+	hash.SourceURL += "#" + added
+	hash.RemoteMediaURL += "#" + added
+	splitVideo.SourceItemID, splitVideo.CanonicalURL = "split video", post+"#split-video"
+	splitVideo.VideoURL, splitVideo.Ext = splitVideo.RemoteMediaURL+"?"+added, "mp4"
 	onPage, _ := parseYTDLPLine(fmt.Appendf(nil, `{"id": "page", "extractor_key": "HTML5MediaEmbed", "webpage_url": %q, "url": "%s/clip.mp4"}`, post, site.URL), store.PlatformGeneric, PullTarget{})
 	byID, _ := parseYTDLPLine(fmt.Appendf(nil, `{"id": "get", "ext": "mp4", "extractor_key": "HTML5MediaEmbed", "webpage_url": %q, "playlist_webpage_url": %q, "playlist_index": 2, "url": "%s/get?id=5"}`, post, post, site.URL), store.PlatformGeneric, PullTarget{})
 	for _, c := range []struct {
@@ -269,6 +274,8 @@ func TestThumbnailFromRemoteVideo(t *testing.T) {
 		{"missing", onX("missing"), false, false},
 		{"page", onPage, true, true},
 		{"split", split, true, true},
+		{"hash", hash, true, true},
+		{"split video", splitVideo, false, false},
 		{"without extension", byID, true, true},
 	} {
 		name, entry := c.name, c.entry

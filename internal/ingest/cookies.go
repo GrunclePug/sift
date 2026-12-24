@@ -112,10 +112,15 @@ func resolveBrowserSpec(spec string) CookieResolution {
 		if idx := strings.IndexByte(s, ':'); idx >= 0 {
 			profilePart = strings.TrimSpace(s[idx+1:])
 		}
-		if dir := resolveZenProfile(profilePart); dir != "" {
+		name, container, _ := strings.Cut(profilePart, "::")
+		if dir := resolveZenProfile(name); dir != "" {
+			arg := dir
+			if container != "" {
+				arg += "::" + container
+			}
 			return CookieResolution{
-				GalleryArg: "zen:" + dir,
-				YTDLPArg:   "firefox:" + dir,
+				GalleryArg: "zen:" + arg,
+				YTDLPArg:   "firefox:" + arg,
 				Display:    "zen (" + filepath.Base(dir) + ")",
 			}
 		}
@@ -146,14 +151,23 @@ func resolveZenProfile(name string) string {
 	if filepath.IsAbs(name) {
 		return name
 	}
-	var dirs []string
+	named := map[string][]string{} // the case of a name only matters if it tells two apart
 	for _, root := range roots {
 		if dir := filepath.Join(root, name); isDir(dir) {
-			dirs = append(dirs, dir)
+			named[name] = append(named[name], dir)
+			continue
+		}
+		for _, sec := range readProfilesINI(root) {
+			n, path := sec.values["Name"], sec.values["Path"]
+			if strings.HasPrefix(sec.name, "Profile") && strings.EqualFold(n, name) && path != "" {
+				named[n] = append(named[n], profileDir(root, path))
+			}
 		}
 	}
-	if len(dirs) == 0 {
-		dirs = namedProfiles(roots, name)
+	dirs := named[name]
+	if len(named) == 1 {
+		for _, dirs = range named {
+		}
 	}
 	if len(dirs) == 0 {
 		if len(roots) == 0 {
@@ -162,26 +176,6 @@ func resolveZenProfile(name string) string {
 		return filepath.Join(roots[0], name)
 	}
 	return firstNonEmpty(lastUsedProfile(dirs), dirs[0])
-}
-
-// namedProfiles returns the folders of the profiles that the browser shows as
-// name. Its case only matters if it tells two names apart.
-func namedProfiles(roots []string, name string) []string {
-	named := map[string][]string{}
-	for _, root := range roots {
-		for _, sec := range readProfilesINI(root) {
-			n, path := sec.values["Name"], sec.values["Path"]
-			if strings.HasPrefix(sec.name, "Profile") && strings.EqualFold(n, name) && path != "" {
-				named[n] = append(named[n], profileDir(root, path))
-			}
-		}
-	}
-	if len(named) == 1 {
-		for _, dirs := range named {
-			return dirs
-		}
-	}
-	return named[name]
 }
 
 func defaultZenProfileDir() string {
