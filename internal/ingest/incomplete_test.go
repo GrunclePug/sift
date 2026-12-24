@@ -207,11 +207,13 @@ func TestPullOfBrokenPostAfterOtherError(t *testing.T) {
 // gallery-dl lists the parts of a profile one after the other. An error in the
 // first counts even if the pull then stops at a known post of the second.
 func TestPullStopsAfterError(t *testing.T) {
+	const list = `[[-1,{"error":"AbortExtraction","message":"redirect to login page"}],[3,"http://127.0.0.1:1/new.mp4",{"post_shortcode":"new","num":1,"extension":"mp4"}]]`
 	for name, script := range map[string]string{
-		"listed": gdlListing("breaks off", "new.mp4", "old.mp4"),
+		"listed":    gdlListing("breaks off", "new.mp4", "old.mp4"),
+		"one array": "echo '" + strings.ReplaceAll(list, "],[", "],\n[") + "'\n",
 		"resolved": `case "$*" in
 *--dump-json*) echo '[6,"https://www.instagram.com/demo/posts/",{}]' ;;
-*--resolve-json*) echo '[[-1,{"error":"AbortExtraction","message":"redirect to login page"}],[3,"http://127.0.0.1:1/new.mp4",{"post_shortcode":"new","num":1,"extension":"mp4"}]]' ;;
+*--resolve-json*) echo '` + list + `' ;;
 esac
 `,
 	} {

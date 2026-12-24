@@ -115,8 +115,35 @@ func TestConcurrentPairDecisions(t *testing.T) {
 				kept++
 			}
 		}
-		if kept != 1 || (errs[0] == nil) == (errs[1] == nil) {
+		if kept != 1 {
 			t.Fatalf("pair %d: %d copies left after %v", n, kept, errs)
+		}
+	}
+}
+
+// A scan that read the fingerprints before an item was rejected opens a pair
+// with it afterwards. No answer to that may bring the item back.
+func TestPairWithRejectedItem(t *testing.T) {
+	for _, action := range []string{"keep_left", "keep_right", "keep_both", "reject_both"} {
+		r := youtubeRig(t)
+		left, right := r.approved("left", 0), r.add("right", 0)
+		if err := r.mgr.RejectItem(t.Context(), right.ID); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := r.st.UpsertDuplicatePair(t.Context(), left.ID, right.ID, 0, 95, "", store.DupMatchDuplicate); err != nil {
+			t.Fatal(err)
+		}
+		pair := r.pair(right)
+		if _, err := r.mgr.ResolveDuplicatePair(t.Context(), pair.ID, action, pair.State()); err != nil {
+			t.Errorf("%s: %v", action, err)
+		}
+		for id, want := range map[int64]string{left.ID: store.StatusApproved, right.ID: store.StatusRejected} {
+			if item, err := r.st.GetItem(t.Context(), id); err != nil || item.Status != want {
+				t.Errorf("%s: item %q became %s (%v), want %s", action, item.Title, item.Status, err, want)
+			}
+		}
+		if _, open, err := r.st.ListDuplicatePairs(t.Context(), store.DuplicatePairFilter{}); err != nil || open != 0 {
+			t.Errorf("%s: %d pairs are still open, %v", action, open, err)
 		}
 	}
 }

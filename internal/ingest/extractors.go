@@ -381,14 +381,15 @@ func StreamGalleryDL(ctx context.Context, cfg config.Config, src store.Source, t
 	scanErr := scanner.Err()
 	runErr := cmd.Wait()
 
-	if stoppedEarly {
-		if len(gdlErrs) > 0 {
+	// Errors from before a stop count too.
+	stopped := func() error {
+		if callbackErr == nil && len(gdlErrs) > 0 {
 			return formatGalleryDLError(cfg, src, target.URL, gdlErrs)
 		}
-		return nil
-	}
-	if callbackErr != nil {
 		return callbackErr
+	}
+	if stoppedEarly || callbackErr != nil {
+		return stopped()
 	}
 
 	// Support pretty-printed multi-line JSON arrays (for example from stubs or custom wrappers).
@@ -399,7 +400,7 @@ func StreamGalleryDL(ctx context.Context, cfg config.Config, src store.Source, t
 		}
 		gdlErrs = append(gdlErrs, errs...)
 		if !deliver(entries) {
-			return callbackErr
+			return stopped()
 		}
 	}
 

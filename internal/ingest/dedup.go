@@ -170,7 +170,9 @@ func (m *Manager) ResolveDuplicatePair(ctx context.Context, pairID int64, action
 	if err != nil {
 		return ResolveResult{}, err
 	}
-	if pair.LeftItem == nil {
+	// A scan that was running while an item was rejected can bring its pair back.
+	rejected := func(item *store.Item) bool { return item != nil && item.Status == store.StatusRejected }
+	if pair.LeftItem == nil || rejected(pair.LeftItem) || rejected(pair.RightItem) {
 		_ = m.store.SetDuplicatePairStatus(ctx, pair.ID, store.DupStatusResolved)
 		return ResolveResult{NeedsRefresh: true, Message: "Cleared stale duplicate pair"}, nil
 	}
@@ -191,7 +193,7 @@ func (m *Manager) ResolveDuplicatePair(ctx context.Context, pairID int64, action
 	if pair, err = m.store.GetDuplicatePair(ctx, pairID); err != nil {
 		return ResolveResult{}, err
 	}
-	if pair.State() != seen {
+	if pair.Status != store.DupStatusOpen || pair.State() != seen {
 		return ResolveResult{}, ErrDecided
 	}
 

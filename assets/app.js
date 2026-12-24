@@ -567,6 +567,11 @@
   });
 
   document.addEventListener("htmx:before:request", function (ev) {
+    // The second half of a double click waits until the first is answered.
+    if (!ev.detail.ctx.sourceElement.isConnected) {
+      ev.preventDefault();
+      return;
+    }
     showActionError(ev.detail.ctx, "");
     var slide = ev.detail.ctx.sourceElement.closest(".review-slide");
     if (!slide) return;

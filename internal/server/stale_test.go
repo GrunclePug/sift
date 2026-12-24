@@ -189,19 +189,19 @@ func TestResolveStaleDuplicatePair(t *testing.T) {
 
 	// The right copy is approved in the viewer while the page is open.
 	rightPath := r.approve(right)
-	untouched := func() {
+	decideAll := func(seen string) {
 		t.Helper()
+		for _, action := range []string{"keep_left", "keep_right", "reject_both"} {
+			r.wantStale(r.post(resolve, url.Values{"action": {action}, "seen": {seen}}, "/duplicates"), "/duplicates")
+		}
 		for id, path := range map[int64]string{left.ID: leftPath, right.ID: rightPath} {
 			if _, err := os.Stat(path); err != nil || r.status(id) != store.StatusApproved {
 				t.Errorf("item %d is %s, %v", id, r.status(id), err)
 			}
 		}
 	}
-	for _, action := range []string{"keep_left", "keep_right", "reject_both"} {
-		r.wantStale(r.post(resolve, url.Values{"action": {action}, "seen": {seen}}, "/duplicates"), "/duplicates")
-		r.wantStale(r.post(resolve, url.Values{"action": {action}}, "/duplicates"), "/duplicates")
-	}
-	untouched()
+	decideAll(seen)
+	decideAll("")
 
 	// Another tab kept both.
 	pair, err := r.st.GetDuplicatePair(t.Context(), pairs[0].ID)
@@ -212,10 +212,12 @@ func TestResolveStaleDuplicatePair(t *testing.T) {
 	if rec := r.post(resolve, url.Values{"action": {"keep_both"}, "seen": {seen}}, "/duplicates"); rec.Code != http.StatusOK {
 		t.Fatalf("keep both = %d %s", rec.Code, rec.Body)
 	}
-	for _, action := range []string{"keep_left", "keep_right", "reject_both"} {
-		r.wantStale(r.post(resolve, url.Values{"action": {action}, "seen": {seen}}, "/duplicates"), "/duplicates")
+	decideAll(seen)
+	// Nor may a page that knows the pair is closed.
+	if pair, err = r.st.GetDuplicatePair(t.Context(), pair.ID); err != nil {
+		t.Fatal(err)
 	}
-	untouched()
+	decideAll(pair.State())
 }
 
 // An item can be in several pairs. After a decision that changes it, the other
