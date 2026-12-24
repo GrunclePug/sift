@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -209,14 +210,16 @@ func (m *Manager) resolvePostPreviews(ctx context.Context, rej store.RejectedSou
 	if matchedExact || len(entries) != 1 || fileInPost(entries[0].item()) != fileInPost(rejected) || isStory(rejected) {
 		return nil
 	}
-	ids, _ := videoIDs(rejected)
-	hasID := rejected.Platform == store.PlatformGeneric && strings.HasPrefix(rejected.RemoteMediaURL, "ytdl:") && len(ids) > 0
 	video, _, err := m.videoToOpen(ctx, m.itemSource(ctx, rejected), rejected)
 	if err != nil {
 		return err
 	}
 	isLink := video.alone || len(video.ids) == 0 && video.name == ""
-	if !hasID && (isLink || entries[0].mayBe(rejected)) {
+	ids, _ := videoIDs(rejected)
+	found, _ := videoIDs(entries[0].item())
+	isSame := slices.ContainsFunc(ids, func(id string) bool { return slices.Contains(found, id) })
+	hasID := rejected.Platform == store.PlatformGeneric && len(ids) > 0 && (!isLink || strings.HasPrefix(rejected.RemoteMediaURL, "ytdl:"))
+	if isSame || !hasID && (isLink || entries[0].mayBe(rejected)) {
 		first := entries[0]
 		thumb := first.ThumbURL
 		if thumb == "" && first.MediaType == store.MediaImage {

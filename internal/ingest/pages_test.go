@@ -473,6 +473,9 @@ func TestPreviewOfVideoOfPage(t *testing.T) {
 		UPDATE sources SET extractor = 'auto' WHERE id = 1`
 	const noSource = `UPDATE items SET source_id = NULL WHERE source_item_id LIKE '%s1';
 		UPDATE rejected_sources SET source_id = NULL WHERE source_item_id LIKE '%s1'`
+	const renamed = `UPDATE items SET source_item_id = 'old ' || substr(source_item_id, -2) WHERE source_item_id LIKE '%c1' OR source_item_id LIKE '%s1';
+		UPDATE rejected_sources SET source_item_id = 'old ' || substr(source_item_id, -2) WHERE source_item_id LIKE '%c1' OR source_item_id LIKE '%s1'`
+	const noSources = "UPDATE items SET source_id = NULL; UPDATE rejected_sources SET source_id = NULL"
 	noID := "DELETE FROM items; UPDATE rejected_sources SET source_item_id = '" + addressHash(showsPage) + "-shows-1' WHERE source_item_id LIKE '%s1'"
 	for _, release := range releases {
 		for _, c := range []struct {
@@ -482,15 +485,19 @@ func TestPreviewOfVideoOfPage(t *testing.T) {
 			want                         bool
 		}{
 			{"still there", clipsPage, "c1", "c1", false, "", true},
+			{"site renamed", clipsPage, "c1", "c1", false, renamed, true},
 			{"another", clipsPage, "c1", "new", false, "", false},
 			{"another, alone", clipsPage, "c1", "new", true, "", false},
 			{"another", showsPage, "s1", "new", false, "", false},
+			{"another, alone", showsPage, "s1", "new", true, "", false},
+			{"another, alone, without any source", showsPage, "s1", "new", true, noSources, false},
+			{"alone, site renamed", showsPage, "s1", "s1", true, renamed, true},
 			{"link", showsPage, "s1", "x1", false, link, true},
 			{"without its source", showsPage, "s1", "x1", false, noSource, true},
 			{"without an ID", showsPage, "shows-1", "new", false, noID, false},
 		} {
 			if c.edit != "" && release == "now" {
-				continue // sift knows that this is no link
+				continue // these are for what older versions saved
 			}
 			t.Run(release+", "+c.page+", "+c.name, func(t *testing.T) {
 				r := pagesFrom(t, release)
