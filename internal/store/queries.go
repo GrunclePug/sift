@@ -977,21 +977,21 @@ func (s *Store) RejectItem(ctx context.Context, itemID int64) (RejectCleanup, er
 		return RejectCleanup{}, err
 	}
 	var (
-		platform, sourceItemID, sourceURL, canonicalURL, title, creatorName string
-		mediaType, contentSHA256, phash                                     string
-		durationSeconds                                                     float64
-		dupOfItemID                                                         int64
-		cleanup                                                             RejectCleanup
+		rej         RejectedSource
+		dupOfItemID int64
+		cleanup     RejectCleanup
 	)
 	err = tx.QueryRowContext(ctx, `
 		SELECT i.platform, i.source_item_id, i.source_url, i.canonical_url, i.title, c.name,
-		       i.media_type, i.duration_seconds, i.content_sha256, i.phash, COALESCE(i.dup_of_item_id, 0),
+		       i.media_type, i.duration_seconds, i.content_sha256, i.phash,
+		       i.creator_id, COALESCE(i.source_id, 0), i.remote_media_url, COALESCE(i.dup_of_item_id, 0),
 		       i.staged_path, i.library_path, i.thumb_path
 		FROM items i
 		JOIN creators c ON c.id = i.creator_id
 		WHERE i.id = ?`, itemID).
-		Scan(&platform, &sourceItemID, &sourceURL, &canonicalURL, &title, &creatorName,
-			&mediaType, &durationSeconds, &contentSHA256, &phash, &dupOfItemID,
+		Scan(&rej.Platform, &rej.SourceItemID, &rej.SourceURL, &rej.CanonicalURL, &rej.Title, &rej.CreatorName,
+			&rej.MediaType, &rej.DurationSeconds, &rej.ContentSHA256, &rej.PHash,
+			&rej.CreatorID, &rej.SourceID, &rej.RemoteMediaURL, &dupOfItemID,
 			&cleanup.StagedPath, &cleanup.LibraryPath, &cleanup.ThumbPath)
 	if errors.Is(err, sql.ErrNoRows) {
 		_ = tx.Rollback()
@@ -1005,30 +1005,9 @@ func (s *Store) RejectItem(ctx context.Context, itemID int64) (RejectCleanup, er
 	// copy, tombstone its URL/ID without saving its visual hashes so future cross-posts
 	// continue to match the kept item rather than showing as "Matches rejected".
 	if dupOfItemID > 0 {
-		contentSHA256 = ""
-		phash = ""
+		rej.ContentSHA256, rej.PHash = "", ""
 	}
-
-	now := nowUTC()
-	if _, err := tx.ExecContext(ctx, `
-		INSERT INTO rejected_sources (
-			platform, source_item_id, source_url, canonical_url,
-			title, creator_name, rejected_at,
-			media_type, duration_seconds, content_sha256, phash
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-		ON CONFLICT (platform, source_item_id) DO UPDATE SET
-			source_url = excluded.source_url,
-			canonical_url = excluded.canonical_url,
-			title = excluded.title,
-			creator_name = excluded.creator_name,
-			rejected_at = excluded.rejected_at,
-			media_type = CASE WHEN excluded.media_type <> '' THEN excluded.media_type ELSE rejected_sources.media_type END,
-			duration_seconds = CASE WHEN excluded.duration_seconds > 0 THEN excluded.duration_seconds ELSE rejected_sources.duration_seconds END,
-			content_sha256 = CASE WHEN excluded.content_sha256 <> '' THEN excluded.content_sha256 ELSE rejected_sources.content_sha256 END,
-			phash = CASE WHEN excluded.phash <> '' THEN excluded.phash ELSE rejected_sources.phash END`,
-		platform, sourceItemID, sourceURL, canonicalURL, title, creatorName, now,
-		mediaType, durationSeconds, contentSHA256, phash,
-	); err != nil {
+	if err := recordRejectedSource(ctx, tx, rej); err != nil {
 		_ = tx.Rollback()
 		return RejectCleanup{}, fmt.Errorf("record rejected source: %w", err)
 	}
@@ -1036,7 +1015,7 @@ func (s *Store) RejectItem(ctx context.Context, itemID int64) (RejectCleanup, er
 	if _, err := tx.ExecContext(ctx, `
 		UPDATE items SET status = ?, decided_at = ?, staged_path = '', library_path = '', thumb_path = '',
 		                 dup_of_item_id = NULL, dup_of_rejected_id = NULL, dup_score = 0, dup_reason = '', error_message = ''
-		WHERE id = ?`, StatusRejected, now, itemID); err != nil {
+		WHERE id = ?`, StatusRejected, nowUTC(), itemID); err != nil {
 		_ = tx.Rollback()
 		return RejectCleanup{}, fmt.Errorf("mark item rejected: %w", err)
 	}

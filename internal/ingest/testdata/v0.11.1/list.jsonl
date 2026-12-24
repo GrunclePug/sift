@@ -1,0 +1,8 @@
+{"id":"watch","title":"Video 1","extractor_key":"Generic","webpage_url":"https://a.test/watch?s=1"}
+{"id":"watch","title":"Video 2","extractor_key":"Generic","webpage_url":"https://a.test/watch?s=2"}
+{"id":"watch","title":"Video without a number","extractor_key":"Generic","webpage_url":"https://a.test/watch"}
+{"id":"clips-1","title":"Clip 1","extractor_key":"HTML5MediaEmbed","webpage_url":"https://a.test/clips/?si=x&page=2#top","playlist_index":1,"playlist_webpage_url":"https://a.test/clips/?si=x&page=2#top"}
+{"id":"clips-2","title":"Clip 2","extractor_key":"HTML5MediaEmbed","webpage_url":"https://a.test/clips/?si=x&page=2#top","playlist_index":2,"playlist_webpage_url":"https://a.test/clips/?si=x&page=2#top"}
+{"id":"talk","title":"Talk","extractor_key":"Generic","webpage_url":"https://a.test/talk?utm_source=feed&feature=2&lang=en"}
+{"id":"76979871","title":"Own ID","extractor_key":"Vimeo","webpage_url":"https://vimeo.com/76979871?t=5"}
+{"id":"abc","title":"On YouTube","extractor_key":"Youtube","webpage_url":"https://www.youtube.com/live/abc?si=1&t=5"}

@@ -43,6 +43,8 @@ func TestNormalizeAndBuildPullTargets(t *testing.T) {
 		{"yt handle with a dot", store.PlatformYouTube, "john.doe", "https://www.youtube.com/@john.doe"},
 		{"twitter bare handle", store.PlatformTwitter, "artist", "https://x.com/artist"},
 		{"other site", store.PlatformGeneric, "clips.example", "https://clips.example"},
+		{"other site with parameters", store.PlatformGeneric, "clips.example/?t=new&s=cats&si=1&pp=2&feature=3&utm_source=feed&igsh=x", "https://clips.example?feature=3&pp=2&s=cats&si=1&t=new"},
+		{"YouTube on another site", store.PlatformGeneric, "https://www.youtube.com/live/abc?si=x&t=5", "https://www.youtube.com/live/abc"},
 	}
 
 	for _, tc := range cases {

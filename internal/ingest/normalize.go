@@ -157,11 +157,15 @@ func CanonicalizeURL(platform, raw string) string {
 		u.Host = "www.instagram.com"
 	}
 
-	// Strip common tracking query parameters while keeping meaningful ones.
+	// Strip common tracking query parameters while keeping meaningful ones. On
+	// other sites, /watch?s=1 and /watch?s=2 can be two videos.
+	tracking := []string{"igsh", "igshid", "ref_src", "ref_url"}
+	if DetectPlatform(raw) != store.PlatformGeneric {
+		tracking = append(tracking, "s", "t", "si", "pp", "feature")
+	}
 	q := u.Query()
 	for key := range q {
-		lk := strings.ToLower(key)
-		if strings.HasPrefix(lk, "utm_") || lk == "si" || lk == "pp" || lk == "feature" || lk == "igsh" || lk == "igshid" || lk == "s" || lk == "t" || lk == "ref_src" || lk == "ref_url" {
+		if lk := strings.ToLower(key); strings.HasPrefix(lk, "utm_") || slices.Contains(tracking, lk) {
 			q.Del(key)
 		}
 	}

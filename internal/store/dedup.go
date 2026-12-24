@@ -746,13 +746,21 @@ func strongerMatchKind(a, b string) string {
 // RecordRejectedSource inserts a tombstone directly into rejected_sources
 // (used when auto-skipping an exact SHA-256 duplicate before queuing it).
 func (s *Store) RecordRejectedSource(ctx context.Context, r RejectedSource) error {
-	now := nowUTC()
-	_, err := s.write.ExecContext(ctx, `
+	return recordRejectedSource(ctx, s.write, r)
+}
+
+func recordRejectedSource(ctx context.Context, db interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}, r RejectedSource) error {
+	// A pull can outlive its source and creator.
+	_, err := db.ExecContext(ctx, `
 		INSERT INTO rejected_sources (
 			platform, source_item_id, source_url, canonical_url,
 			title, creator_name, rejected_at,
-			media_type, duration_seconds, content_sha256, phash
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			media_type, duration_seconds, content_sha256, phash,
+			remote_media_url, creator_id, source_id
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+			(SELECT id FROM creators WHERE id = ?), (SELECT id FROM sources WHERE id = ?))
 		ON CONFLICT (platform, source_item_id) DO UPDATE SET
 			source_url = excluded.source_url,
 			canonical_url = excluded.canonical_url,
@@ -762,10 +770,14 @@ func (s *Store) RecordRejectedSource(ctx context.Context, r RejectedSource) erro
 			media_type = CASE WHEN excluded.media_type <> '' THEN excluded.media_type ELSE rejected_sources.media_type END,
 			duration_seconds = CASE WHEN excluded.duration_seconds > 0 THEN excluded.duration_seconds ELSE rejected_sources.duration_seconds END,
 			content_sha256 = CASE WHEN excluded.content_sha256 <> '' THEN excluded.content_sha256 ELSE rejected_sources.content_sha256 END,
-			phash = CASE WHEN excluded.phash <> '' THEN excluded.phash ELSE rejected_sources.phash END`,
+			phash = CASE WHEN excluded.phash <> '' THEN excluded.phash ELSE rejected_sources.phash END,
+			remote_media_url = CASE WHEN excluded.remote_media_url <> '' THEN excluded.remote_media_url ELSE rejected_sources.remote_media_url END,
+			creator_id = COALESCE(excluded.creator_id, rejected_sources.creator_id),
+			source_id = COALESCE(excluded.source_id, rejected_sources.source_id)`,
 		r.Platform, r.SourceItemID, r.SourceURL, r.CanonicalURL,
-		strings.TrimSpace(r.Title), strings.TrimSpace(r.CreatorName), now,
+		strings.TrimSpace(r.Title), strings.TrimSpace(r.CreatorName), nowUTC(),
 		r.MediaType, r.DurationSeconds, r.ContentSHA256, r.PHash,
+		r.RemoteMediaURL, r.CreatorID, r.SourceID,
 	)
 	return err
 }

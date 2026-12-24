@@ -1,0 +1,4 @@
+[3, "https://c.test/a/1.jpg", {"title": "Same 1", "id": 55, "num": 1, "extension": "jpg"}]
+[3, "https://c.test/a/2.jpg?s=2", {"title": "Same 2", "id": 55, "num": 2, "extension": "jpg"}]
+[3, "https://cdn.test/a.mp4", {"title": "Same 3", "post_url": "https://c.test/post/8", "id": 8, "num": 1, "extension": "mp4"}]
+[3, "https://cdn.test/b.mp4", {"title": "Same 4", "post_url": "https://c.test/post/8", "id": 8, "num": 2, "extension": "mp4"}]

@@ -199,12 +199,13 @@ printf clip > "$(dirname "$out")/clip.mp4"
 	}
 }
 
-// The rejected list needs the type to restore the right kind of file.
-func TestReplacedCopyKeepsItsType(t *testing.T) {
+// The rejected list needs all that to restore the right file.
+func TestReplacedCopyKeepsTypeAndLink(t *testing.T) {
 	r := youtubeRig(t)
-	link := "https://www.instagram.com/p/old/"
+	link, file := "https://www.instagram.com/p/old/", "https://cdn.test/old.jpg"
 	old, _, err := r.st.InsertPendingItem(t.Context(), store.UpsertItemInput{
-		CreatorID: r.src.CreatorID, Platform: store.PlatformInstagram, SourceItemID: "old", SourceURL: link, CanonicalURL: link, MediaType: store.MediaImage,
+		CreatorID: r.src.CreatorID, SourceID: r.src.ID, Platform: store.PlatformInstagram, SourceItemID: "old", SourceURL: link, CanonicalURL: link,
+		Title: "old", MediaType: store.MediaImage, RemoteMediaURL: file,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -214,8 +215,8 @@ func TestReplacedCopyKeepsItsType(t *testing.T) {
 	if _, err := r.mgr.ResolveDuplicatePair(t.Context(), pair.ID, "keep_right", pair.State()); err != nil {
 		t.Fatal(err)
 	}
-	rejected, err := r.st.ListRejected(t.Context(), "", 10)
-	if err != nil || len(rejected) != 1 || rejected[0].MediaType != store.MediaImage {
-		t.Errorf("rejected = %+v, %v, want the image", rejected, err)
+	rej := r.rejected()["old"]
+	if rej.MediaType != store.MediaImage || rej.RemoteMediaURL != file || rej.SourceID != r.src.ID || rej.CreatorID != r.src.CreatorID {
+		t.Errorf("rejected = %+v, want the image", rej)
 	}
 }

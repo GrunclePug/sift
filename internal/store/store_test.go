@@ -168,6 +168,8 @@ func TestRejectionMemoryPersistsAcrossCreatorDeletionAndUnreject(t *testing.T) {
 		Title:        "Sketch #1",
 		MediaType:    MediaImage,
 		StagedPath:   "staging/artist-one/twitter/tweet_999_1.jpg",
+
+		RemoteMediaURL: "https://cdn.example.com/999.jpg",
 	})
 	if err != nil || !created {
 		t.Fatalf("insert pending: created=%v err=%v", created, err)
@@ -221,6 +223,9 @@ func TestRejectionMemoryPersistsAcrossCreatorDeletionAndUnreject(t *testing.T) {
 	rejList, err := st.ListRejected(ctx, "Sketch", 10)
 	if err != nil || len(rejList) != 1 {
 		t.Fatalf("ListRejected: len=%d err=%v", len(rejList), err)
+	}
+	if rej, err := st.GetRejectedSource(ctx, rejList[0].ID); err != nil || rej.RemoteMediaURL != "https://cdn.example.com/999.jpg" {
+		t.Errorf("the rejection has the link %q (%v)", rej.RemoteMediaURL, err)
 	}
 	if err := st.Unreject(ctx, rejList[0].ID); err != nil {
 		t.Fatalf("Unreject: %v", err)

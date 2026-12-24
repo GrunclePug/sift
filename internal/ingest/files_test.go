@@ -70,6 +70,7 @@ exit 0
 		{"video 2 of a page with a fragment", store.PlatformGeneric, store.MediaVideo, "https://site.test/clips#top", "#2", "https://site.test/clips/2", "gallery-dl 2", ""},
 		{"page with a number", store.PlatformGeneric, store.MediaVideo, "https://site.test/clips#3", "", "https://site.test/clips/1", "yt-dlp 1", "https://cdn.test/yt-1.mp4"},
 		{"picture 2 without a post", store.PlatformGeneric, store.MediaImage, site.URL + "/2.jpg", "#2", site.URL + "/2.jpg", "gallery-dl all", ""},
+		{"video 2 without a post", store.PlatformGeneric, store.MediaVideo, "https://site.test/2.mp4", "#2", "https://site.test/2.mp4", "yt-dlp 1", "https://cdn.test/yt-1.mp4"},
 		{"X video 1", store.PlatformTwitter, store.MediaVideo, tweet, "", site.URL + "/1.mp4", "yt-dlp 1", "https://cdn.test/yt-1.mp4"},
 		{"X video 2", store.PlatformTwitter, store.MediaVideo, tweet, "#2", site.URL + "/2.mp4", "gallery-dl 2", ""},
 		{"X link to YouTube", store.PlatformTwitter, store.MediaVideo, tweet + "2", "#2", "ytdl:" + tube, "yt-dlp 1", "https://cdn.test/yt-1.mp4"},

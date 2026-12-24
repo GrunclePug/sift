@@ -1,0 +1,2 @@
+{"id":"","title":"No ID","extractor_key":"Generic","webpage_url":"https://a.test/unnamed?t=1"}
+{"id":"named","title":"ID without address","extractor_key":"Generic","webpage_url":"https://a.test/named?s=1"}

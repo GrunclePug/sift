@@ -175,6 +175,11 @@ func (s *Store) migrate(ctx context.Context) error {
 		if _, err := tx.ExecContext(ctx, m.sql); err != nil {
 			return fmt.Errorf("exec migration %s: %w", m.name, err)
 		}
+		if m.version == 6 {
+			if err := restoreAddresses(ctx, tx); err != nil {
+				return fmt.Errorf("exec migration %s: %w", m.name, err)
+			}
+		}
 		if _, err := tx.ExecContext(ctx, fmt.Sprintf("PRAGMA user_version = %d", m.version)); err != nil {
 			return fmt.Errorf("set user_version %d: %w", m.version, err)
 		}

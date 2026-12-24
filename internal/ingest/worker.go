@@ -361,6 +361,7 @@ func (m *Manager) retireReplacedItem(ctx context.Context, oldItem store.Item, re
 		Title:        "[Replaced by higher-quality copy] " + oldItem.Title,
 		CreatorName:  oldItem.CreatorName,
 		MediaType:    oldItem.MediaType, DurationSeconds: oldItem.DurationSeconds,
+		CreatorID: oldItem.CreatorID, SourceID: oldItem.SourceID, RemoteMediaURL: oldItem.RemoteMediaURL,
 	})
 	if replacementID > 0 {
 		_ = m.store.RepointDuplicates(ctx, oldItem.ID, replacementID)
@@ -901,6 +902,9 @@ func (m *Manager) ingestDiscovered(ctx context.Context, src store.Source, entry 
 				CreatorName:     src.CreatorName,
 				MediaType:       entry.MediaType,
 				DurationSeconds: in.DurationSeconds,
+				CreatorID:       src.CreatorID,
+				SourceID:        src.ID,
+				RemoteMediaURL:  entry.RemoteMediaURL,
 			})
 			return ingestResult{skipped: true}, nil
 		}
@@ -1021,6 +1025,9 @@ func videoPage(item store.Item) (page string, number int, ok bool) {
 	linked, isLinked := strings.CutPrefix(item.RemoteMediaURL, "ytdl:")
 	switch {
 	case item.Platform == store.PlatformGeneric && item.RemoteMediaURL == item.SourceURL:
+		if media.IsSupportedVideoExt(extFromURLOrDefault(item.SourceURL, "")) {
+			number = 1 // the file itself, found by gallery-dl without a post
+		}
 		return item.SourceURL, number, true // found by yt-dlp
 	case namelessStory(item), strings.Contains(item.SourceURL, "instagram.com/s/"):
 		return "", 0, false // yt-dlp can't pick one story of a highlight

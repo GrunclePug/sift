@@ -18,23 +18,27 @@ const rejectedEffectiveMediaTypeSQL = `COALESCE(
 	END
 )`
 
-// GetRejectedSource loads one rejected_sources row joined with any retained
-// items metadata (remote_media_url, dimensions, creator_id, source_id).
-func (s *Store) GetRejectedSource(ctx context.Context, id int64) (RejectedSource, error) {
+// rejectedFromSQL is the rejected items with what is left of them in items.
+const rejectedFromSQL = `
+	FROM rejected_sources r
+	LEFT JOIN items i ON i.platform = r.platform AND i.source_item_id = r.source_item_id`
+
+// selectRejectedSQL selects what scanRejected reads. Items rejected on arrival
+// were never in items.
+const selectRejectedSQL = `
+	SELECT r.id, r.platform, r.source_item_id, r.source_url, r.canonical_url,
+	       r.title, r.creator_name, r.rejected_at,
+	       ` + rejectedEffectiveMediaTypeSQL + `,
+	       CASE WHEN r.duration_seconds > 0 THEN r.duration_seconds ELSE COALESCE(i.duration_seconds, 0) END,
+	       r.content_sha256, r.phash,
+	       COALESCE(i.id, 0), COALESCE(i.creator_id, r.creator_id, 0), COALESCE(i.source_id, r.source_id, 0),
+	       COALESCE(NULLIF(i.remote_media_url, ''), r.remote_media_url),
+	       COALESCE(i.width, 0), COALESCE(i.height, 0),
+	       COALESCE(i.published_at, ''), COALESCE(i.description, '')` + rejectedFromSQL
+
+func scanRejected(row interface{ Scan(...any) error }) (RejectedSource, error) {
 	var r RejectedSource
-	err := s.read.QueryRowContext(ctx, `
-		SELECT r.id, r.platform, r.source_item_id, r.source_url, r.canonical_url,
-		       r.title, r.creator_name, r.rejected_at,
-		       `+rejectedEffectiveMediaTypeSQL+`,
-		       CASE WHEN r.duration_seconds > 0 THEN r.duration_seconds ELSE COALESCE(i.duration_seconds, 0) END,
-		       r.content_sha256, r.phash,
-		       COALESCE(i.id, 0), COALESCE(i.creator_id, 0), COALESCE(i.source_id, 0),
-		       COALESCE(i.remote_media_url, ''), COALESCE(i.width, 0), COALESCE(i.height, 0),
-		       COALESCE(i.published_at, ''), COALESCE(i.description, '')
-		FROM rejected_sources r
-		LEFT JOIN items i ON i.platform = r.platform AND i.source_item_id = r.source_item_id
-		WHERE r.id = ?`, id,
-	).Scan(
+	err := row.Scan(
 		&r.ID, &r.Platform, &r.SourceItemID, &r.SourceURL, &r.CanonicalURL,
 		&r.Title, &r.CreatorName, &r.RejectedAt,
 		&r.MediaType, &r.DurationSeconds,
@@ -43,6 +47,13 @@ func (s *Store) GetRejectedSource(ctx context.Context, id int64) (RejectedSource
 		&r.RemoteMediaURL, &r.Width, &r.Height,
 		&r.PublishedAt, &r.Description,
 	)
+	return r, err
+}
+
+// GetRejectedSource loads one rejected_sources row joined with any retained
+// items metadata.
+func (s *Store) GetRejectedSource(ctx context.Context, id int64) (RejectedSource, error) {
+	r, err := scanRejected(s.read.QueryRowContext(ctx, selectRejectedSQL+` WHERE r.id = ?`, id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return RejectedSource{}, ErrNotFound
 	}
@@ -53,25 +64,13 @@ func (s *Store) GetRejectedSource(ctx context.Context, id int64) (RejectedSource
 // retained items metadata) and the total matching count.
 func (s *Store) ListRejectedFiltered(ctx context.Context, f RejectedFilter) ([]RejectedSource, int, error) {
 	where, args := buildRejectedWhere(f)
-	fromSQL := `
-		FROM rejected_sources r
-		LEFT JOIN items i ON i.platform = r.platform AND i.source_item_id = r.source_item_id`
 
 	var total int
-	if err := s.read.QueryRowContext(ctx, `SELECT COUNT(*) `+fromSQL+where, args...).Scan(&total); err != nil {
+	if err := s.read.QueryRowContext(ctx, `SELECT COUNT(*)`+rejectedFromSQL+where, args...).Scan(&total); err != nil {
 		return nil, 0, fmt.Errorf("count rejected sources: %w", err)
 	}
 
-	qSQL := `
-		SELECT r.id, r.platform, r.source_item_id, r.source_url, r.canonical_url,
-		       r.title, r.creator_name, r.rejected_at,
-		       ` + rejectedEffectiveMediaTypeSQL + `,
-		       CASE WHEN r.duration_seconds > 0 THEN r.duration_seconds ELSE COALESCE(i.duration_seconds, 0) END,
-		       r.content_sha256, r.phash,
-		       COALESCE(i.id, 0), COALESCE(i.creator_id, 0), COALESCE(i.source_id, 0),
-		       COALESCE(i.remote_media_url, ''), COALESCE(i.width, 0), COALESCE(i.height, 0),
-		       COALESCE(i.published_at, ''), COALESCE(i.description, '') ` +
-		fromSQL + where + `
+	qSQL := selectRejectedSQL + where + `
 		ORDER BY r.rejected_at DESC, r.id DESC`
 
 	qArgs := slices.Clone(args)
@@ -88,16 +87,8 @@ func (s *Store) ListRejectedFiltered(ctx context.Context, f RejectedFilter) ([]R
 
 	var out []RejectedSource
 	for rows.Next() {
-		var r RejectedSource
-		if err := rows.Scan(
-			&r.ID, &r.Platform, &r.SourceItemID, &r.SourceURL, &r.CanonicalURL,
-			&r.Title, &r.CreatorName, &r.RejectedAt,
-			&r.MediaType, &r.DurationSeconds,
-			&r.ContentSHA256, &r.PHash,
-			&r.ItemID, &r.CreatorID, &r.SourceID,
-			&r.RemoteMediaURL, &r.Width, &r.Height,
-			&r.PublishedAt, &r.Description,
-		); err != nil {
+		r, err := scanRejected(rows)
+		if err != nil {
 			return nil, 0, err
 		}
 		out = append(out, r)
@@ -113,9 +104,7 @@ func (s *Store) RejectedChunks(ctx context.Context, creatorName string, hideAuto
 		HideAutoDupes: hideAutoDupes,
 	})
 	rows, err := s.read.QueryContext(ctx, `
-		SELECT r.platform, `+rejectedEffectiveMediaTypeSQL+` AS mt, COUNT(*)
-		FROM rejected_sources r
-		LEFT JOIN items i ON i.platform = r.platform AND i.source_item_id = r.source_item_id`+where+`
+		SELECT r.platform, `+rejectedEffectiveMediaTypeSQL+` AS mt, COUNT(*)`+rejectedFromSQL+where+`
 		GROUP BY r.platform, mt
 		ORDER BY
 			CASE r.platform WHEN 'youtube' THEN 0 WHEN 'twitter' THEN 1 WHEN 'instagram' THEN 2 ELSE 3 END ASC,

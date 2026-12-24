@@ -163,15 +163,15 @@ type RejectedSource struct {
 	DurationSeconds float64
 	ContentSHA256   string
 	PHash           string
+	CreatorID       int64
+	SourceID        int64
+	RemoteMediaURL  string
 	// Optional metadata joined from items when the rejected row still exists.
-	ItemID         int64
-	CreatorID      int64
-	SourceID       int64
-	RemoteMediaURL string
-	Width          int
-	Height         int
-	PublishedAt    string
-	Description    string
+	ItemID      int64
+	Width       int
+	Height      int
+	PublishedAt string
+	Description string
 }
 
 // RejectedFilter filters /rejected listings and chunked review decks.
