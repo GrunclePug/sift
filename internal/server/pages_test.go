@@ -93,14 +93,16 @@ func TestApproveAllFollowsStatusFilter(t *testing.T) {
 // on there, and a request without items must not mean all of them.
 func TestApproveAllFromOldPage(t *testing.T) {
 	r := newStaleRig(t)
-	kept, copied := r.staged("kept"), r.staged("copied")
+	kept, copied, unseen := r.staged("kept"), r.staged("copied"), r.staged("unseen")
 	if _, err := r.st.UpsertDuplicatePair(t.Context(), kept.ID, copied.ID, 0, 95, "Same", store.DupMatchDuplicate); err != nil {
 		t.Fatal(err)
 	}
 	r.post("/queue/approve-all", url.Values{"id": {fmt.Sprint(kept.ID), fmt.Sprint(copied.ID)}}, "")
 	r.post("/queue/approve-all", url.Values{}, "")
-	if got := r.status(kept.ID) + r.status(copied.ID); got != store.StatusPending+store.StatusPending {
-		t.Errorf("the items became %s", got)
+	for _, item := range []store.Item{kept, copied, unseen} {
+		if got := r.status(item.ID); got != store.StatusPending {
+			t.Errorf("%s became %s", item.SourceItemID, got)
+		}
 	}
 }
 
@@ -108,6 +110,7 @@ func TestApproveAllFromOldPage(t *testing.T) {
 // that.
 func TestPairButtonsDuringDownload(t *testing.T) {
 	r := newStaleRig(t)
+	first := r.add("first", 0)
 	left := r.add("left", 0)
 	r.approve(left)
 	right := r.add("right", left.ID)
@@ -118,18 +121,22 @@ func TestPairButtonsDuringDownload(t *testing.T) {
 	other := r.add("other", left.ID)
 	free := r.add("free", 0)
 	r.add("copy", free.ID)
+	if _, err := r.st.UpsertDuplicatePair(t.Context(), first.ID, right.ID, 0, 95, "Same", store.DupMatchDuplicate); err != nil {
+		t.Fatal(err)
+	}
 
-	// The left copy waits for the right one's download, and with it the other pair.
+	// The left copy waits for the right one's download, and with them every other
+	// pair that shows one of the two.
 	r.srv = New(r.st, ingest.NewManager(r.st, r.srv.cfg, r.srv.logger), r.srv.cfg, "test", r.srv.logger) // never gets to the download
 	pairs, _, err := r.st.ListDuplicatePairs(t.Context(), store.DuplicatePairFilter{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	pair := pairs[slices.IndexFunc(pairs, func(p store.DuplicatePair) bool { return p.RightItemID == right.ID })]
+	pair := pairs[slices.IndexFunc(pairs, func(p store.DuplicatePair) bool { return p.LeftItemID == left.ID && p.RightItemID == right.ID })]
 	r.post(fmt.Sprintf("/duplicates/%d/resolve", pair.ID), url.Values{"action": {"keep_right"}, "seen": {pair.State()}}, "")
 	page := r.page("/duplicates")
-	if got := len(disabled.FindAllString(page, -1)); got != 2 || !strings.Contains(page, "Downloading...") {
-		t.Errorf("%d pairs are disabled, want the one that waits and the one with %s", got, other.Title)
+	if got := len(disabled.FindAllString(page, -1)); got != 3 || !strings.Contains(page, "Downloading...") {
+		t.Errorf("%d pairs are disabled, want the one that waits, and the ones with %s and %s", got, first.Title, other.Title)
 	}
 
 	// Clearing similar pairs must not take one that is decided on.
