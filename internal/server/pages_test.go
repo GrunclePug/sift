@@ -2,6 +2,7 @@ package server
 
 import (
 	"fmt"
+	"html"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -155,5 +156,126 @@ func TestPairButtonsDuringDownload(t *testing.T) {
 	}
 	if _, similar, err := r.st.ListDuplicatePairs(t.Context(), store.DuplicatePairFilter{MatchKind: store.DupMatchSimilar}); err != nil || similar != 1 {
 		t.Errorf("%d similar pairs are left (%v), want the one of the download", similar, err)
+	}
+}
+
+// What the buttons for all pairs count is what they touch: the pairs that match
+// the page's filters.
+func TestPairActionsFollowFilters(t *testing.T) {
+	const reject, clear = "reject-incoming", "clear-similar"
+	button := map[string]*regexp.Regexp{
+		reject: regexp.MustCompile(`Reject Incoming Duplicates \((\d+)\)`),
+		clear:  regexp.MustCompile(`Clear Similar \((\d+)\)`),
+	}
+	for _, c := range []struct {
+		action, filter string
+		want           []string // the pairs that go, by the title of their newer item
+	}{
+		{reject, "", []string{"copy1", "copy2"}},
+		{reject, "kind=duplicate", []string{"copy1", "copy2"}},
+		{reject, "scope=queue", []string{"copy1", "copy2"}},
+		{reject, "creator=2", []string{"copy2"}},
+		{reject, "kind=duplicate&scope=queue&creator=1", []string{"copy1"}},
+		{reject, "kind=similar", nil},
+		{reject, "scope=library", nil},
+		{reject, "creator=3", nil},
+		{clear, "", []string{"like1", "like2", "shelf1", "shelf2"}},
+		{clear, "kind=similar", []string{"like1", "like2", "shelf1", "shelf2"}},
+		{clear, "scope=library", []string{"shelf1", "shelf2"}},
+		{clear, "scope=queue", []string{"like1", "like2"}},
+		{clear, "creator=1", []string{"like1", "shelf1"}},
+		{clear, "kind=similar&scope=library&creator=2", []string{"shelf2"}},
+		{clear, "kind=duplicate", nil},
+		{clear, "creator=3", nil},
+	} {
+		r := newStaleRig(t)
+		first := r.creator
+		for n := 1; n <= 3; n++ {
+			if n > 1 {
+				var err error
+				if r.creator, err = r.st.CreateCreator(t.Context(), fmt.Sprint("Demo", n), "", nil); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if r.creator.ID != int64(n) {
+				t.Fatalf("creator %d has the ID %d", n, r.creator.ID)
+			}
+			if n == 3 {
+				break // has no pairs
+			}
+			saved := r.add(fmt.Sprint("saved", n), 0)
+			r.approve(saved)
+			for name, kind := range map[string]string{"copy": store.DupMatchDuplicate, "like": store.DupMatchSimilar, "shelf": store.DupMatchSimilar} {
+				item := r.add(fmt.Sprint(name, n), 0)
+				if name == "shelf" {
+					r.approve(item)
+				}
+				if _, err := r.st.UpsertDuplicatePair(t.Context(), saved.ID, item.ID, 0, 90, "", kind); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		r.creator = first
+		open := func() (titles []string) {
+			pairs, _, err := r.st.ListDuplicatePairs(t.Context(), store.DuplicatePairFilter{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, pair := range pairs {
+				titles = append(titles, pair.RightItem.Title)
+			}
+			return titles
+		}
+		before := open()
+		name := c.action + " with " + c.filter
+
+		page := r.page("/duplicates?" + c.filter)
+		_, form, found := strings.Cut(page, `action="/duplicates/`+c.action+`"`)
+		if found != (len(c.want) > 0) {
+			t.Errorf("%s: there is a button: %v", name, found)
+		}
+		fields, _ := url.ParseQuery(c.filter)
+		if found {
+			form, _, _ = strings.Cut(form, "</form>")
+			if count := button[c.action].FindStringSubmatch(form); count == nil || count[1] != fmt.Sprint(len(c.want)) {
+				t.Errorf("%s: the button counts %v, want %d", name, count, len(c.want))
+			}
+			fields = url.Values{}
+			for _, field := range hiddenField.FindAllStringSubmatch(form, -1) {
+				fields.Add(field[1], html.UnescapeString(field[2]))
+			}
+		}
+		// Without a button, this is a page from before the pairs were decided on.
+		back, err := url.Parse(r.post("/duplicates/"+c.action, fields, "").Header().Get("Location"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if found {
+			shown, _ := url.ParseQuery(c.filter)
+			got := back.Query()
+			got.Del("notice")
+			if got.Encode() != shown.Encode() {
+				t.Errorf("%s: it leads back to %s", name, back)
+			}
+		}
+		after := open()
+		gone := slices.DeleteFunc(before, func(title string) bool { return slices.Contains(after, title) })
+		slices.Sort(gone)
+		if !slices.Equal(gone, c.want) {
+			t.Errorf("%s: %v are gone, want %v", name, gone, c.want)
+		}
+	}
+}
+
+// A filter has to go away again without categories too.
+func TestLibraryClearsFilters(t *testing.T) {
+	r := newStaleRig(t)
+	const link = `<a href="/library" class="text-accent hover:underline">Clear all filters</a>`
+	for query, want := range map[string]bool{"": false, "sort=title": false, "q=clip": true, "platform=youtube": true, "type=image": true, "creator=1": true, "cat=1": true} {
+		_, count, _ := strings.Cut(r.page("/library?"+query), `id="library-count"`) // which changes along with the results
+		count, _, _ = strings.Cut(count, "</p>")
+		if got := strings.Contains(count, link); got != want {
+			t.Errorf("with %q, the page offers to clear the filters: %v", query, got)
+		}
 	}
 }

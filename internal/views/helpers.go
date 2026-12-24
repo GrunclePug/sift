@@ -55,6 +55,8 @@ type DuplicatesPageData struct {
 	Total      int
 	HasMore    bool
 	PairCounts store.DuplicateCounts
+	Incoming   int // queued items that "Reject Incoming Duplicates" rejects
+	Clearable  int // pairs that "Clear Similar" dismisses
 	Creators   []store.Creator
 	Filter     DuplicatesFilterState
 }

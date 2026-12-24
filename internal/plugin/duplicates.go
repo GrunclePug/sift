@@ -77,6 +77,10 @@ func (p *panel) allDuplicatesPage(ctx context.Context, id int64) ([]widget, erro
 	if err != nil {
 		return nil, err
 	}
+	similar, err := p.lib.Store.CountClearablePairs(ctx, store.DuplicatePairFilter{})
+	if err != nil {
+		return nil, err
+	}
 	page := []widget{heading(join(pageDuplicates, id), "All duplicates"), text(plural(counts.Total, "pair") + " to decide on")}
 	if queued > 0 {
 		page = append(page,
@@ -84,10 +88,10 @@ func (p *panel) allDuplicatesPage(ctx context.Context, id int64) ([]widget, erro
 			text("Some queued items are copies of what is in the library or was rejected before."),
 			button("Reject the queued copies ("+strconv.Itoa(queued)+")", "reject-copies").confirm("Delete the queued copies?"))
 	}
-	if counts.Clearable > 0 {
+	if similar > 0 {
 		page = append(page,
 			text("Some pairs only look similar. Dismissing them keeps both."),
-			button("Dismiss similar ones ("+strconv.Itoa(counts.Clearable)+")", "clear-similar").confirm("Dismiss them all?"))
+			button("Dismiss similar ones ("+strconv.Itoa(similar)+")", "clear-similar").confirm("Dismiss them all?"))
 	}
 	return append(append(page, divider()), scan()...), nil
 }
@@ -95,7 +99,7 @@ func (p *panel) allDuplicatesPage(ctx context.Context, id int64) ([]widget, erro
 // queuedCopies counts the queued items that are copies, and names them, so that
 // only what the user saw is rejected.
 func (p *panel) queuedCopies(ctx context.Context) (n int, seen string, err error) {
-	incoming, err := p.lib.Manager.IncomingDuplicates(ctx, 0)
+	incoming, err := p.lib.Manager.IncomingDuplicates(ctx, store.DuplicatePairFilter{})
 	var ids []int64
 	for _, in := range incoming {
 		ids = append(ids, in.ItemID)
@@ -193,11 +197,11 @@ func (p *panel) rejectCopies(ctx context.Context, form form) (outcome, error) {
 	} else if names != form["seen"] {
 		return outcome{}, errors.New("there are other copies now; have another look")
 	}
-	n, err := p.lib.Manager.RejectIncomingDuplicates(ctx, 0)
+	n, err := p.lib.Manager.RejectIncomingDuplicates(ctx, store.DuplicatePairFilter{})
 	return outcome{notice: "Rejected " + plural(n, "queued item")}, err
 }
 
 func (p *panel) clearSimilar(ctx context.Context) (outcome, error) {
-	n, err := p.lib.Store.ClearOpenSimilarPairs(ctx)
+	n, err := p.lib.Store.ClearOpenSimilarPairs(ctx, store.DuplicatePairFilter{})
 	return outcome{notice: "Dismissed " + plural(int(n), "pair")}, err
 }

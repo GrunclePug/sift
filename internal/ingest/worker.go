@@ -66,10 +66,11 @@ type Manager struct {
 	httpClient           *http.Client
 	incrementalStopPosts int
 
-	tasks chan workerTask
-	wg    sync.WaitGroup
+	wg sync.WaitGroup
 
 	mu            sync.Mutex
+	tasks         []workerTask // waiting for a worker, oldest first
+	wake          *sync.Cond   // on mu, for workers without a task
 	activeSources map[int64]bool
 	activeItems   map[int64]bool
 	ingesting     map[string]chan struct{} // by platform and item ID, closed once saved
@@ -86,49 +87,67 @@ var ErrDecided = errors.New("item was already decided")
 
 // NewManager creates a Manager ready to be started with Start(ctx).
 func NewManager(st *store.Store, cfg config.Config, logger *slog.Logger) *Manager {
-	return &Manager{
+	m := &Manager{
 		store:           st,
 		cfg:             cfg,
 		logger:          logger,
 		httpClient:      &http.Client{Timeout: 60 * time.Second},
-		tasks:           make(chan workerTask, 256),
 		activeSources:   make(map[int64]bool),
 		activeItems:     make(map[int64]bool),
 		ingesting:       make(map[string]chan struct{}),
 		previewCache:    make(map[string]cachedPreview),
 		previewInflight: make(map[string]chan struct{}),
 	}
+	m.wake = sync.NewCond(&m.mu)
+	return m
 }
 
 // Start launches the background worker goroutines until ctx is cancelled.
 func (m *Manager) Start(ctx context.Context) {
-	workers := max(1, m.cfg.Workers)
-	for range workers {
+	context.AfterFunc(ctx, m.wakeWorkers)
+	for range max(1, m.cfg.Workers) {
 		m.wg.Go(func() {
 			for {
-				select {
-				case <-ctx.Done():
+				task, ok := m.nextTask(ctx)
+				if !ok {
 					return
-				case task, ok := <-m.tasks:
-					if !ok {
-						return
-					}
-					m.handleTask(ctx, task)
 				}
+				m.handleTask(ctx, task)
 			}
 		})
 	}
 }
 
-// Stop stops accepting tasks and waits for in-flight workers to finish.
+// Stop stops accepting tasks and waits for the workers to finish those they
+// have, unless their context ended.
 func (m *Manager) Stop() {
 	m.mu.Lock()
-	if !m.closed {
-		m.closed = true
-		close(m.tasks)
-	}
+	m.closed = true
 	m.mu.Unlock()
+	m.wakeWorkers()
 	m.wg.Wait()
+}
+
+// wakeWorkers has the workers without a task check whether to stop.
+func (m *Manager) wakeWorkers() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.wake.Broadcast()
+}
+
+// nextTask waits for a task. It returns false once the worker should stop.
+func (m *Manager) nextTask(ctx context.Context) (workerTask, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for len(m.tasks) == 0 && !m.closed && ctx.Err() == nil {
+		m.wake.Wait()
+	}
+	if len(m.tasks) == 0 || ctx.Err() != nil {
+		return workerTask{}, false
+	}
+	task := m.tasks[0]
+	m.tasks = m.tasks[1:]
+	return task, true
 }
 
 // EnqueuePullSource queues a background pull for one creator source.
@@ -244,17 +263,7 @@ func (m *Manager) EnqueueSingleURL(ctx context.Context, creatorID int64, rawURL 
 // Otherwise (hybrid deferred video), it marks the item downloading and dispatches
 // a background download job.
 func (m *Manager) ApproveItem(ctx context.Context, itemID int64, categoryIDs []int64, replaceCats bool) (store.Item, error) {
-	return m.approve(ctx, itemID, 0, categoryIDs, replaceCats)
-}
-
-// approve approves an item that waits for review, and then removes the item it
-// replaces, if any.
-func (m *Manager) approve(ctx context.Context, itemID, replaces int64, categoryIDs []int64, replaceCats bool) (store.Item, error) {
-	claimed := []int64{itemID}
-	if replaces > 0 {
-		claimed = append(claimed, replaces)
-	}
-	if err := m.claimItems(claimed...); err != nil {
+	if err := m.claimItems(itemID); err != nil {
 		return store.Item{}, err
 	}
 	item, err := m.store.GetItem(ctx, itemID)
@@ -262,14 +271,15 @@ func (m *Manager) approve(ctx context.Context, itemID, replaces int64, categoryI
 		err = ErrDecided
 	}
 	if err != nil {
-		m.releaseItems(claimed...)
+		m.releaseItems(itemID)
 		return store.Item{}, err
 	}
-	return m.approveClaimed(ctx, item, replaces, categoryIDs, replaceCats)
+	return m.approveClaimed(ctx, item, 0, categoryIDs, replaceCats)
 }
 
-// approveClaimed is approve for items the caller has claimed. It releases them,
-// or leaves that to the download.
+// approveClaimed is ApproveItem for an item the caller has claimed, along with
+// the one it replaces, if any, which is removed in the end. It releases them, or
+// leaves that to the download.
 func (m *Manager) approveClaimed(ctx context.Context, item store.Item, replaces int64, categoryIDs []int64, replaceCats bool) (store.Item, error) {
 	downloading := false
 	defer func() {
@@ -328,45 +338,6 @@ func (m *Manager) ResumeDownloads(ctx context.Context) error {
 		}
 	}
 	return nil
-}
-
-// ReplaceDuplicateItem approves itemID and replaces the matched existing
-// approved item (item.DupOfItemID), inheriting the existing item's categories
-// and tombstoning the replaced item's URL (without its perceptual hash so the
-// replacement copy stays unmatched). For hybrid un-staged videos, the old copy
-// is removed only after the new copy finishes downloading.
-func (m *Manager) ReplaceDuplicateItem(ctx context.Context, itemID int64, categoryIDs []int64, replaceCats bool) (store.Item, error) {
-	item, err := m.store.GetItem(ctx, itemID)
-	if err != nil {
-		return store.Item{}, err
-	}
-	if item.DupOfItemID <= 0 {
-		return m.ApproveItem(ctx, itemID, categoryIDs, replaceCats)
-	}
-	oldItem, err := m.store.GetItem(ctx, item.DupOfItemID)
-	if err != nil {
-		return m.ApproveItem(ctx, itemID, categoryIDs, replaceCats)
-	}
-
-	mergedCats := categoryIDs
-	if !replaceCats {
-		seen := make(map[int64]bool)
-		for _, c := range oldItem.Categories {
-			if !seen[c.ID] {
-				seen[c.ID] = true
-				mergedCats = append(mergedCats, c.ID)
-			}
-		}
-		for _, c := range item.Categories {
-			if !seen[c.ID] {
-				seen[c.ID] = true
-				mergedCats = append(mergedCats, c.ID)
-			}
-		}
-		replaceCats = len(mergedCats) > 0
-	}
-
-	return m.approve(ctx, itemID, oldItem.ID, mergedCats, replaceCats)
 }
 
 // retireReplaced removes the item that itemID replaces, if there is one.
@@ -453,18 +424,17 @@ func (m *Manager) DeleteCreator(ctx context.Context, creatorID int64) error {
 	return nil
 }
 
+// enqueue leaves a task to the workers. Any number can wait: each is only a few
+// words, and what could not wait would have to fail.
 func (m *Manager) enqueue(task workerTask) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.closed {
 		return errors.New("worker pool closed")
 	}
-	select {
-	case m.tasks <- task:
-		return nil
-	default:
-		return errors.New("worker queue is full; try again shortly")
-	}
+	m.tasks = append(m.tasks, task)
+	m.wake.Signal()
+	return nil
 }
 
 func (m *Manager) clearActiveSource(id int64) {

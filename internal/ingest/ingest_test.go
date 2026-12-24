@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -790,9 +791,17 @@ printf '[[3, "%s/exact.jpg", {"tweet_id": "9001", "num": 1, "extension": "jpg", 
 	}
 
 	// 5) Replace existing low-res library copy with higher-res Twitter copy.
-	replaced, err := mgr.ReplaceDuplicateItem(ctx, higher.ID, nil, false)
+	pairs, _, err := st.ListDuplicatePairs(ctx, store.DuplicatePairFilter{})
 	if err != nil {
-		t.Fatalf("ReplaceDuplicateItem: %v", err)
+		t.Fatal(err)
+	}
+	pair := pairs[slices.IndexFunc(pairs, func(p store.DuplicatePair) bool { return p.RightItemID == higher.ID })]
+	if _, err := mgr.ResolveDuplicatePair(ctx, pair.ID, "keep_right", pair.State()); err != nil {
+		t.Fatalf("keep the higher resolution: %v", err)
+	}
+	replaced, err := st.GetItem(ctx, higher.ID)
+	if err != nil {
+		t.Fatal(err)
 	}
 	if replaced.Status != store.StatusApproved || replaced.Width != 360 || replaced.Height != 240 {
 		t.Fatalf("replacement item wrong: status=%q dims=%dx%d", replaced.Status, replaced.Width, replaced.Height)

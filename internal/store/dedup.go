@@ -1,6 +1,7 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
@@ -349,14 +350,17 @@ const pairOrderSQL = `
 	ORDER BY CASE dp.match_kind WHEN 'exact' THEN 0 WHEN 'duplicate' THEN 1 ELSE 2 END ASC,
 	         dp.score DESC, dp.id ASC`
 
-// ListDuplicatePairs queries duplicate_pairs matching f, hydrated with full items and categories.
-func (s *Store) ListDuplicatePairs(ctx context.Context, f DuplicatePairFilter) ([]DuplicatePair, int, error) {
-	status := f.Status
-	if status == "" {
-		status = DupStatusOpen
-	}
+// pairsSQL is the open and the decided pairs with their items.
+const pairsSQL = `
+	FROM duplicate_pairs dp
+	JOIN items li ON li.id = dp.left_item_id
+	LEFT JOIN items ri ON ri.id = dp.right_item_id`
+
+// where returns the condition on pairsSQL for the pairs that f selects, and its
+// arguments.
+func (f DuplicatePairFilter) where() (string, []any) {
 	clauses := []string{"dp.status = ?"}
-	args := []any{status}
+	args := []any{cmp.Or(f.Status, DupStatusOpen)}
 
 	switch f.MatchKind {
 	case DupMatchDuplicate:
@@ -378,22 +382,22 @@ func (s *Store) ListDuplicatePairs(ctx context.Context, f DuplicatePairFilter) (
 		clauses = append(clauses, "(li.creator_id = ? OR COALESCE(ri.creator_id, 0) = ?)")
 		args = append(args, f.CreatorID, f.CreatorID)
 	}
+	return " WHERE " + strings.Join(clauses, " AND "), args
+}
 
-	fromSQL := `
-		FROM duplicate_pairs dp
-		JOIN items li ON li.id = dp.left_item_id
-		LEFT JOIN items ri ON ri.id = dp.right_item_id`
-	whereSQL := " WHERE " + strings.Join(clauses, " AND ")
+// ListDuplicatePairs queries duplicate_pairs matching f, hydrated with full items and categories.
+func (s *Store) ListDuplicatePairs(ctx context.Context, f DuplicatePairFilter) ([]DuplicatePair, int, error) {
+	whereSQL, args := f.where()
 
 	var total int
-	if err := s.read.QueryRowContext(ctx, `SELECT COUNT(*) `+fromSQL+whereSQL, args...).Scan(&total); err != nil {
+	if err := s.read.QueryRowContext(ctx, `SELECT COUNT(*) `+pairsSQL+whereSQL, args...).Scan(&total); err != nil {
 		return nil, 0, fmt.Errorf("count duplicate pairs: %w", err)
 	}
 
 	qSQL := `
 		SELECT dp.id, dp.left_item_id, COALESCE(dp.right_item_id, 0), COALESCE(dp.right_rejected_id, 0),
 		       dp.score, dp.reason, dp.match_kind, dp.status, dp.created_at, dp.updated_at ` +
-		fromSQL + whereSQL + pairOrderSQL
+		pairsSQL + whereSQL + pairOrderSQL
 
 	qArgs := slices.Clone(args)
 	if f.Limit > 0 {
@@ -457,14 +461,10 @@ func (s *Store) DuplicatePairCounts(ctx context.Context) (DuplicateCounts, error
 			COUNT(*),
 			COALESCE(SUM(CASE WHEN dp.match_kind IN ('exact', 'duplicate') THEN 1 ELSE 0 END), 0),
 			COALESCE(SUM(CASE WHEN dp.match_kind = 'similar' THEN 1 ELSE 0 END), 0),
-			COALESCE(SUM(CASE WHEN dp.match_kind = 'similar' AND 'downloading' NOT IN (li.status, COALESCE(ri.status, '')) THEN 1 ELSE 0 END), 0),
 			COALESCE(SUM(CASE WHEN li.status = 'approved' AND COALESCE(ri.status, '') = 'approved' THEN 1 ELSE 0 END), 0),
-			COALESCE(SUM(CASE WHEN li.status <> 'approved' OR dp.right_rejected_id IS NOT NULL OR COALESCE(ri.status, '') <> 'approved' THEN 1 ELSE 0 END), 0)
-		FROM duplicate_pairs dp
-		JOIN items li ON li.id = dp.left_item_id
-		LEFT JOIN items ri ON ri.id = dp.right_item_id
+			COALESCE(SUM(CASE WHEN li.status <> 'approved' OR dp.right_rejected_id IS NOT NULL OR COALESCE(ri.status, '') <> 'approved' THEN 1 ELSE 0 END), 0)`+pairsSQL+`
 		WHERE dp.status = ?`, DupStatusOpen,
-	).Scan(&c.Total, &c.Duplicates, &c.Similar, &c.Clearable, &c.LibraryOnly, &c.Queue)
+	).Scan(&c.Total, &c.Duplicates, &c.Similar, &c.LibraryOnly, &c.Queue)
 	return c, err
 }
 
@@ -483,13 +483,26 @@ func (s *Store) SetDuplicatePairStatus(ctx context.Context, id int64, status str
 	return nil
 }
 
-// ClearOpenSimilarPairs deletes all currently open 'similar' pairs without marking them kept_both.
+// clearable is where for the pairs that ClearOpenSimilarPairs takes.
+func (f DuplicatePairFilter) clearable() (string, []any) {
+	f.Status = DupStatusOpen
+	whereSQL, args := f.where()
+	return whereSQL + ` AND dp.match_kind = 'similar' AND 'downloading' NOT IN (li.status, COALESCE(ri.status, ''))`, args
+}
+
+// CountClearablePairs returns how many pairs ClearOpenSimilarPairs would delete.
+func (s *Store) CountClearablePairs(ctx context.Context, f DuplicatePairFilter) (int, error) {
+	whereSQL, args := f.clearable()
+	var n int
+	err := s.read.QueryRowContext(ctx, `SELECT COUNT(*) `+pairsSQL+whereSQL, args...).Scan(&n)
+	return n, err
+}
+
+// ClearOpenSimilarPairs deletes the open 'similar' pairs that f selects without marking them kept_both.
 // It leaves those that wait for a download, which are decided on already.
-func (s *Store) ClearOpenSimilarPairs(ctx context.Context) (int64, error) {
-	res, err := s.write.ExecContext(ctx, `
-		DELETE FROM duplicate_pairs WHERE status = ? AND match_kind = ?
-		  AND NOT EXISTS (SELECT 1 FROM items i WHERE i.status = ? AND i.id IN (left_item_id, right_item_id))`,
-		DupStatusOpen, DupMatchSimilar, StatusDownloading)
+func (s *Store) ClearOpenSimilarPairs(ctx context.Context, f DuplicatePairFilter) (int64, error) {
+	whereSQL, args := f.clearable()
+	res, err := s.write.ExecContext(ctx, `DELETE FROM duplicate_pairs WHERE id IN (SELECT dp.id `+pairsSQL+whereSQL+`)`, args...)
 	if err != nil {
 		return 0, err
 	}

@@ -176,48 +176,10 @@ func (s *Server) handleApproveItem(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (s *Server) handleReplaceItem(w http.ResponseWriter, r *http.Request) {
-	id := parseInt64(r.PathValue("id"))
-	if id <= 0 {
-		http.Error(w, "invalid item id", http.StatusBadRequest)
-		return
-	}
-	_ = r.ParseForm()
-	catIDs := parseInt64Slice(r.Form["category_id"])
-	replaceCats := r.FormValue("categories_submitted") == "1" && len(catIDs) > 0
-
-	item, err := s.manager.ReplaceDuplicateItem(r.Context(), id, catIDs, replaceCats)
-	if stalePage(w, r, "/queue", err) {
-		return
-	}
-	if err != nil {
-		if isHTMX(r) {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
-			return
-		}
-		redirectWith(w, r, "/queue", "", err.Error())
-		return
-	}
-	if isHTMX(r) {
-		if item.Status == store.StatusApproved {
-			w.WriteHeader(http.StatusOK)
-			return
-		}
-		categories, _ := s.store.ListCategories(r.Context())
-		s.render(w, r, views.QueueCard(item, categories, false))
-		return
-	}
-	if item.Status == store.StatusApproved {
-		redirectWith(w, r, "/queue", fmt.Sprintf("Replaced existing copy with %q", item.Title), "")
-	} else {
-		redirectWith(w, r, "/queue", fmt.Sprintf("Queued replacement download for %q", item.Title), "")
-	}
-}
-
 func (s *Server) handleRejectDuplicates(w http.ResponseWriter, r *http.Request) {
 	_ = r.ParseForm()
 	retURL := safeReturnPath(r.FormValue("return_to"), "/duplicates")
-	rejected, err := s.manager.RejectIncomingDuplicates(r.Context(), parseInt64(r.FormValue("creator")))
+	rejected, err := s.manager.RejectIncomingDuplicates(r.Context(), pairFilter(r))
 	if err != nil {
 		redirectWith(w, r, retURL, "", err.Error())
 		return
@@ -283,29 +245,34 @@ func (s *Server) handleApproveAll(w http.ResponseWriter, r *http.Request) {
 
 // --- Duplicates & Similarity Review ---
 
+// pairFilter reads the filters of the duplicates page, for the page itself and
+// for the actions on every pair that matches them.
+func pairFilter(r *http.Request) store.DuplicatePairFilter {
+	f := store.DuplicatePairFilter{
+		MatchKind: strings.TrimSpace(r.FormValue("kind")),
+		Scope:     strings.TrimSpace(r.FormValue("scope")),
+		CreatorID: parseInt64(r.FormValue("creator")),
+	}
+	if f.MatchKind != store.DupMatchDuplicate && f.MatchKind != store.DupMatchSimilar {
+		f.MatchKind = ""
+	}
+	if f.Scope != "library" && f.Scope != "queue" {
+		f.Scope = ""
+	}
+	return f
+}
+
 func (s *Server) handleDuplicates(w http.ResponseWriter, r *http.Request) {
-	q := r.URL.Query()
-	kind := strings.TrimSpace(q.Get("kind"))
-	if kind != store.DupMatchDuplicate && kind != store.DupMatchSimilar {
-		kind = ""
-	}
-	scope := strings.TrimSpace(q.Get("scope"))
-	if scope != "library" && scope != "queue" {
-		scope = ""
-	}
-	viewMode := strings.TrimSpace(q.Get("view"))
+	viewMode := strings.TrimSpace(r.URL.Query().Get("view"))
 	if viewMode != "list" {
 		viewMode = "deck"
 	}
-	creatorID := parseInt64(q.Get("creator"))
 
-	pairs, total, err := s.store.ListDuplicatePairs(r.Context(), store.DuplicatePairFilter{
-		Status:    store.DupStatusOpen,
-		MatchKind: kind,
-		Scope:     scope,
-		CreatorID: creatorID,
-		Limit:     dupsBatchLimit,
-	})
+	filter := pairFilter(r)
+	incoming, _ := s.manager.IncomingDuplicates(r.Context(), filter)
+	clearable, _ := s.store.CountClearablePairs(r.Context(), filter)
+	filter.Limit = dupsBatchLimit
+	pairs, total, err := s.store.ListDuplicatePairs(r.Context(), filter)
 	if err != nil {
 		http.Error(w, "failed to load duplicate pairs", http.StatusInternalServerError)
 		return
@@ -325,11 +292,13 @@ func (s *Server) handleDuplicates(w http.ResponseWriter, r *http.Request) {
 		Total:      total,
 		HasMore:    total > len(pairs),
 		PairCounts: pairCounts,
+		Incoming:   len(incoming),
+		Clearable:  clearable,
 		Creators:   creators,
 		Filter: views.DuplicatesFilterState{
-			Kind:      kind,
-			Scope:     scope,
-			CreatorID: creatorID,
+			Kind:      filter.MatchKind,
+			Scope:     filter.Scope,
+			CreatorID: filter.CreatorID,
 			View:      viewMode,
 		},
 	}
@@ -390,12 +359,13 @@ func (s *Server) handleScanDuplicates(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleClearSimilar(w http.ResponseWriter, r *http.Request) {
-	n, err := s.store.ClearOpenSimilarPairs(r.Context())
+	retURL := safeReturnPath(r.FormValue("return_to"), "/duplicates")
+	n, err := s.store.ClearOpenSimilarPairs(r.Context(), pairFilter(r))
 	if err != nil {
-		redirectWith(w, r, "/duplicates", "", err.Error())
+		redirectWith(w, r, retURL, "", err.Error())
 		return
 	}
-	redirectWith(w, r, "/duplicates", fmt.Sprintf("Cleared %d open similar pair(s)", n), "")
+	redirectWith(w, r, retURL, fmt.Sprintf("Cleared %d open similar pair(s)", n), "")
 }
 
 func safeReturnPath(raw, fallback string) string {

@@ -46,10 +46,8 @@ func New(st *store.Store, mgr *ingest.Manager, cfg config.Config, version string
 	// Queue & triage
 	mux.HandleFunc("GET /queue", s.handleQueue)
 	mux.HandleFunc("POST /queue/{id}/approve", s.handleApproveItem)
-	mux.HandleFunc("POST /queue/{id}/replace", s.handleReplaceItem)
 	mux.HandleFunc("POST /queue/{id}/reject", s.handleRejectItem)
 	mux.HandleFunc("POST /queue/approve-all", s.handleApproveAll)
-	mux.HandleFunc("POST /queue/reject-duplicates", s.handleRejectDuplicates)
 
 	// Unified duplicate & similarity review
 	mux.HandleFunc("GET /duplicates", s.handleDuplicates)

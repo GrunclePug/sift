@@ -12,7 +12,12 @@ templ LibraryPage(d LibraryPageData) {
 		<div class="flex flex-wrap items-center justify-between gap-3 mb-4">
 			<div>
 				<h1 class="text-lg font-semibold">Approved Library</h1>
-				<p id="library-count" class="text-xs text-mute font-mono">{ strconv.Itoa(d.Total) } approved item(s)</p>
+				<p id="library-count" class="text-xs text-mute font-mono">
+					{ strconv.Itoa(d.Total) } approved item(s)
+					if len(d.Filter.CategoryIDs) > 0 || d.Filter.Query != "" || d.Filter.CreatorID > 0 || d.Filter.Platform != "" || d.Filter.MediaType != "" {
+						· <a href="/library" class="text-accent hover:underline">Clear all filters</a>
+					}
+				</p>
 			</div>
 		</div>
 		<form
@@ -76,9 +81,6 @@ templ LibraryPage(d LibraryPageData) {
 							<span>{ cat.Name }</span>
 							<span class="font-mono text-[11px] text-faint">{ strconv.Itoa(cat.ApprovedCount) }</span>
 						</a>
-					}
-					if len(d.Filter.CategoryIDs) > 0 || d.Filter.Query != "" || d.Filter.CreatorID > 0 || d.Filter.Platform != "" || d.Filter.MediaType != "" {
-						<a href="/library" class="text-xs text-accent hover:underline ml-2">Clear all</a>
 					}
 				</div>
 			}

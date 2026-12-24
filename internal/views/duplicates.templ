@@ -24,15 +24,16 @@ templ DuplicatesPage(d DuplicatesPageData) {
 					</select>
 					<button type="submit" class="btn btn-primary">Scan Library</button>
 				</form>
-				if d.PairCounts.Clearable > 0 {
+				if d.Clearable > 0 {
 					<form method="post" action="/duplicates/clear-similar">
-						<button type="submit" class="btn text-xs" title="Dismiss open similar pairs without marking Keep Both">Clear Similar ({ strconv.Itoa(d.PairCounts.Clearable) })</button>
+						@duplicatesFilterFields(d.Filter)
+						<button type="submit" class="btn text-xs" title="Dismiss open similar pairs without marking Keep Both">Clear Similar ({ strconv.Itoa(d.Clearable) })</button>
 					</form>
 				}
-				if d.PairCounts.Queue > 0 && d.PairCounts.Duplicates > 0 {
-					<form method="post" action="/duplicates/reject-incoming" data-confirm="Reject incoming queue items that are exact or perceptual duplicates of items already in your library or rejected list? Library-vs-library and similar pairs will not be touched.">
-						<input type="hidden" name="creator" value={ strconv.FormatInt(d.Filter.CreatorID, 10) }/>
-						<button type="submit" class="btn btn-bad text-xs">Reject Incoming Duplicates</button>
+				if d.Incoming > 0 {
+					<form method="post" action="/duplicates/reject-incoming" data-confirm={ fmt.Sprintf("Reject %d incoming queue item(s) that are exact or perceptual duplicates of items already in your library or rejected list? Library-vs-library and similar pairs will not be touched.", d.Incoming) }>
+						@duplicatesFilterFields(d.Filter)
+						<button type="submit" class="btn btn-bad text-xs">Reject Incoming Duplicates ({ strconv.Itoa(d.Incoming) })</button>
 					</form>
 				}
 			</div>
@@ -157,6 +158,15 @@ templ DuplicatesPage(d DuplicatesPageData) {
 			</section>
 		}
 	}
+}
+
+// duplicatesFilterFields has an action follow the page's filters, and return to
+// them.
+templ duplicatesFilterFields(f DuplicatesFilterState) {
+	<input type="hidden" name="kind" value={ f.Kind }/>
+	<input type="hidden" name="scope" value={ f.Scope }/>
+	<input type="hidden" name="creator" value={ strconv.FormatInt(f.CreatorID, 10) }/>
+	<input type="hidden" name="return_to" value={ DuplicatesURL(f, f.Kind, f.Scope, f.View) }/>
 }
 
 templ DuplicatePairSlide(p store.DuplicatePair, active, held bool, returnURL string) {

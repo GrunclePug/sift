@@ -12,13 +12,8 @@ import (
 	"github.com/grunclepug/sift/internal/views"
 )
 
-const (
-	// bulkApprove is how many items one click approves at most.
-	bulkApprove = 100
-	// maxDownloads is how many may wait. sift's queue has room for 256, and
-	// what does not fit fails.
-	maxDownloads = 200
-)
+// bulkApprove is how many items one click approves at most.
+const bulkApprove = 100
 
 // maxJobText keeps a line about a pull or download within two lines.
 const maxJobText = 90
@@ -142,17 +137,9 @@ func ofKind(status, platform, mediaType string) store.ItemFilter {
 // those that were decided or turned out to be duplicates since.
 func (p *panel) approveKind(ctx context.Context, status, platform, mediaType string, form form) (outcome, error) {
 	ids := strings.Fields(form[platform+"/"+mediaType])
-	counts, err := p.lib.Store.Counts(ctx)
-	if err != nil {
-		return outcome{}, err
-	}
-	room := min(bulkApprove, maxDownloads-counts.Downloading)
-	if room <= 0 {
-		return outcome{}, fmt.Errorf("sift still downloads %s; try again later", plural(counts.Downloading, "item"))
-	}
 	approved := 0
 	var failed error // the last one; the others still get their turn
-	for _, id := range ids[:min(room, len(ids))] {
+	for _, id := range ids[:min(bulkApprove, len(ids))] {
 		id, err := strconv.ParseInt(id, 10, 64)
 		if err != nil {
 			return outcome{}, err

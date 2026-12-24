@@ -539,7 +539,7 @@ func TestDuplicatePairsQueueChunksAndKeptBothMemory(t *testing.T) {
 	})
 
 	// ClearOpenSimilarPairs clears the open similar pair cleanly.
-	cleared, err := st.ClearOpenSimilarPairs(ctx)
+	cleared, err := st.ClearOpenSimilarPairs(ctx, DuplicatePairFilter{})
 	if err != nil || cleared != 1 {
 		t.Fatalf("ClearOpenSimilarPairs = %d, %v (want 1)", cleared, err)
 	}

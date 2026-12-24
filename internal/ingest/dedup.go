@@ -281,14 +281,19 @@ func (m *Manager) ResolveDuplicatePair(ctx context.Context, pairID int64, action
 	}
 }
 
-// IncomingDuplicates lists the open pairs of a queued item and what is in the
-// library or was rejected before, one for each queued item, and what to do to
-// keep the other copy. It leaves out pairs that are only similar, or whose copy
-// in the library has lost its file. creatorID 0 stands for all.
-func (m *Manager) IncomingDuplicates(ctx context.Context, creatorID int64) ([]IncomingDuplicate, error) {
-	pairs, _, err := m.store.ListDuplicatePairs(ctx, store.DuplicatePairFilter{
-		Status: store.DupStatusOpen, MatchKind: store.DupMatchDuplicate, Scope: "queue", CreatorID: creatorID, Limit: 1000,
-	})
+// maxIncoming is how many pairs IncomingDuplicates looks at.
+const maxIncoming = 1000
+
+// IncomingDuplicates lists the open pairs that f selects of a queued item and
+// what is in the library or was rejected before, one for each queued item, and
+// what to do to keep the other copy. It leaves out pairs that are only similar,
+// that are being decided on, or whose copy in the library has lost its file.
+func (m *Manager) IncomingDuplicates(ctx context.Context, f store.DuplicatePairFilter) ([]IncomingDuplicate, error) {
+	if f.MatchKind == store.DupMatchSimilar || f.Scope == "library" {
+		return nil, nil
+	}
+	f.Status, f.MatchKind, f.Scope, f.Limit = store.DupStatusOpen, store.DupMatchDuplicate, "queue", maxIncoming
+	pairs, _, err := m.store.ListDuplicatePairs(ctx, f)
 	if err != nil {
 		return nil, err
 	}
@@ -301,7 +306,7 @@ func (m *Manager) IncomingDuplicates(ctx context.Context, creatorID int64) ([]In
 		left, right := pair.LeftItem, pair.RightItem
 		var in IncomingDuplicate
 		switch {
-		case left == nil:
+		case left == nil || m.PairHeld(pair):
 			continue
 		case left.Undecided() && (pair.RightRejected != nil || saved(right)):
 			in = IncomingDuplicate{left.ID, pair, "keep_right"}
@@ -327,8 +332,8 @@ type IncomingDuplicate struct {
 
 // RejectIncomingDuplicates rejects the queued items that IncomingDuplicates
 // lists, and returns how many.
-func (m *Manager) RejectIncomingDuplicates(ctx context.Context, creatorID int64) (int, error) {
-	incoming, err := m.IncomingDuplicates(ctx, creatorID)
+func (m *Manager) RejectIncomingDuplicates(ctx context.Context, f store.DuplicatePairFilter) (int, error) {
+	incoming, err := m.IncomingDuplicates(ctx, f)
 	if err != nil {
 		return 0, err
 	}
