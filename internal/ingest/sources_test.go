@@ -177,6 +177,7 @@ func TestSiteInID(t *testing.T) {
 		// On image boards, the ID is the one of who posted it.
 		{`[3, "https://cdn.test/pol/17.jpg", {"id": "YuNcK0jz", "tim": 17, "no": 5, "board": "pol", "category": "4chan"}]`, "https://cdn.test/pol/17.jpg"},
 		{`[3, "https://cdn.test/a.jpg", {"id": "ab12cd", "boardUri": "v", "postId": 5, "category": "8chan"}]`, "https://cdn.test/a.jpg"},
+		{`[3, "https://cdn.test/a.png", {"id": "2", "character": "Ann", "category": "mgrenders", "post_url": "https://a.mg-renders.net/2020/12/ann-render-2.html"}]`, "https://cdn.test/a.png"},
 		{`[3, "ytdl:https://cdn.test/a.mp4", {"id": "a", "category": "ytdl-generic", "extractor_key": "Generic", "webpage_url": "https://a.test/a.mp4"}]`, "https://cdn.test/a.mp4"},
 	} {
 		var entry DiscoveredEntry

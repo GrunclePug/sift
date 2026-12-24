@@ -904,9 +904,11 @@ func decodeGalleryDLEvent(raw json.RawMessage, platform, fallbackURL, mediaTypeH
 	key := stringField(meta, "extractor_key") // if gallery-dl found it through yt-dlp
 	if platform == store.PlatformGeneric {
 		isBoard := stringField(meta, "tim", "boardUri") != ""
-		if key != "" && !givesIDs(key, baseID) || isBoard || baseID == "0" {
-			// On image boards, this is the ID of who posted it. Tistory posts have
-			// ID 0 if their address has no number.
+		isRender := stringField(meta, "category") == "mgrenders"
+		if key != "" && !givesIDs(key, baseID) || isBoard || isRender || baseID == "0" {
+			// On image boards, this is the ID of who posted it, and on MG Renders the
+			// number of a character's picture. Tistory posts have ID 0 if their
+			// address has no number.
 			baseID = ""
 		}
 	}
