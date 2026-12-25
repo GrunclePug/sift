@@ -9,7 +9,7 @@ sift pulls content across creator channels and social feeds (YouTube videos and 
 ## Features
 
 * **Multi-platform creator sources**: attach YouTube channels (with independent toggles for regular Videos and Shorts), Twitter/X handles, Instagram profiles (streaming `/posts/` and `/reels/` live), or generic URLs to each creator. Repeat pulls run incrementally and stop early once caught up, with an explicit **Full Rescan** option when a full historical walk is needed. A pull that breaks off partway is marked incomplete, and the next one checks every post again.
-* **Hybrid approval queue**: videos enter the queue with metadata and cached thumbnails and download full media only when approved (with an optional per-source toggle to stage videos upfront), while images stage immediately so expiring social CDN links do not break offline review.
+* **Hybrid approval queue**: videos enter the queue with metadata and cached thumbnails and download full media only when approved (with an optional per-source toggle to stage videos upfront), while images stage immediately so expiring social CDN links do not break offline review. Animations on Pixiv become videos that already play in the queue.
 * **Direct-review chunked approval queue**: pending items are grouped by source & media type (YouTube Shorts, X Images, Instagram Reels, etc.) and by category, with a full-viewport inline Review Deck (`j`/`k` move, `a` approve, `r` reject, `Space` play/pause, `m` mute) so you triage without opening or closing preview modals.
 * **Unified side-by-side duplicate & similarity review**: exact byte duplicates auto-skip during pulls, while perceptual duplicates (and optional visually similar items from an on-demand Library scan) live in a dedicated `/duplicates` workspace showing both copies side-by-side with highlighted resolutions, **Keep Left / Keep Both / Keep Right** (`1`/`2`/`3`), and permanent **Keep Both** dismissal memory.
 * **Persistent rejection memory & chunked deny-list review**: rejecting an item deletes local files and records its canonical platform ID, normalized URL, and media fingerprint in SQLite so future pulls skip it before downloading or flag cross-posts. Browse rejected items by source/type chunk (e.g. Instagram Images) in a Review Deck with zero-disk on-demand previews and one-key **Approve to Library** (`a`).
@@ -24,7 +24,7 @@ sift pulls content across creator channels and social feeds (YouTube videos and 
 * Go 1.27 and Make
 * `yt-dlp` on `PATH` (for YouTube videos/Shorts and video downloads)
 * `gallery-dl` on `PATH` (for Twitter/X and Instagram photos/videos)
-* `ffmpeg` and `ffprobe` on `PATH` (for video merging, metadata probing, and poster thumbnails)
+* `ffmpeg` and `ffprobe` on `PATH` (for video merging, animations, metadata probing, and poster thumbnails)
 
 ### Build
 
@@ -81,6 +81,7 @@ Add the **Sift library** source in the viewer. See [Viewer Plugin](#viewer-plugi
 
 * **Images** (Twitter/X photos, Instagram images) download straight into `MEDIA_DIR/staging/` during pulls so triage previews remain available even if remote CDN URLs expire. Approving moves the file into `MEDIA_DIR/library/<creator>/<platform>/<type>/`.
 * **Videos and Shorts** pull metadata and cached thumbnails into `MEDIA_DIR/thumbs/` by default. Approving dispatches a background download job into `MEDIA_DIR/library/`; sources can also opt into `Stage full videos before approval` when offline video playback is preferred during triage.
+* **Animations on Pixiv** come as a ZIP file with a picture for each frame. During the pull, sift lets `gallery-dl` and `ffmpeg` (with its `libx264` encoder) make a video of it that shows every frame for as long as Pixiv does. Other ZIP files that come with a post are left out, as audio files are. sift 0.11.9 and older queued ZIP files as pictures. Those stay where they are, but can't be approved anymore.
 * **Rejected items** delete any staged or cached files and write a persistent entry to `rejected_sources` keyed by `(platform, source_item_id)` plus canonical URL. On sites without a platform of their own, the ID starts with the site, since two sites can use the same number. If several files of a post would have the same ID, each one's ends with a hash of its address. Future pulls skip matching entries before downloading anything, even if the creator or source is deleted and recreated.
 
 ## Viewer Plugin

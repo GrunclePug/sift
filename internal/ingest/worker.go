@@ -291,6 +291,7 @@ func (m *Manager) approveClaimed(ctx context.Context, item store.Item, replaces 
 
 	// Fast path: media is already staged locally. A web page that sift 0.11.2
 	// staged for an expired link doesn't count, so that the item gets its file.
+	// Neither does a ZIP file, which fails below.
 	if item.StagedPath != "" {
 		if staged, err := media.ResolveContained(m.cfg.MediaDir, item.StagedPath); err == nil {
 			if _, err := os.Stat(staged); err == nil && !savedNotMedia(staged) {
@@ -857,8 +858,9 @@ func (m *Manager) ingestDiscovered(ctx context.Context, src store.Source, entry 
 		}
 		downloaded = true
 
-	case src.StageVideos:
-		// Per-source override: download full video upfront into staging.
+	case src.StageVideos, isAnimation(entry.item()):
+		// Per-source override: download full video upfront into staging. An animation
+		// always is, as nothing can show it before gallery-dl made a video of it.
 		staged, probeRes, dlErr := m.stageVideo(ctx, src, entry)
 		if dlErr != nil {
 			return ingestResult{}, dlErr
@@ -1190,6 +1192,9 @@ func (m *Manager) freshMediaURL(ctx context.Context, src store.Source, item stor
 }
 
 func (m *Manager) downloadApprovedMedia(ctx context.Context, src store.Source, item store.Item, tmpDir string) (Downloaded, error) {
+	if savedAsZIP(item) {
+		return Downloaded{}, errZIP
+	}
 	isImage := item.MediaType == store.MediaImage
 	if isImage || isDirectVideoURL(item.RemoteMediaURL, item.SourceURL) {
 		// The file's own address needs no request to the site, which could count
@@ -1221,7 +1226,7 @@ func (m *Manager) downloadFromPost(ctx context.Context, src store.Source, item s
 		return Downloaded{}, errLinkExpired
 	}
 	var ytdlpErr error
-	if item.MediaType != store.MediaImage {
+	if item.MediaType != store.MediaImage && !isAnimation(item) {
 		video, ok, err := m.videoToOpen(ctx, src, item)
 		if err != nil {
 			return Downloaded{}, err
@@ -1504,10 +1509,11 @@ func isDirectVideoURL(remoteURL, sourceURL string) bool {
 	return media.IsSupportedVideoExt(path.Ext(u.Path))
 }
 
-// isFileURL reports whether an address is that of a picture or video itself.
+// isFileURL reports whether an address is that of a picture, video or animation
+// itself.
 func isFileURL(address string) bool {
 	ext := extFromURLOrDefault(address, "")
-	return media.IsSupportedImageExt(ext) || media.IsSupportedVideoExt(ext)
+	return media.IsSupportedImageExt(ext) || media.IsSupportedVideoExt(ext) || ext == "zip"
 }
 
 func extFromURLOrDefault(rawURL, fallback string) string {
