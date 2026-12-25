@@ -317,6 +317,7 @@ func TestVideoToOpen(t *testing.T) {
 		{"no name", hash2, page + "#2", page, page, "", pageVideo{page: page, number: 2}},
 		{"gallery-dl's number", "art 7_2", page + "#2", "ytdl:" + page, page, "", pageVideo{page: page, number: 2, alone: true}},
 		{"gallery-dl's number, without an ID", "https://a.test/shows_2", page + "#2", "ytdl:" + page, "", "", pageVideo{page: page, number: 2, alone: true}},
+		{"yt-dlp's number, with others on the page", "shows 7_2", page + "#2", "ytdl:" + page, page, page, pageVideo{page: page, number: 2}},
 		{"ID with another number", "art 7_1", page + "#2", "ytdl:" + page, page, "", pageVideo{page: page, number: 2, ids: []string{"art 7_1", "7_1"}}},
 		{"yt-dlp's ID with a number", "shows 7_2", page + "#2", page, page, "", pageVideo{page: page, number: 2, ids: []string{"shows 7_2", "7_2"}}},
 		{"file with gallery-dl's number", "art 7_2", "https://cdn.a.test/c.mp4#2", "ytdl:https://cdn.a.test/c.mp4", page, "", pageVideo{page: "https://cdn.a.test/c.mp4", number: 2, alone: true, referrer: "https://a.test/"}},

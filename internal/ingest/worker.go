@@ -1153,10 +1153,15 @@ func (m *Manager) videoToOpen(ctx context.Context, src store.Source, item store.
 	// If gallery-dl gives no address of the post, the item has that of its own file,
 	// and its ID ends in the number of the file in the post. An ID that yt-dlp gave
 	// one of a page's videos can end like that too, so the number still counts if
-	// there are several.
+	// there are several, or were.
 	byGalleryDL := strings.HasPrefix(item.RemoteMediaURL, "ytdl:") || ResolveExtractor(src) == store.ExtractorGalleryDL
 	numbered := strings.TrimSuffix(item.SourceItemID, "#"+fileKey(item.RemoteMediaURL)) // see DiscoveredEntry.withFile
-	video.alone = byGalleryDL && number > 1 && strings.HasSuffix(numbered, "_"+strconv.Itoa(number))
+	saved, err := m.store.ItemsAt(ctx, address)
+	if err != nil {
+		return video, false, err
+	}
+	hasOther := slices.ContainsFunc(saved, func(other store.Item) bool { return other.SourceItemID != item.SourceItemID })
+	video.alone = byGalleryDL && number > 1 && !hasOther && strings.HasSuffix(numbered, "_"+strconv.Itoa(number))
 	if isFileURL(page) {
 		return video, true, nil
 	}
@@ -1173,10 +1178,6 @@ func (m *Manager) videoToOpen(ctx context.Context, src store.Source, item store.
 		}
 	}
 	if number == 1 && CanonicalizeURL(item.Platform, src.InputURL) != address {
-		saved, err := m.store.ItemsAt(ctx, address)
-		if err != nil {
-			return video, false, err
-		}
 		// What another source found there says nothing about this one.
 		hasOthers := slices.ContainsFunc(saved, func(other store.Item) bool {
 			return other.SourceItemID != item.SourceItemID && other.SourceID == item.SourceID && CanonicalizeURL(item.Platform, other.SourceURL) == address
