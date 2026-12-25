@@ -259,7 +259,8 @@ func (m *Manager) EnqueueSingleURL(ctx context.Context, creatorID int64, rawURL 
 }
 
 // ApproveItem approves a queued/failed item.
-// If a staged media file already exists on disk (all images and pre-staged videos),
+// If a staged media file already exists on disk (all images and pre-staged videos,
+// but not a ZIP file),
 // it moves atomically into the approved library immediately.
 // Otherwise (hybrid deferred video), it marks the item downloading and dispatches
 // a background download job.
@@ -789,7 +790,8 @@ func (m *Manager) runPullSingleURL(ctx context.Context, task workerTask) {
 // ingestDiscovered applies rejection memory and the hybrid staging model:
 //   - Rejected or already tracked items are skipped before downloading anything.
 //   - Images are staged directly into MEDIA_DIR/staging/ on pull.
-//   - Videos/Shorts cache only a lightweight thumbnail unless src.StageVideos is true.
+//   - Videos/Shorts cache only a lightweight thumbnail unless src.StageVideos is true
+//     or the video has to be made first, as for animations.
 func (m *Manager) ingestDiscovered(ctx context.Context, src store.Source, entry DiscoveredEntry) (ingestResult, error) {
 	// Two pulls can meet the same post, and would use the same file for it.
 	key, saved := entry.Platform+" "+entry.SourceItemID, make(chan struct{})
