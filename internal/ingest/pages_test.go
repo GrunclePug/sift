@@ -27,7 +27,7 @@ filters=\|
 while [ $# -gt 0 ]; do
   case $1 in
   --flat-playlist) flat=1 ;;
-  --playlist-items) n=$2 ;;
+  --playlist-items) n=${2##*,} ;; # 1,2 is for a list of one, which there is none of here
   --match-filters) filters="$filters$2|" ;;
   --no-playlist) lead=$LEAD ;;
   -o) dir=${2%/*} ;;
@@ -367,7 +367,7 @@ func TestPickVideo(t *testing.T) {
 		{pageVideo{number: 1}, true, nil},
 		{pageVideo{number: 1, referrer: "https://a.test/"}, true, nil},
 		{pageVideo{number: 2}, false, []string{"playlist_index=2"}},
-		{pageVideo{number: 2, alone: true}, false, []string{"playlist_index=2", "!playlist_index"}},
+		{pageVideo{number: 2, alone: true}, false, []string{"playlist_index=2", "playlist_count=1", "!playlist_index"}},
 		{pageVideo{number: 1, ids: []string{"s1"}}, false, []string{`id="s1"`}},
 		{pageVideo{number: 2, ids: []string{"shows s2", "s2"}}, false, []string{`id="shows s2"`, `id="s2"`}},
 		{pageVideo{number: 1, ids: []string{"s1"}, isPost: true}, true, []string{`id="s1"`, `playlist_id="s1"`}},
@@ -376,13 +376,18 @@ func TestPickVideo(t *testing.T) {
 		{pageVideo{number: 1, name: "shows-1"}, false, []string{`playlist_index=1 & id="shows-1"`, `playlist_index=1 & id="shows-1-"`, "!playlist_index"}},
 		{pageVideo{number: 2, name: "shows-2"}, false, []string{`playlist_index=2 & id="shows-2"`, `playlist_index=2 & id="shows-2-"`}},
 	} {
-		want := []string{"--playlist-items", strconv.Itoa(c.video.number)}
+		var want []string
 		if c.video.referrer != "" {
-			want = append([]string{"--add-headers", "Referer:" + c.video.referrer}, want...)
+			want = append(want, "--add-headers", "Referer:"+c.video.referrer)
 		}
 		for _, filter := range c.want {
 			want = append(want, "--match-filters", filter)
 		}
+		items := strconv.Itoa(c.video.number)
+		if slices.Contains(c.want, "playlist_count=1") {
+			items = "1," + items
+		}
+		want = append(want, "--playlist-items", items)
 		if c.alone {
 			want = append(want, "--no-playlist")
 		}

@@ -1562,7 +1562,7 @@ func (v pageVideo) open(ctx context.Context, cfg config.Config, src store.Source
 // pick returns the options that make yt-dlp take the video at its number.
 func (v pageVideo) pick() []string {
 	n := strconv.Itoa(v.number)
-	args := append(referrerArgs(v.referrer), "--playlist-items", n)
+	items, args := n, referrerArgs(v.referrer)
 	filter := func(condition string) { args = append(args, "--match-filters", condition) }
 	const only = "!playlist_index" // a video on a page that has no list of them
 	switch {
@@ -1590,9 +1590,12 @@ func (v pageVideo) pick() []string {
 		// not be this one.
 		filter("playlist_index=" + n)
 		if v.alone {
+			items = "1," + n
+			filter("playlist_count=1") // a list of one
 			filter(only)
 		}
 	}
+	args = append(args, "--playlist-items", items)
 	if v.number == 1 && v.name == "" && (len(v.ids) == 0 || v.isPost || v.alone) {
 		// It may be a video that is part of a list. The others were found in one,
 		// which yt-dlp doesn't open on some sites with this.
