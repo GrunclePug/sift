@@ -1156,7 +1156,7 @@ var errLinkExpired = errors.New("the link to this file expired and its post gave
 // linkExpired explains an error of an extractor that found no file, because the
 // post doesn't have the item's file anymore.
 func linkExpired(err error) error {
-	if errors.Is(err, errNoMedia) && !errors.Is(err, errVideoGone) {
+	if errors.Is(err, errSeveralFiles) || errors.Is(err, errNoMedia) && !errors.Is(err, errVideoGone) {
 		return fmt.Errorf("%w (%w)", errLinkExpired, err)
 	}
 	return err
@@ -1227,7 +1227,7 @@ func (m *Manager) downloadFromPost(ctx context.Context, src store.Source, item s
 	if err != nil && errors.Is(ytdlpErr, errVideoGone) {
 		return Downloaded{}, ytdlpErr
 	}
-	if err != nil && !errors.Is(err, errNoMedia) && !errors.Is(ytdlpErr, errNoMedia) {
+	if err != nil && !errors.Is(err, errNoMedia) && !errors.Is(err, errSeveralFiles) && !errors.Is(ytdlpErr, errNoMedia) {
 		err = cmp.Or(ytdlpErr, err)
 	}
 	return file, linkExpired(err)

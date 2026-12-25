@@ -222,7 +222,7 @@ func TestUpgradeFilesWithOneID(t *testing.T) {
 	}
 }
 
-// Without a number, no tool can tell which file of the post to download.
+// Without a number, only its address tells which file of the post to download.
 func TestFileWithoutNumber(t *testing.T) {
 	entry, _ := decodeGalleryDLEvent([]byte(`[3, "https://cdn.test/gone.mp4", {"category": "skeb", "post_id": 5, "post_url": "https://skeb.jp/@ann/works/7", "extension": "mp4"}]`), store.PlatformGeneric, "", "")
 	entry = entry.withFile()
@@ -235,13 +235,80 @@ func TestFileWithoutNumber(t *testing.T) {
 	}
 	mgr, _ := reviewSetup(t, `while [ "$1" != -o ]; do shift; done; echo any > "${2%/*}/file.mp4"`, "")
 	mgr.cfg.GalleryDLBin = filepath.Join(t.TempDir(), "gallery-dl")
-	writeTool(t, mgr.cfg.GalleryDLBin, `case "$*" in *"== 0"*) ;; *) echo "gallery-dl takes any file"; exit 1 ;; esac`)
+	writeTool(t, mgr.cfg.GalleryDLBin, `while [ "$1" != -D ]; do shift; done
+case $4 in
+*"== ['gone.mp4']" | *"== 0"*) ;;
+*"== ['here.mp4']") echo here > "$2/a.mp4" ;;
+*) echo "gallery-dl takes any file"; exit 1 ;;
+esac`)
 	src := store.Source{Platform: store.PlatformGeneric, Extractor: store.ExtractorGalleryDL}
 	for _, link := range []string{entry.RemoteMediaURL, "ytdl:" + entry.SourceURL} {
 		entry.RemoteMediaURL = link
 		if _, err := mgr.downloadFromPost(t.Context(), src, entry.item(), t.TempDir()); !errors.Is(err, errLinkExpired) {
 			t.Errorf("downloading %s = %v, want errLinkExpired", link, err)
 		}
+	}
+	entry.SourceItemID, entry.RemoteMediaURL = "skeb 5", "https://cdn.test/here.mp4?t=1"
+	file, err := mgr.downloadFromPost(t.Context(), src, entry.withFile().item(), t.TempDir())
+	if err != nil || filepath.Base(file.Path) != "a.mp4" {
+		t.Errorf("downloading the file that the post has = %+v, %v", file, err)
+	}
+}
+
+// Pixiv has no address of the work, only those of its pages, and gallery-dl takes
+// each for the whole work.
+func TestPagesOfOneWork(t *testing.T) {
+	site := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusForbidden) // as it isn't the site that asks
+	}))
+	defer site.Close()
+	r := newPullRig(t, store.Source{Platform: store.PlatformGeneric, InputURL: "https://pixiv.test/users/1", Extractor: store.ExtractorGalleryDL, IncludeImages: true})
+	r.mgr.incrementalStopPosts = 100
+	// gallery-dl lists the pages in $1, and saves those in $2 that pass the filter.
+	tool := func(listed, saved string) string {
+		return `path=img-original/img/2026/01/02/03/04/05/123_p
+while [ $# -gt 0 ]; do
+  case $1 in
+  *--dump-json*) json=1 ;;
+  *-metadata=sift_address | metadata-*=sift_address | skip=enumerate) options=$options. ;;
+  --filter) filter=$2 ;;
+  -D) dir=$2 ;;
+  esac
+  shift
+done
+if [ -n "$json" ]; then
+  for n in ` + listed + `; do
+    echo '[3, "` + site.URL + `/'$path$n'.jpg", {"category": "pixiv", "id": 123, "num": '$n', "extension": "jpg", "title": "page '$n'"}]'
+  done
+  exit
+fi
+[ "$options" = ... ] || exit 1
+for n in ` + saved + `; do
+  case $filter in "" | *"== '123_p$n'") printf "%0$((n+5))d" $n > "$dir/123_p$n.jpg" ;; esac
+done
+`
+	}
+	job, _ := r.pull(tool("0 1 2", "0 1 2"))
+	if job.Discovered != 3 || job.ErrorMessage != "" {
+		t.Errorf("pull: %s (%s)", job.Message, job.ErrorMessage)
+	}
+	for n, want := range []string{"00000", "000001", "0000002"} {
+		item := r.allItems(store.StatusPending)[fmt.Sprintf("123_p%d.jpg", n)]
+		if got, err := os.ReadFile(r.mgr.LocalFile(item)); err != nil || string(got) != want {
+			t.Errorf("page %d has %q (%v), want %q", n, got, err, want)
+		}
+	}
+	if rejected, err := r.st.ListRejected(t.Context(), "", 0); err != nil || len(rejected) > 0 {
+		t.Errorf("rejected %+v (%v)", rejected, err)
+	}
+
+	// A page that gallery-dl doesn't get isn't replaced by another one.
+	job, _ = r.pull(tool("0 1 2 3", "0 1 2"))
+	if job.Discovered != 0 || !strings.Contains(job.ErrorMessage, errLinkExpired.Error()) || len(r.allItems()) != 3 {
+		t.Errorf("pull without page 3: %s (%s), %d items", job.Message, job.ErrorMessage, len(r.allItems()))
+	}
+	if job, _ = r.pull(tool("0 1 2 3", "0 1 2 3")); job.Discovered != 1 || job.ErrorMessage != "" {
+		t.Errorf("pull with page 3: %s (%s)", job.Message, job.ErrorMessage)
 	}
 }
 

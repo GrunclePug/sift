@@ -247,9 +247,7 @@ func (m *Manager) fetchPreviewImageBytes(ctx context.Context, rawURL, referer st
 		return nil, "", err
 	}
 	req.Header.Set("User-Agent", "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
-	if referer != "" {
-		req.Header.Set("Referer", referer)
-	}
+	setReferer(req, referer)
 
 	resp, err := m.httpClient.Do(req)
 	if err != nil {

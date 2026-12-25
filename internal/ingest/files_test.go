@@ -70,7 +70,7 @@ exit 0
 		{"X video 2 by yt-dlp", store.PlatformTwitter, store.MediaVideo, tweet, "#2", "ytdl:https://x.com/i/web/status/1", "gallery-dl 2", ""},
 		{"video 2 of a page with a fragment", store.PlatformGeneric, store.MediaVideo, "https://site.test/clips#top", "#2", "https://site.test/clips/2", "gallery-dl 2", ""},
 		{"page with a number", store.PlatformGeneric, store.MediaVideo, "https://site.test/clips#3", "", "https://site.test/clips/1", "yt-dlp 1", "https://cdn.test/yt-1.mp4"},
-		{"picture 2 without a post", store.PlatformGeneric, store.MediaImage, site.URL + "/2.jpg", "#2", site.URL + "/2.jpg", "gallery-dl all", ""},
+		{"picture 2 without a post", store.PlatformGeneric, store.MediaImage, site.URL + "/2.jpg", "#2", site.URL + "/2.jpg", "gallery-dl '2'", ""},
 		{"video 2 without a post", store.PlatformGeneric, store.MediaVideo, "https://site.test/2.mp4", "#2", "https://site.test/2.mp4", "yt-dlp 1", "https://cdn.test/yt-1.mp4"},
 		{"X video 1", store.PlatformTwitter, store.MediaVideo, tweet, "", site.URL + "/1.mp4", "yt-dlp 1", "https://cdn.test/yt-1.mp4"},
 		{"X video 2", store.PlatformTwitter, store.MediaVideo, tweet, "#2", site.URL + "/2.mp4", "gallery-dl 2", ""},
@@ -242,6 +242,114 @@ func TestGalleryFilter(t *testing.T) {
 		out, err := exec.CommandContext(t.Context(), python, "-c", "import sys; print(eval(sys.argv[1], {}, {"+c.file+"}))", filter).CombinedOutput()
 		if got := strings.TrimSpace(string(out)); err != nil || got != c.want {
 			t.Errorf("%s for %s = %s (%v), want %s", filter, c.file, got, err, c.want)
+		}
+	}
+}
+
+// An item without a number, or without a post, is known by the address of its file.
+func TestGalleryFilterByAddress(t *testing.T) {
+	const page, work = "https://a.test/post/100", "https://i.test/img/2026/123_p1.jpg"
+	python, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip("python3 not installed on PATH")
+	}
+	hashed := "art 100#" + fileKey("https://cdn.test/f/b.jpg")
+	for _, c := range []struct {
+		id, post, number, link string
+		file                   string
+		want                   string
+	}{
+		{"pixiv 123_1", work, "", work, "'id': 123, 'num': 1, 'sift_address': '" + work + "'", "True"},
+		{"pixiv 123_1", work, "", work, "'id': 123, 'num': 1, 'sift_address': 'https://i2.test/img/2026/123_p1.jpg?t=2#x'", "True"},
+		{"pixiv 123_1", work, "", work, "'id': 123, 'num': 2, 'sift_address': 'https://i.test/img/2026/123_p2.jpg'", "False"},
+		{"pixiv 123_1", work, "", work, "'id': 123, 'num': 11, 'sift_address': 'https://i.test/img/2026/123_p11.jpg'", "False"},
+		{"X_1", "https://i.test/i/X.jpeg", "", "https://i.test/i/X.jpeg", "'id': 'X', 'sift_address': 'https://i.test/X.jpg'", "True"}, // Lensdump and Imgur
+		{"X_1", "https://i.test/i/X.jpg", "", "https://i.test/i/X.jpg", "'id': 'X', 'sift_address': 'https://i.test/i/X?format=jpg'", "True"},
+		{"a.b_1", "https://i.test/a.b.jpg", "", "https://i.test/a.b.jpg", "'sift_address': 'https://i.test/a.c.jpg'", "False"},
+		{"pixiv 123_1", work, "", work, "'id': 123, 'num': 1", "False"},                              // gallery-dl before 1.18.2
+		{"pixiv 123_1", work, "", "", "'id': 123, 'num': 1, 'sift_address': '" + work + "'", "True"}, // rejected by an old version
+		{"pixiv 123_2", work, "#2", "https://i2.test/img/2026/123_p1.jpg?t=2", "'sift_address': '" + work + "'", "True"},
+		{"a b_1", "https://a.test/it's \\ 1.jpg", "", "https://a.test/it's \\ 1.jpg", `'sift_address': "https://a.test/it's \\ 1.jpg"`, "True"},
+		{hashed, page, "#" + fileKey("https://cdn.test/f/b.jpg"), "https://cdn.test/f/b.jpg?t=1", "'id': 100, 'sift_address': 'https://cdn.test/f/b.jpg'", "True"},
+		{hashed, page, "#" + fileKey("https://cdn.test/f/b.jpg"), "https://cdn.test/f/b.jpg?t=1", "'id': 100, 'sift_address': 'https://cdn.test/f/a.jpg'", "False"},
+		{hashed, page, "#" + fileKey("https://cdn.test/f/b.jpg"), "https://cdn.test/f/b.jpg?t=1", "'id': 100, 'sift_address': 'https://cdn.test/g/b.jpg'", "False"},
+		{hashed, page, "#" + fileKey("https://cdn.test/f/b.jpg"), "ytdl:https://cdn.test/f/b.jpg", "'id': 100, 'sift_address': 'ytdl:https://cdn.test/f/b.jpg'", "True"},
+		// The first file of a site that counts from 0.
+		{"art 100", page, "", "https://cdn.test/a.jpg", "'id': 100, 'num': 0, 'sift_address': 'https://cdn.test/a2.jpg'", "True"},
+		{"art 100", page, "", "https://cdn.test/a.jpg", "'id': 100, 'num': 1, 'sift_address': 'https://cdn.test/b.jpg'", "False"},
+		// It was saved before gallery-dl numbered the files.
+		{"art 100", page, "", "https://cdn.test/a.jpg", "'id': 100, 'num': 1, 'sift_address': 'https://cdn.test/a.jpg'", "True"},
+		{"art 100", page, "", "https://cdn.test/a.jpg", "'id': 100, 'sift_address': 'https://cdn.test/a2.jpg'", "True"},
+		{"pixhost 7595_1", "https://pixhost.test/show/7595/627_a.jpg", "", "", "'id': 7595, 'num': 1, 'sift_address': 'https://img.pixhost.test/7595/627_b.jpg'", "True"}, // a page, saved without its file
+		{"art 100", page, "", "", "'id': 100, 'num': 1, 'sift_address': 'https://cdn.test/a.jpg'", "True"},
+	} {
+		filter := galleryFilter(store.Item{
+			Platform: store.PlatformGeneric, SourceItemID: c.id, SourceURL: c.post, CanonicalURL: CanonicalizeURL(store.PlatformGeneric, c.post) + c.number, RemoteMediaURL: c.link,
+		})
+		out, err := exec.CommandContext(t.Context(), python, "-c", "import sys; print(eval(sys.argv[1], {}, {"+c.file+"}))", filter).CombinedOutput()
+		if got := strings.TrimSpace(string(out)); err != nil || got != c.want {
+			t.Errorf("%s for %s = %s (%v), want %s", filter, c.file, got, err, c.want)
+		}
+	}
+}
+
+// Of several files, none is taken for the item's own.
+func TestOnlyDownloadedFile(t *testing.T) {
+	for _, c := range []struct {
+		files       []string
+		mediaType   string
+		path, thumb string
+		err         error
+	}{
+		{[]string{"a.jpg"}, store.MediaImage, "a.jpg", "", nil},
+		{[]string{"a.jpg", "b.json", "c.txt", "d.jpg.part"}, store.MediaImage, "a.jpg", "", nil},
+		{[]string{"a.jpg", "b.PNG"}, store.MediaImage, "", "", errSeveralFiles},
+		{[]string{"a.jpg", "a.mp4"}, store.MediaImage, "a.jpg", "", nil},
+		{[]string{"a.jpg", "a.mp4"}, store.MediaVideo, "a.mp4", "a.jpg", nil},
+		{[]string{"a.jpg", "b.jpg", "a.mp4"}, store.MediaVideo, "a.mp4", "", nil},
+		{[]string{"a.mp4", "b.webm"}, store.MediaShort, "", "", errSeveralFiles},
+		{[]string{"a.mp4"}, store.MediaImage, "a.mp4", "", nil}, // the listing didn't say what it is
+		{[]string{"a.mp4", "b.mp4"}, store.MediaImage, "", "", errSeveralFiles},
+		{[]string{"a.zip"}, store.MediaImage, "", "", errNoMedia},
+		{[]string{"a.jpg", "a.1.jpg"}, store.MediaImage, "a.1.jpg", "", nil}, // a post with the same picture twice
+		{nil, store.MediaVideo, "", "", errNoMedia},
+	} {
+		dir := t.TempDir()
+		for i, name := range c.files {
+			content := make([]byte, i)
+			if strings.HasSuffix(name, ".1.jpg") {
+				content = nil // as the first one
+			}
+			if err := os.WriteFile(filepath.Join(dir, name), content, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		want := Downloaded{}
+		if c.path != "" {
+			want.Path = filepath.Join(dir, c.path)
+		}
+		if c.thumb != "" {
+			want.Thumb = filepath.Join(dir, c.thumb)
+		}
+		if got, err := onlyDownloadedFile(dir, c.mediaType); got != want || !errors.Is(err, c.err) {
+			t.Errorf("%s of %q = %+v, %v, want %+v, %v", c.mediaType, c.files, got, err, want, c.err)
+		}
+	}
+}
+
+func TestReferer(t *testing.T) {
+	const page = "https://a.test/post"
+	for address, want := range map[string]string{
+		"https://i.pximg.net/img-original/img/2026/123_p1.jpg": "https://app-api.pixiv.net/",
+		"https://img-sketch.pixiv.net/uploads/medium/1.jpg":    "https://sketch.pixiv.net/",
+		"https://cdn.test/i.pximg.net/1.jpg":                   page,
+	} {
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, address, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if setReferer(req, page); req.Referer() != want {
+			t.Errorf("%s gets %q, want %q", address, req.Referer(), want)
 		}
 	}
 }
