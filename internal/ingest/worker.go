@@ -825,11 +825,6 @@ func (m *Manager) ingestDiscovered(ctx context.Context, src store.Source, entry 
 	if known {
 		return ingestResult{skipped: true, alreadyTracked: true}, nil
 	}
-	if entry.OldFile != "" {
-		if found, err := m.readdress(ctx, entry); found || err != nil {
-			return ingestResult{skipped: true}, err // a pull has to go on to the older ones
-		}
-	}
 
 	in := store.UpsertItemInput{
 		CreatorID:       src.CreatorID,
@@ -973,6 +968,9 @@ func (m *Manager) isKnown(ctx context.Context, src store.Source, entry Discovere
 			return true, nil
 		}
 	}
+	if entry.OldFile != "" {
+		return m.readdress(ctx, entry)
+	}
 	isLink := entry.Number == 0 && len(entry.Files) == 0 && CanonicalizeURL(entry.Platform, strings.TrimPrefix(entry.RemoteMediaURL, "ytdl:")) == entry.CanonicalURL
 	if entry.VideoID == "" && !isLink {
 		return false, nil
@@ -1093,8 +1091,8 @@ func (m *Manager) readdress(ctx context.Context, entry DiscoveredEntry) (found b
 		return false, err
 	}
 	if itemID > 0 {
-		if m.claimItems(itemID) != nil {
-			return true, nil // the next pull does it
+		if err := m.claimItems(itemID); err != nil {
+			return true, fmt.Errorf("update its links: %w", err) // the next pull tries it again
 		}
 		defer m.releaseItems(itemID)
 	}

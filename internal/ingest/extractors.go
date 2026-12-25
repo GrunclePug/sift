@@ -1321,18 +1321,23 @@ func decodeGalleryDLEvent(raw json.RawMessage, platform, fallbackURL, mediaTypeH
 }
 
 // findPost puts what gallery-dl says about a post to where other sites have it, if
-// that isn't where sift looks. Until 0.11.9, the files of these sites had their
+// that isn't where sift looks. Until 0.11.11, the files of these sites had their
 // address as their ID, which can be another one in every listing. findPost returns
 // the part of it that stays the same.
 func findPost(meta map[string]any, link string) (oldFile string) {
-	page := ""
-	file := linkedPath(link)
+	link = CanonicalizeURL(store.PlatformGeneric, link)
+	u, err := url.Parse(link)
+	if err != nil {
+		return ""
+	}
+	file, page := u.EscapedPath(), ""
 	name := path.Base(file)
 	switch stringField(meta, "category") {
 	case "weibo":
 		status, _ := meta["status"].(map[string]any)
 		meta["id"], meta["date"], meta["description"] = status["id"], status["date"], status["text_raw"]
 		page = "https://weibo.com/detail/"
+		name = path.Base(linkedPath(link))
 	case "fikfap":
 		meta["id"], meta["title"] = meta["postId"], meta["label"]
 		page = "https://fikfap.com/post/"
@@ -1343,10 +1348,14 @@ func findPost(meta map[string]any, link string) (oldFile string) {
 		return ""
 	}
 	meta["post_url"] = page + id
-	if path.Ext(name) == "" { // the file has no name, but its address may be the same
-		return CanonicalizeURL(store.PlatformGeneric, link) + "_" + stringField(meta, "num")
+	if path.Ext(name) != "" {
+		return name
 	}
-	return name
+	// The file has no name, but its address may be the same as before.
+	if num := stringField(meta, "num"); num != "" {
+		link += "_" + num
+	}
+	return link
 }
 
 // gallerySite names the site of a post that gallery-dl found at listing.

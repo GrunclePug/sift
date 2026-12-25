@@ -66,8 +66,8 @@ func (m *Manager) ResolveStream(ctx context.Context, itemID int64) (Stream, erro
 		return Stream{}, errLinkExpired
 	}
 	stream, err := resolveStreamYTDLP(ctx, m.cfg, src, video)
-	if err != nil && isStreamURL(video.page) {
-		if link := strings.TrimPrefix(m.freshMediaURL(ctx, src, item), "ytdl:"); isStreamURL(link) && link != video.page {
+	if err != nil && isStreamURL(video.page) { // a page can't expire
+		if link := strings.TrimPrefix(m.freshMediaURL(ctx, src, item), "ytdl:"); link != "" {
 			video.page = link
 			return resolveStreamYTDLP(ctx, m.cfg, src, video)
 		}

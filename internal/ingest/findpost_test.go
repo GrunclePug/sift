@@ -137,6 +137,8 @@ func TestOldFile(t *testing.T) {
 		`[3, "https://cdn.test/1.jpg", {"category": "weibo", "status": "sent", "extension": "jpg"}]`:                 "",
 		// Without a name, only the complete ID of before tells which file it is.
 		`[3, "https://video.test/media/play?b=1&a=2", {"category": "weibo", "status": {"id": 5}, "num": 3, "extension": "mp4"}]`: "https://video.test/media/play?a=2&b=1_3",
+		`[3, "https://cdn.test/a/original?b=1", {"category": "fikfap", "postId": 5, "extension": "mp4"}]`:                        "https://cdn.test/a/original?b=1",
+		`[3, "https://cdn.test/a%20b/c%2Dd.mp4?b=1", {"category": "fikfap", "postId": 5, "extension": "mp4"}]`:                   "a%20b/c%2Dd.mp4", // as in the ID
 	} {
 		if entry, ok := decodeGalleryDLEvent([]byte(event), store.PlatformGeneric, "", ""); !ok || entry.OldFile != want {
 			t.Errorf("%s has %q, want %q", event, entry.OldFile, want)
@@ -144,8 +146,9 @@ func TestOldFile(t *testing.T) {
 	}
 }
 
-// An ordinary pull stops at the posts it knows, but not at those that need their
-// new ID. An item that is needed elsewhere gets it later.
+// The first pull after the upgrade updates all old items, also those that come after
+// posts it knows. One that is needed elsewhere at that time gets the next pull to
+// do the same.
 func TestPullOfOldFiles(t *testing.T) {
 	r := newPullRig(t, store.Source{Platform: store.PlatformGeneric, InputURL: "https://fikfap.com/user/ann", Extractor: store.ExtractorGalleryDL})
 	list := func(token string) string {
@@ -158,29 +161,36 @@ func TestPullOfOldFiles(t *testing.T) {
 	if job, _ := r.pull(list("a")); job.Discovered != 5 {
 		t.Fatal(job.Message, job.ErrorMessage)
 	}
-	r.edit(`UPDATE items SET source_url = substr(remote_media_url, 6), canonical_url = substr(remote_media_url, 6), source_item_id = substr(remote_media_url, 6)`)
-	byTitle := func() map[string]store.Item {
-		items := map[string]store.Item{}
-		for _, item := range r.byID() {
-			items[item.Title] = item
-		}
-		return items
-	}
-	held := byTitle()["1"]
-	if err := r.mgr.claimItems(held.ID); err != nil {
+	held := r.byID()["3"].ID
+	r.edit("UPDATE items SET source_url = substr(remote_media_url, 6), canonical_url = substr(remote_media_url, 6), source_item_id = substr(remote_media_url, 6) WHERE title > 1")
+	upgrade, err := os.ReadFile("../store/migrations/008_changing_ids.sql")
+	if err != nil {
 		t.Fatal(err)
 	}
-	for _, pull := range []string{"b", "c"} {
-		if job, _ := r.pull(list(pull)); job.Discovered != 0 || job.ErrorMessage != "" {
+	r.edit(string(upgrade))
+	if err := r.mgr.claimItems(held); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		pull string
+		old  int
+	}{{"b", 1}, {"c", 0}} {
+		if job, _ := r.pull(list(c.pull)); job.Discovered != 0 || (job.ErrorMessage != "") != (c.old > 0) {
 			t.Fatal(job.Message, job.ErrorMessage)
 		}
-		for title, item := range byTitle() {
-			isOld, isHeld := strings.Contains(item.SourceItemID, "://"), pull == "b" && item.ID == held.ID
-			if isOld != isHeld {
-				t.Errorf("pull %s: %s is %+v", pull, title, item)
+		old := 0
+		for _, item := range r.byID() {
+			if strings.Contains(item.SourceItemID, "://") {
+				old++
+				if item.ID != held {
+					t.Errorf("pull %s: %+v", c.pull, item)
+				}
 			}
 		}
-		r.mgr.releaseItems(held.ID)
+		if old != c.old {
+			t.Errorf("pull %s left %d old items, want %d", c.pull, old, c.old)
+		}
+		r.mgr.releaseItems(held)
 	}
 }
 

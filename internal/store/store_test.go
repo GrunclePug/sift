@@ -984,3 +984,33 @@ func TestSetAddress(t *testing.T) {
 		}
 	}
 }
+
+// The sites whose items get another ID are listed in full once more.
+func TestChangingIDs(t *testing.T) {
+	st, ctx := openTestStore(t), t.Context()
+	creator, err := st.CreateCreator(ctx, "Demo", "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	upgrade, err := migrationFS.ReadFile("migrations/008_changing_ids.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for address, full := range map[string]bool{
+		"https://weibo.com/ann": true, "https://m.weibo.cn/profile/1": true, "https://www.fikfap.com/user/ann": true, "https://art.test/ann": false,
+	} {
+		src, err := st.CreateSource(ctx, Source{CreatorID: creator.ID, Platform: PlatformGeneric, InputURL: address, Label: address})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := st.MarkSourcePulled(ctx, src, ""); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := st.write.ExecContext(ctx, string(upgrade)); err != nil {
+			t.Fatal(err)
+		}
+		if src, err = st.GetSource(ctx, src.ID); err != nil || (src.LastPulledAt == "") != full {
+			t.Errorf("%s was pulled at %q (%v)", address, src.LastPulledAt, err)
+		}
+	}
+}
