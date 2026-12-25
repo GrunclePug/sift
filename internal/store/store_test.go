@@ -897,3 +897,54 @@ func TestWaitingDownloadsComeLast(t *testing.T) {
 		t.Errorf("the jobs start with %v, want %v", got, want)
 	}
 }
+
+// Older versions could save a file again with every pull. One of the copies gets
+// the ID that it has now.
+func TestReaddress(t *testing.T) {
+	st := openTestStore(t)
+	ctx := t.Context()
+	creator, err := st.CreateCreator(ctx, "Demo", "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ids []int64
+	for _, link := range []string{"https://a.test/vid.mp4?t=1_1", "https://a.test/vid.mp4?t=2_1", "https://a.test/vid.mp4?t=3_1", "https://a.test/other.mp4?t=1_1", "post vid.mp4"} {
+		item, created, err := st.InsertPendingItem(ctx, UpsertItemInput{CreatorID: creator.ID, Platform: PlatformGeneric, SourceItemID: link, SourceURL: link, CanonicalURL: link, MediaType: MediaVideo})
+		if err != nil || !created {
+			t.Fatal(created, err)
+		}
+		ids = append(ids, item.ID)
+	}
+	find := func(name, wantID string, wantItem int64) {
+		t.Helper()
+		if id, item, err := st.SavedFile(ctx, PlatformGeneric, name); err != nil || id != wantID || item != wantItem {
+			t.Errorf("%s is %q (%d, %v), want %q (%d)", name, id, item, err, wantID, wantItem)
+		}
+	}
+	find("vid.mp4", "https://a.test/vid.mp4?t=3_1", ids[2])
+	if _, err := st.RejectItem(ctx, ids[2]); err != nil {
+		t.Fatal(err)
+	}
+	find("vid.mp4", "https://a.test/vid.mp4?t=2_1", ids[1])
+	if err := st.MarkItemApproved(ctx, ids[0], "library/vid.mp4", "", 1, 1, 1, 1, "video/mp4", "", "", nil, false); err != nil {
+		t.Fatal(err)
+	}
+	find("vid.mp4", "https://a.test/vid.mp4?t=1_1", ids[0])
+	find("gone.mp4", "", 0)
+
+	// A rejected item keeps its link to what is left of it.
+	now := Item{Platform: PlatformGeneric, SourceItemID: "a 5_1", SourceURL: "https://a.test/5", CanonicalURL: "https://a.test/5", RemoteMediaURL: "https://a.test/vid.mp4?t=4"}
+	if err := st.Readdress(ctx, "https://a.test/vid.mp4?t=3_1", now); err != nil {
+		t.Fatal(err)
+	}
+	rejected, _, err := st.ListRejectedFiltered(ctx, RejectedFilter{})
+	if err != nil || len(rejected) != 1 || rejected[0].ItemID != ids[2] || rejected[0].SourceItemID != now.SourceItemID || rejected[0].SourceURL != now.SourceURL || rejected[0].RemoteMediaURL != now.RemoteMediaURL {
+		t.Errorf("rejected = %+v, %v", rejected, err)
+	}
+
+	// One that was rejected on arrival was never an item.
+	if err := st.RecordRejectedSource(ctx, RejectedSource{Platform: PlatformGeneric, SourceItemID: "https://a.test/early.mp4_1", SourceURL: "https://a.test/early.mp4"}); err != nil {
+		t.Fatal(err)
+	}
+	find("early.mp4", "https://a.test/early.mp4_1", 0)
+}

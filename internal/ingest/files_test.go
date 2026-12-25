@@ -231,6 +231,10 @@ func TestGalleryFilter(t *testing.T) {
 		{"s2", showsPage + "#2", "'id': 's2', 'extractor_key': 'Shows', 'playlist_index': 3", "True"},
 		{"shows s2", showsPage + "#2", "'id': 'new', 'extractor_key': 'Shows', 'playlist_index': 2", "False"},
 		{`shows '\\"+exit()+'`, showsPage, `'id': '\'\\\\"+exit()+\'', 'extractor_key': 'Shows', 'playlist_index': 3`, "True"},
+		{"weibo 49_2", "https://weibo.com/detail/49#2", "'status': {'id': 49}, 'num': 2", "True"},
+		{"weibo 49_2", "https://weibo.com/detail/49#2", "'status': {'id': 49}, 'num': 1", "False"},
+		{"weibo 49_2", "https://weibo.com/detail/49#2", "'status': {'id': 50}, 'num': 2", "False"},
+		{"fikfap 142", "https://fikfap.com/post/142", "'postId': 142", "True"},
 		{"1001", highlight, "'post_shortcode': '17', 'media_id': '1001', 'num': 1", "True"},
 		{"1001", highlight, "'post_shortcode': '17', 'media_id': '1001p', 'num': 1", "False"},
 	} {

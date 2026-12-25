@@ -75,6 +75,7 @@ type DiscoveredEntry struct {
 	Extractor       string // the one of yt-dlp that knows the site, such as TwitchVod
 	SourceItemID    string
 	File            string // what SourceItemID ends with, if other files of the post would have the same
+	OldFile         string // see findPost
 	VideoID         string // the ID that yt-dlp has for one of the videos of a page
 	PostKey         string
 	SourceURL       string
@@ -950,6 +951,7 @@ func decodeGalleryDLEvent(raw json.RawMessage, platform, fallbackURL, mediaTypeH
 		return DiscoveredEntry{}, false
 	}
 
+	oldFile := findPost(meta, cleanAssetURL)
 	rawType := strings.ToLower(stringField(meta, "type"))
 	mediaType := store.MediaImage
 	if media.IsSupportedVideoExt(ext) || rawType == "video" || rawType == "animated_gif" || strings.HasPrefix(assetURL, "ytdl:") {
@@ -1048,12 +1050,42 @@ func decodeGalleryDLEvent(raw json.RawMessage, platform, fallbackURL, mediaTypeH
 		DurationSeconds: floatField(meta, "duration"),
 		Pinned:          boolField(meta, "pinned"),
 		Extractor:       key,
+		OldFile:         oldFile,
 	}.withSite(site)
 	if site == "pholder" && stringField(meta, "gallery_id") != "" {
 		// Its lists are of pictures, so those of a gallery may not be in a row.
 		entry = entry.withFile()
 	}
 	return entry, true
+}
+
+// findPost puts what gallery-dl says about a post to where other sites have it, if
+// that isn't where sift looks. Until 0.11.9, the files of these sites had their
+// address as their ID, which can be another one in every listing. findPost returns
+// the part of it that stays the same.
+func findPost(meta map[string]any, link string) (oldFile string) {
+	page := ""
+	file := linkedPath(link)
+	name := path.Base(file)
+	switch stringField(meta, "category") {
+	case "weibo":
+		status, _ := meta["status"].(map[string]any)
+		meta["id"], meta["date"], meta["description"] = status["id"], status["date"], status["text_raw"]
+		page = "https://weibo.com/detail/"
+	case "fikfap":
+		meta["id"], meta["title"] = meta["postId"], meta["label"]
+		page = "https://fikfap.com/post/"
+		name = path.Base(path.Dir(file)) + "/" + name // all are called playlist.m3u8
+	}
+	id := stringField(meta, "id")
+	if page == "" || id == "" {
+		return ""
+	}
+	meta["post_url"] = page + id
+	if path.Ext(name) == "" {
+		return ""
+	}
+	return name
 }
 
 // gallerySite names the site of a post that gallery-dl found at listing.
@@ -1344,6 +1376,9 @@ func galleryFilter(item store.Item) string {
 		var id []string
 		for _, field := range fields {
 			id = append(id, "locals().get('"+field+"')")
+		}
+		if strings.HasPrefix(post, "weibo ") {
+			id = []string{"status['id']"} // see findPost
 		}
 		// Where files have no number, the post's own ID can end like one. The ID
 		// on the site is the end of the item's, see DiscoveredEntry.withSite.

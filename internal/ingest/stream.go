@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/grunclepug/sift/internal/config"
@@ -50,7 +51,7 @@ func (m *Manager) ResolveStream(ctx context.Context, itemID int64) (Stream, erro
 		if m.playable(ctx, direct) {
 			return Stream{Video: direct}, nil
 		}
-		if direct.URL = m.freshMediaURL(ctx, src, item); direct.URL != "" {
+		if direct.URL = m.freshMediaURL(ctx, src, item); isDirectVideoURL(direct.URL, "") {
 			return Stream{Video: direct}, nil
 		}
 	}
@@ -61,7 +62,14 @@ func (m *Manager) ResolveStream(ctx context.Context, itemID int64) (Stream, erro
 	if !ok {
 		return Stream{}, errLinkExpired
 	}
-	return resolveStreamYTDLP(ctx, m.cfg, src, video)
+	stream, err := resolveStreamYTDLP(ctx, m.cfg, src, video)
+	if err != nil && isStreamURL(video.page) && !hasOnlyFile(item, src) {
+		if link := strings.TrimPrefix(m.freshMediaURL(ctx, src, item), "ytdl:"); isStreamURL(link) && link != video.page {
+			video.page = link
+			return resolveStreamYTDLP(ctx, m.cfg, src, video)
+		}
+	}
+	return stream, err
 }
 
 // playable reports whether in's server still serves it.

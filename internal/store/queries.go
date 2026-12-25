@@ -653,6 +653,45 @@ func (s *Store) ItemsAt(ctx context.Context, canonicalURL string) ([]Item, error
 	return out, rows.Err()
 }
 
+// SavedFile returns the ID of what was saved with the address of its file as its
+// ID, if that has name in it. itemID is its row in items, or 0 if it was rejected
+// on arrival. Of several copies, an approved one comes first and a rejected last.
+func (s *Store) SavedFile(ctx context.Context, platform, name string) (sourceItemID string, itemID int64, err error) {
+	const where = " WHERE platform = ?1 AND source_item_id GLOB 'http*://*' AND instr(source_item_id, ?2) > 0"
+	err = s.read.QueryRowContext(ctx, `
+		SELECT source_item_id, id FROM (
+			SELECT source_item_id, id, status FROM items`+where+`
+			UNION ALL
+			SELECT source_item_id, 0, 'rejected' FROM rejected_sources`+where+`
+		) ORDER BY status = 'rejected', status <> 'approved', id DESC LIMIT 1`, platform, name).Scan(&sourceItemID, &itemID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", 0, nil
+	}
+	if err != nil {
+		return "", 0, fmt.Errorf("find item by its file: %w", err)
+	}
+	return sourceItemID, itemID, nil
+}
+
+// Readdress gives an item, rejected or not, the ID and the addresses of now.
+func (s *Store) Readdress(ctx context.Context, sourceItemID string, now Item) error {
+	defer s.itemsChanged()
+	tx, err := s.write.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	for _, table := range []string{"items", "rejected_sources"} {
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE `+table+` SET source_item_id = ?, source_url = ?, canonical_url = ?, remote_media_url = ?
+			WHERE platform = ? AND source_item_id = ?`,
+			now.SourceItemID, now.SourceURL, now.CanonicalURL, now.RemoteMediaURL, now.Platform, sourceItemID); err != nil {
+			return fmt.Errorf("change address in %s: %w", table, err)
+		}
+	}
+	return tx.Commit()
+}
+
 // InsertPendingItem inserts a newly discovered item into the approval queue and
 // attaches the creator's default categories. Returns (item, created, err); if the
 // item already exists or was rejected, created is false.

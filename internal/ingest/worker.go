@@ -959,6 +959,9 @@ func (m *Manager) isKnown(ctx context.Context, src store.Source, entry Discovere
 			return true, nil
 		}
 	}
+	if entry.OldFile != "" {
+		return m.readdress(ctx, entry)
+	}
 	if entry.VideoID == "" {
 		return false, nil
 	}
@@ -1033,6 +1036,22 @@ func publishedAt(platform, listed, downloaded string) string {
 		return firstNonEmpty(downloaded, listed)
 	}
 	return firstNonEmpty(listed, downloaded)
+}
+
+// readdress looks for the entry among what older versions saved without its post,
+// and gives that the ID and the addresses it has now. Its link may have expired.
+func (m *Manager) readdress(ctx context.Context, entry DiscoveredEntry) (known bool, err error) {
+	oldID, itemID, err := m.store.SavedFile(ctx, entry.Platform, entry.OldFile)
+	if err != nil || oldID == "" {
+		return false, err
+	}
+	if itemID > 0 {
+		if m.claimItems(itemID) != nil {
+			return true, nil // the next pull does it
+		}
+		defer m.releaseItems(itemID)
+	}
+	return true, m.store.Readdress(ctx, oldID, entry.item())
 }
 
 // itemSource returns the source an item came from, or what is known of it when
@@ -1185,7 +1204,7 @@ func (m *Manager) freshMediaURL(ctx context.Context, src store.Source, item stor
 	}
 	entries, _ := DiscoverGalleryDL(ctx, m.cfg, src, PullTarget{URL: item.SourceURL})
 	for _, e := range entries {
-		if e.is(item.SourceItemID, item.RemoteMediaURL) && !strings.HasPrefix(e.RemoteMediaURL, "ytdl:") {
+		if e.is(item.SourceItemID, item.RemoteMediaURL) {
 			return e.RemoteMediaURL
 		}
 	}
@@ -1501,7 +1520,7 @@ func isDirectVideoURL(remoteURL, sourceURL string) bool {
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") {
 		return false
 	}
-	return media.IsSupportedVideoExt(path.Ext(u.Path))
+	return media.IsSupportedVideoExt(path.Ext(linkedPath(remoteURL)))
 }
 
 // isFileURL reports whether an address is that of a picture or video itself.
@@ -1511,10 +1530,18 @@ func isFileURL(address string) bool {
 }
 
 func extFromURLOrDefault(rawURL, fallback string) string {
-	if u, err := url.Parse(rawURL); err == nil {
-		if ext := strings.ToLower(strings.TrimPrefix(path.Ext(u.Path), ".")); ext != "" && len(ext) <= 5 {
-			return ext
-		}
+	if ext := strings.ToLower(strings.TrimPrefix(path.Ext(linkedPath(rawURL)), ".")); ext != "" && len(ext) <= 5 {
+		return ext
 	}
 	return fallback
+}
+
+// linkedPath returns the path of the file that an address leads to. Those of the
+// videos in Weibo's live photos have the file's own address in a parameter.
+func linkedPath(address string) string {
+	u, err := url.Parse(address)
+	if err != nil {
+		return ""
+	}
+	return cmp.Or(u.Query().Get("livephoto"), u.Path)
 }
