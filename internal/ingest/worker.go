@@ -822,6 +822,11 @@ func (m *Manager) ingestDiscovered(ctx context.Context, src store.Source, entry 
 	if known {
 		return ingestResult{skipped: true, alreadyTracked: true}, nil
 	}
+	if entry.OldFile != "" {
+		if found, err := m.readdress(ctx, entry); found || err != nil {
+			return ingestResult{skipped: true}, err // a pull has to go on to the older ones
+		}
+	}
 
 	in := store.UpsertItemInput{
 		CreatorID:       src.CreatorID,
@@ -964,9 +969,6 @@ func (m *Manager) isKnown(ctx context.Context, src store.Source, entry Discovere
 			return true, nil
 		}
 	}
-	if entry.OldFile != "" {
-		return m.readdress(ctx, entry)
-	}
 	isLink := entry.Number == 0 && len(entry.Files) == 0 && CanonicalizeURL(entry.Platform, strings.TrimPrefix(entry.RemoteMediaURL, "ytdl:")) == entry.CanonicalURL
 	if entry.VideoID == "" && !isLink {
 		return false, nil
@@ -1081,7 +1083,7 @@ func publishedAt(platform, listed, downloaded string) string {
 
 // readdress looks for the entry among what older versions saved without its post,
 // and gives that the ID and the addresses it has now. Its link may have expired.
-func (m *Manager) readdress(ctx context.Context, entry DiscoveredEntry) (known bool, err error) {
+func (m *Manager) readdress(ctx context.Context, entry DiscoveredEntry) (found bool, err error) {
 	oldID, itemID, err := m.store.SavedFile(ctx, entry.Platform, entry.OldFile)
 	if err != nil || oldID == "" {
 		return false, err

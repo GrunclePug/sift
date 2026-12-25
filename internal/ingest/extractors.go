@@ -1334,8 +1334,8 @@ func findPost(meta map[string]any, link string) (oldFile string) {
 		return ""
 	}
 	meta["post_url"] = page + id
-	if path.Ext(name) == "" {
-		return ""
+	if path.Ext(name) == "" { // the file has no name, but its address may be the same
+		return CanonicalizeURL(store.PlatformGeneric, link) + "_" + stringField(meta, "num")
 	}
 	return name
 }

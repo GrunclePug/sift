@@ -684,6 +684,9 @@ func TestSubscribeAndPaging(t *testing.T) {
 		{"download", func() error { return st.MarkItemDownloading(ctx, ids[0], nil, false) }},
 		{"failure", func() error { return st.MarkItemFailed(ctx, ids[0], "gone") }},
 		{"reject", func() error { _, err := st.RejectItem(ctx, ids[0]); return err }},
+		{"address", func() error {
+			return st.SetAddress(ctx, Item{Platform: PlatformGeneric, SourceItemID: "a"}, Item{SourceItemID: "a2"})
+		}},
 		{"unreject", func() error { return st.Unreject(ctx, 1) }},
 		{"category", func() error { return st.UpdateCategory(ctx, category.ID, "New", "") }},
 		{"categorizing", func() error { return st.CategorizeItems(ctx, ids, category.ID, true) }},

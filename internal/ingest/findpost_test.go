@@ -130,15 +130,72 @@ printf "stream %d" > "$dir/file.mp4"
 	}
 }
 
-// Without the ID of its post, or a name for its file, there is nothing to find.
-func TestFindNoPost(t *testing.T) {
-	for _, event := range []string{
-		`[3, "https://weibo.com/ajax/common/download?pid=1", {"category": "weibo", "pid": "1", "extension": "jpg"}]`,
-		`[3, "https://cdn.test/1.jpg", {"category": "weibo", "status": "sent", "extension": "jpg"}]`,
-		`[3, "https://video.test/media/play", {"category": "weibo", "status": {"id": 5}, "num": 1, "extension": "mp4"}]`,
+func TestOldFile(t *testing.T) {
+	for event, want := range map[string]string{
+		// Without the ID of its post, a file is still known by its address.
+		`[3, "https://weibo.com/ajax/common/download?pid=1", {"category": "weibo", "pid": "1", "extension": "jpg"}]`: "",
+		`[3, "https://cdn.test/1.jpg", {"category": "weibo", "status": "sent", "extension": "jpg"}]`:                 "",
+		// Without a name, only the complete ID of before tells which file it is.
+		`[3, "https://video.test/media/play?b=1&a=2", {"category": "weibo", "status": {"id": 5}, "num": 3, "extension": "mp4"}]`: "https://video.test/media/play?a=2&b=1_3",
 	} {
-		if entry, ok := decodeGalleryDLEvent([]byte(event), store.PlatformGeneric, "", ""); !ok || entry.OldFile != "" {
-			t.Errorf("%s = %+v", event, entry)
+		if entry, ok := decodeGalleryDLEvent([]byte(event), store.PlatformGeneric, "", ""); !ok || entry.OldFile != want {
+			t.Errorf("%s has %q, want %q", event, entry.OldFile, want)
 		}
+	}
+}
+
+// An ordinary pull stops at the posts it knows, but not at those that need their
+// new ID. An item that is needed elsewhere gets it later.
+func TestPullOfOldFiles(t *testing.T) {
+	r := newPullRig(t, store.Source{Platform: store.PlatformGeneric, InputURL: "https://fikfap.com/user/ann", Extractor: store.ExtractorGalleryDL})
+	list := func(token string) string {
+		var lines []string
+		for i := range 5 {
+			lines = append(lines, fmt.Sprintf(`[3, "ytdl:https://cdn.test/bcdn_token=%s/f%d/playlist.m3u8", {"category": "fikfap", "postId": %[2]d, "label": "%[2]d", "extension": "mp4"}]`, token, i+1))
+		}
+		return listing(lines...)
+	}
+	if job, _ := r.pull(list("a")); job.Discovered != 5 {
+		t.Fatal(job.Message, job.ErrorMessage)
+	}
+	r.edit(`UPDATE items SET source_url = substr(remote_media_url, 6), canonical_url = substr(remote_media_url, 6), source_item_id = substr(remote_media_url, 6)`)
+	byTitle := func() map[string]store.Item {
+		items := map[string]store.Item{}
+		for _, item := range r.byID() {
+			items[item.Title] = item
+		}
+		return items
+	}
+	held := byTitle()["1"]
+	if err := r.mgr.claimItems(held.ID); err != nil {
+		t.Fatal(err)
+	}
+	for _, pull := range []string{"b", "c"} {
+		if job, _ := r.pull(list(pull)); job.Discovered != 0 || job.ErrorMessage != "" {
+			t.Fatal(job.Message, job.ErrorMessage)
+		}
+		for title, item := range byTitle() {
+			isOld, isHeld := strings.Contains(item.SourceItemID, "://"), pull == "b" && item.ID == held.ID
+			if isOld != isHeld {
+				t.Errorf("pull %s: %s is %+v", pull, title, item)
+			}
+		}
+		r.mgr.releaseItems(held.ID)
+	}
+}
+
+// If a post gives a stream in place of an expired file, the player can't read
+// that by itself.
+func TestStreamInPlaceOfFile(t *testing.T) {
+	site := httptest.NewServer(http.NotFoundHandler())
+	defer site.Close()
+	r := newPullRig(t, store.Source{Platform: store.PlatformGeneric, InputURL: "https://weibo.com/ann", Extractor: store.ExtractorGalleryDL})
+	const post = `{"category": "weibo", "status": {"id": 5}, "num": 1, "extension": "mp4"}`
+	r.pull(listing(`[3, "` + site.URL + `/a.mp4", ` + post + `]`))
+	r.mgr.cfg.YTDLPBin = filepath.Join(t.TempDir(), "yt-dlp")
+	writeTool(t, r.mgr.cfg.YTDLPBin, `for page; do :; done; printf '{"url":"stream of %s"}' "$page"`)
+	writeTool(t, r.tool, listing(`[3, "ytdl:`+site.URL+`/a.m3u8", `+post+`]`))
+	if got, err := r.mgr.ResolveStream(t.Context(), r.byID()["5_1"].ID); err != nil || got.Video.URL != "stream of https://weibo.com/detail/5" {
+		t.Errorf("playing = %+v, %v", got, err)
 	}
 }
