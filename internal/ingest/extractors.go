@@ -1440,7 +1440,8 @@ func (r stallReader) Read(p []byte) (int, error) {
 const userAgent = "sift/0.1"
 
 // setReferer names the page that a file is on. For Pixiv, gallery-dl gives none,
-// so page is the address of the file itself. Its own downloads have these.
+// so page is the address of the file itself. It sends an address of the site
+// instead, for Pixiv Sketch that of the user's page.
 func setReferer(req *http.Request, page string) {
 	switch req.URL.Hostname() {
 	case "i.pximg.net":
@@ -1570,7 +1571,7 @@ func DownloadDirect(ctx context.Context, rawURL, dstPath, referer string, maxByt
 
 var (
 	errNoMedia      = errors.New("no supported media file found in extractor output")
-	errSeveralFiles = errors.New("its post has several files, and nothing tells which one it is")
+	errSeveralFiles = errors.New("gallery-dl saved several files for it")
 )
 
 // findDownloadedFiles returns the video or picture that yt-dlp saved. It can
