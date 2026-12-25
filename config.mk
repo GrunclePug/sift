@@ -1,5 +1,5 @@
 APP      = sift
-VERSION  = 0.11.11
+VERSION  = 0.11.12
 PREFIX  ?= /usr/local
 
 GO       = go
