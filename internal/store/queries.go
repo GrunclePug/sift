@@ -653,6 +653,27 @@ func (s *Store) ItemsAt(ctx context.Context, canonicalURL string) ([]Item, error
 	return out, rows.Err()
 }
 
+// SetAddress changes the address and the link of an item, rejected or not. One
+// that is being downloaded stays as it is.
+func (s *Store) SetAddress(ctx context.Context, item Item, canonicalURL, remoteMediaURL string) error {
+	defer s.itemsChanged()
+	tx, err := s.write.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	for _, table := range []string{"items", "rejected_sources"} {
+		query := "UPDATE " + table + " SET canonical_url = ?, remote_media_url = ? WHERE platform = ? AND source_item_id = ?"
+		if table == "items" {
+			query += " AND status <> '" + StatusDownloading + "'"
+		}
+		if _, err := tx.ExecContext(ctx, query, canonicalURL, remoteMediaURL, item.Platform, item.SourceItemID); err != nil {
+			return fmt.Errorf("set address in %s: %w", table, err)
+		}
+	}
+	return tx.Commit()
+}
+
 // InsertPendingItem inserts a newly discovered item into the approval queue and
 // attaches the creator's default categories. Returns (item, created, err); if the
 // item already exists or was rejected, created is false.

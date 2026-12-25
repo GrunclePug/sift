@@ -30,6 +30,8 @@ type pullRig struct {
 	mgr  *Manager
 	src  store.Source
 	tool string
+
+	visits int // see shows
 }
 
 func newPullRig(t *testing.T, src store.Source) *pullRig {

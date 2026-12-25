@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"testing"
 	"time"
@@ -895,5 +896,47 @@ func TestWaitingDownloadsComeLast(t *testing.T) {
 	}
 	if want := []string{"running", "queued2", "queued1"}; !slices.Equal(got, want) {
 		t.Errorf("the jobs start with %v, want %v", got, want)
+	}
+}
+
+// An item can get another address, rejected or not, but not while it is needed.
+func TestSetAddress(t *testing.T) {
+	st, ctx := openTestStore(t), t.Context()
+	creator, err := st.CreateCreator(ctx, "Demo", "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const page = "https://a.test/clips"
+	for i, id := range []string{"pending", "rejected", "downloading", "other"} {
+		item, _, err := st.InsertPendingItem(ctx, UpsertItemInput{
+			CreatorID: creator.ID, Platform: PlatformGeneric, SourceItemID: id, SourceURL: page, CanonicalURL: page, MediaType: MediaVideo, SharesAddress: true,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		switch id {
+		case "rejected":
+			_, err = st.RejectItem(ctx, item.ID)
+		case "downloading":
+			err = st.MarkItemDownloading(ctx, item.ID, nil, false)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if id == "other" {
+			continue
+		}
+		if err := st.SetAddress(ctx, item, page+"#"+id, "ytdl:"+id); err != nil {
+			t.Fatal(err)
+		}
+		want := Item{Platform: PlatformGeneric, SourceItemID: id, SourceURL: page, CanonicalURL: page + "#" + id, RemoteMediaURL: "ytdl:" + id}
+		if id == "downloading" {
+			want.CanonicalURL, want.RemoteMediaURL = page, ""
+		}
+		// A rejected item is in two tables, which have to agree.
+		saved, err := st.ItemsAt(ctx, page)
+		if err != nil || len(saved) != i+1 || !slices.ContainsFunc(saved, func(got Item) bool { return reflect.DeepEqual(got, want) }) {
+			t.Errorf("%s: %+v (%v), want %+v", id, saved, err, want)
+		}
 	}
 }

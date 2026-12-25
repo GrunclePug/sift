@@ -174,6 +174,9 @@ func (m *Manager) resolvePostPreviews(ctx context.Context, rej store.RejectedSou
 		return errors.New("extractor returned no preview metadata")
 	}
 
+	rejected := store.Item{
+		Platform: rej.Platform, SourceID: rej.SourceID, SourceItemID: rej.SourceItemID, SourceURL: rej.SourceURL, CanonicalURL: rej.CanonicalURL, RemoteMediaURL: rej.RemoteMediaURL,
+	}
 	matchedExact := false
 	for _, e := range entries {
 		thumb := e.ThumbURL
@@ -183,12 +186,15 @@ func (m *Manager) resolvePostPreviews(ctx context.Context, rej store.RejectedSou
 		if thumb == "" {
 			continue
 		}
-		isRejected := e.is(rej.SourceItemID, rej.RemoteMediaURL)
+		isRejected := e.is(rejected)
 		ids := []string{e.SourceItemID}
 		if e.File == "" {
 			ids = append(ids, e.oldIDs()...)
-		} else if isRejected {
-			ids = append(ids, rej.SourceItemID) // which its other files may have had too
+		}
+		// The other files and videos there may have had the same ID.
+		ids = slices.DeleteFunc(ids, func(id string) bool { return id == rej.SourceItemID })
+		if isRejected {
+			ids = append(ids, rej.SourceItemID)
 		}
 		for _, id := range ids {
 			m.putCachedPreview(rej.SourceURL, id, cachedPreview{
@@ -204,9 +210,6 @@ func (m *Manager) resolvePostPreviews(ctx context.Context, rej store.RejectedSou
 	// The extractor or sift may have changed how it forms IDs. Of several files,
 	// or stories, there is no telling which one it was. A video that was found with
 	// an ID of its site still has that, unless it is what a link leads to.
-	rejected := store.Item{
-		Platform: rej.Platform, SourceID: rej.SourceID, SourceItemID: rej.SourceItemID, SourceURL: rej.SourceURL, CanonicalURL: rej.CanonicalURL, RemoteMediaURL: rej.RemoteMediaURL,
-	}
 	if matchedExact || len(entries) != 1 || fileInPost(entries[0].item()) != fileInPost(rejected) || isStory(rejected) {
 		return nil
 	}
