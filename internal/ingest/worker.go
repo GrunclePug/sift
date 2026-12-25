@@ -1112,8 +1112,19 @@ func (m *Manager) videoToOpen(ctx context.Context, src store.Source, item store.
 	page, number, ok := videoPage(item)
 	video = pageVideo{page: page, number: number}
 	address := CanonicalizeURL(item.Platform, item.SourceURL)
-	if !ok || item.Platform != store.PlatformGeneric || isFileURL(page) || CanonicalizeURL(item.Platform, page) != address {
+	if !ok || item.Platform != store.PlatformGeneric || CanonicalizeURL(item.Platform, page) != address {
 		return video, ok, nil
+	}
+
+	// If gallery-dl gives no address of the post, the item has that of its own file,
+	// and its ID ends in the number of the file in the post. An ID that yt-dlp gave
+	// one of a page's videos can end like that too, so the number still counts if
+	// there are several.
+	byGalleryDL := strings.HasPrefix(item.RemoteMediaURL, "ytdl:") || ResolveExtractor(src) == store.ExtractorGalleryDL
+	numbered := strings.TrimSuffix(item.SourceItemID, "#"+fileKey(item.RemoteMediaURL)) // see DiscoveredEntry.withFile
+	video.alone = byGalleryDL && number > 1 && strings.HasSuffix(numbered, "_"+strconv.Itoa(number))
+	if isFileURL(page) {
+		return video, true, nil
 	}
 
 	// 0.11.5 and older didn't save whether the video is one of a page's own. The

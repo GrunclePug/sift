@@ -19,7 +19,8 @@ import (
 // --playlist-items and --match-filters leave of it. It names the video in the file
 // it downloads and in the address to play. The ID of the list is the last part of
 // its address. With --no-playlist, only $LEAD is there, if that is set. Any other
-// page is a single video. A video with the address of a file is named after that.
+// page is a single video, which has no number. A video with the address of a file
+// is named after that.
 const videosByID = `for page; do :; done
 filters=\|
 while [ $# -gt 0 ]; do
@@ -36,7 +37,11 @@ done
 found() {
   if [ -n "$dir" ]; then printf "video $1" > "$dir/file.mp4"; else echo '{"url":"https://cdn.a.test/'$1'"}'; fi
 }
-grep -q "webpage_url\":\"$page\"" "$LISTING" || { file=${page##*/}; found "${file%.*}"; exit; }
+if ! grep -q "webpage_url\":\"$page\"" "$LISTING"; then
+  id=${page##*/} id=${id%.*}
+  case $filters in \| | *"|id=\"$id\"|"* | *'|!playlist_index|'*) found "$id" ;; esac
+  exit
+fi
 while read -r line; do
   id=${line#*\"id\":\"} id=${id%%\"*} name=$id
   case $line in *'"url":"'*) name=${line#*\"url\":\"} name=${name%%\?*} name=${name%%\"*} name=${name##*/} name=${name%.*} ;; esac
@@ -305,7 +310,13 @@ func TestVideoToOpen(t *testing.T) {
 		{"only a name", hash2 + "-shows-2", page + "#2", page, page, "", pageVideo{page: page, number: 2, name: "shows-2"}},
 		{"name that can change", hash + "-get?t=1", page, page, page, "", pageVideo{page: page, number: 1}},
 		{"no name", hash2, page + "#2", page, page, "", pageVideo{page: page, number: 2}},
-		{"gallery-dl's number", "art 7_2", page + "#2", "ytdl:" + page, page, "", pageVideo{page: page, number: 2}},
+		{"gallery-dl's number", "art 7_2", page + "#2", "ytdl:" + page, page, "", pageVideo{page: page, number: 2, alone: true}},
+		{"gallery-dl's number, without an ID", "https://a.test/shows_2", page + "#2", "ytdl:" + page, "", "", pageVideo{page: page, number: 2, alone: true}},
+		{"ID with another number", "art 7_1", page + "#2", "ytdl:" + page, page, "", pageVideo{page: page, number: 2, ids: []string{"art 7_1", "7_1"}}},
+		{"yt-dlp's ID with a number", "shows 7_2", page + "#2", page, page, "", pageVideo{page: page, number: 2, ids: []string{"shows 7_2", "7_2"}}},
+		{"file with gallery-dl's number", "art 7_2", "https://cdn.a.test/c.mp4#2", "ytdl:https://cdn.a.test/c.mp4", page, "", pageVideo{page: "https://cdn.a.test/c.mp4", number: 2, alone: true}},
+		{"number that two files have", "art 7_2#" + fileKey(page), page + "#2", "ytdl:" + page, page, "", pageVideo{page: page, number: 2, ids: []string{"art 7_2#" + fileKey(page), "7_2#" + fileKey(page)}, alone: true}},
+		{"page that is called like a file", page + ".mp4#2", page + ".mp4#2", "ytdl:" + page + ".mp4", page + ".mp4", "", pageVideo{page: page + ".mp4", number: 2}},
 		{"file without a post", "art 55", "https://cdn.a.test/c.mp4", "https://cdn.a.test/c.mp4", "", "", pageVideo{page: "https://cdn.a.test/c.mp4", number: 1}},
 		{"file", "clips c2", page + "#2", "ytdl:https://cdn.a.test/c2.mp4", page, "", pageVideo{page: "https://cdn.a.test/c2.mp4", number: 1}},
 	} {
@@ -350,6 +361,7 @@ func TestPickVideo(t *testing.T) {
 	}{
 		{pageVideo{number: 1}, true, nil},
 		{pageVideo{number: 2}, false, []string{"playlist_index=2"}},
+		{pageVideo{number: 2, alone: true}, false, []string{"playlist_index=2", "!playlist_index"}},
 		{pageVideo{number: 1, ids: []string{"s1"}}, false, []string{`id="s1"`}},
 		{pageVideo{number: 2, ids: []string{"shows s2", "s2"}}, false, []string{`id="shows s2"`, `id="s2"`}},
 		{pageVideo{number: 1, ids: []string{"s1"}, isPost: true}, true, []string{`id="s1"`, `playlist_id="s1"`}},
@@ -401,6 +413,70 @@ func TestLinkToSeveralVideos(t *testing.T) {
 			}
 		}
 	}
+}
+
+// gallery-dl numbers the files of a post. Where it gives no address of the post,
+// each has its own, and its number isn't a position there.
+func TestVideosWithoutPost(t *testing.T) {
+	// Older versions saved these items in the same way.
+	files := []string{"ytdl:https://cdn.test/1.m3u8?t=5", "ytdl:https://cdn.test/2.m3u8?t=5", "ytdl:https://cdn.test/3.mp4", "https://cdn.test/play/4"}
+	var lines []string
+	for i, link := range files {
+		lines = append(lines, fmt.Sprintf(`[3, %q, {"title": "File %d", "category": "art", "id": 7, "num": %[2]d, "extension": "mp4"}]`, link, i+1))
+	}
+	for _, staged := range []bool{false, true} {
+		t.Run(fmt.Sprintf("staged %v", staged), func(t *testing.T) {
+			r := newPullRig(t, store.Source{Platform: store.PlatformGeneric, InputURL: "https://art.test/ann", Extractor: store.ExtractorGalleryDL, StageVideos: staged})
+			r.mgr.cfg.YTDLPBin = filepath.Join(t.TempDir(), "yt-dlp")
+			writeTool(t, r.mgr.cfg.YTDLPBin, videosByID)
+			r.lists(showsPage)
+			for i, want := range []int{len(files), 0} {
+				if job, _ := r.pull(listing(lines...)); job.Discovered != want || job.ErrorMessage != "" {
+					t.Fatalf("pull %d: %s (%s), want %d queued", i+1, job.Message, job.ErrorMessage, want)
+				}
+			}
+			items := r.byID()
+			if err := r.mgr.RejectItem(t.Context(), items["7_3"].ID); err != nil {
+				t.Fatal(err)
+			}
+			if job, _ := r.pull(listing(lines...)); job.Discovered != 0 {
+				t.Errorf("queued %d after rejecting one", job.Discovered)
+			}
+			items["7_3"] = r.restores(r.rejection("7_3"), "video 3")
+			for i := range files {
+				number := strconv.Itoa(i + 1)
+				item := items["7_"+number]
+				if r.mgr.LocalFile(item) == "" {
+					stream, err := r.mgr.ResolveStream(t.Context(), item.ID)
+					if want := "https://cdn.a.test/" + number; err != nil || stream.Video.URL != want {
+						t.Errorf("playing %s = %q, %v", number, stream.Video.URL, err)
+					}
+				}
+				if item.Status != store.StatusApproved {
+					r.approve(item)
+				}
+				r.gets(item, "video "+number)
+			}
+		})
+	}
+}
+
+// 0.11.5 and older didn't mark the videos that gallery-dl found on a page through
+// yt-dlp. If their IDs end in their number, they go by their position while there are
+// several.
+func TestNumberedVideosOfPage(t *testing.T) {
+	r := newPullRig(t, store.Source{Platform: store.PlatformGeneric, InputURL: "https://a.test/feed", Extractor: store.ExtractorGalleryDL})
+	r.mgr.cfg.YTDLPBin = filepath.Join(t.TempDir(), "yt-dlp")
+	writeTool(t, r.mgr.cfg.YTDLPBin, videosByID)
+	r.lists(showsPage, "7_1", "7_2")
+	item, _, err := r.st.InsertPendingItem(t.Context(), store.UpsertItemInput{
+		CreatorID: r.src.CreatorID, SourceID: r.src.ID, Platform: store.PlatformGeneric, SourceItemID: "shows 7_2", MediaType: store.MediaVideo,
+		SourceURL: showsPage, CanonicalURL: showsPage + "#2", RemoteMediaURL: "ytdl:" + showsPage,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.gets(r.approve(item), "video 7_2")
 }
 
 // If neither the source of a link nor its post says that it is one, it could be a

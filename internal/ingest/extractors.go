@@ -1490,6 +1490,9 @@ func (v pageVideo) pick() []string {
 		// yt-dlp ignores --playlist-items if it finds a single video, which would
 		// not be this one.
 		filter("playlist_index=" + n)
+		if v.alone {
+			filter(only)
+		}
 	}
 	if v.number == 1 && v.name == "" && (len(v.ids) == 0 || v.isPost || v.alone) {
 		// It may be a video that is part of a list. The others were found in one,
