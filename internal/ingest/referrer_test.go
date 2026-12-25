@@ -32,11 +32,13 @@ func TestReferrer(t *testing.T) {
 		"Patreon until 0.11.3":       {stream("5_2"), "https://patreon.com/ann", "https://www.patreon.com/", ""},
 		"Pawchive":                   {stream("pawchive/patreon 5_2"), "https://pawchive.st/patreon/user/1", "https://pawchive.pw/", ""},
 		"sex.com":                    {stream(cdn), "https://sex.com/en/videos/5", "https://www.sex.com/", ""},
-		"site of the source":         {stream("art 5"), "https://www.art.test/ann?key=secret", "https://www.art.test/", ""},
-		"site without a category":    {stream("art.test 5"), "https://art.test/ann", "https://art.test/", ""},
+		"Tumblr":                     {generic("tumblr 5", "https://ann.tumblr.com/post/5", "https://va.test/1.mp4"), "https://ann.tumblr.com", "https://www.tumblr.com/", ""},
+		"Tumblr until 0.11.3":        {generic("5", "https://ann.tumblr.com/post/5", "https://va.test/1.mp4"), "https://ann.tumblr.com", "https://www.tumblr.com/", ""},
+		"file on the site":           {generic("https://www.art.test/1.mp4", "https://www.art.test/1.mp4", "https://www.art.test/1.mp4"), "https://art.test/a/5?key=secret", "https://art.test/", ""},
 		"server of the site":         {generic("https://s1.art.test/1.mp4", "https://s1.art.test/1.mp4", "https://s1.art.test/1.mp4"), "https://www.art.test/a/5", "https://www.art.test/", ""},
 
 		// The server may refuse the site of the source, but accept no referrer.
+		"file elsewhere":            {stream("art 5"), "https://art.test/ann", "", "https://cdn.test/"},
 		"other site":                {stream("art 5"), "https://feed.test/ann", "", "https://cdn.test/"},
 		"other site with a number":  {stream("4chan 5"), "https://4.test/ann", "", "https://cdn.test/"},
 		"unknown site":              {stream("5"), "https://feed.test/ann", "", "https://cdn.test/"},

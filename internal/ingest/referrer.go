@@ -11,7 +11,7 @@ import (
 
 // referredSites are those that gallery-dl names as the referrer of a stream, by
 // what it calls them. Their streams are on other servers or need a certain one of
-// their host names.
+// their host names. On Tumblr, the address of a blog would name its creator.
 var referredSites = map[string]string{
 	"cgcosplay": "https://cgcosplay.org/",
 	"fikfap":    "https://fikfap.com/",
@@ -19,12 +19,13 @@ var referredSites = map[string]string{
 	"pawchive":  "https://pawchive.pw/",
 	"sexcom":    "https://www.sex.com/",
 	"topfaps":   "https://topfaps.com/",
+	"tumblr":    "https://www.tumblr.com/",
 }
 
 // referrer returns what to name as the referrer when sift asks for link, a file of
 // an item or its thumbnail. Some servers refuse anyone who doesn't come from their
-// site. It is only ever the address of a site, and never says which post or
-// creator it is. If the site isn't known, it is that of the server.
+// site. It is only ever the address of a site, and never that of a post. If the
+// site isn't known, it is that of the server.
 func referrer(link string, item store.Item, src store.Source) string {
 	if u, err := url.Parse(link); err == nil {
 		switch u.Hostname() {
@@ -38,8 +39,8 @@ func referrer(link string, item store.Item, src store.Source) string {
 }
 
 // itemSite returns the address of the site that an item is from, or "" if there is
-// no telling. A source can list posts of other sites, whose servers may accept no
-// referrer at all, but not the site of the source.
+// no telling. The file can be on a server that has nothing to do with the site of
+// the source. That may accept no referrer at all, but not a foreign one.
 func itemSite(item store.Item, src store.Source) string {
 	name := ""
 	if item.Platform == store.PlatformGeneric { // see DiscoveredEntry.withSite
@@ -47,28 +48,25 @@ func itemSite(item store.Item, src store.Source) string {
 			name, _, _ = strings.Cut(site, "/")
 		}
 	}
-	listed := siteHost(src.InputURL)
+	host, listed := siteHost(item.SourceURL), siteHost(src.InputURL)
 	for site, address := range referredSites {
-		if name == site || name == "" && listed == siteHost(address) {
+		if name == site || name == "" && isOn(listed, siteHost(address)) {
 			return address
 		}
 	}
-	if !hasOnlyFile(item, src) {
+	switch {
+	case strings.TrimPrefix(item.RemoteMediaURL, "ytdl:") != item.SourceURL:
 		return siteAddress(item.SourceURL)
-	}
-	file := siteHost(item.SourceURL)
-	if listed != "" && (file == listed || strings.HasSuffix(file, "."+listed) || name == listed || name != "" && isNamed(listed, name, "")) {
+	case isOn(host, listed): // gallery-dl gave no address of the post, only that of the file
 		return siteAddress(src.InputURL)
+	default:
+		return ""
 	}
-	return ""
 }
 
-// hasOnlyFile reports whether an item has the address of its file in place of that
-// of its post, as gallery-dl gave none.
-func hasOnlyFile(item store.Item, src store.Source) bool {
-	link, isLinked := strings.CutPrefix(item.RemoteMediaURL, "ytdl:")
-	return isFileURL(item.SourceURL) || isStreamURL(item.SourceURL) ||
-		link == item.SourceURL && (isLinked || item.MediaType == store.MediaImage || ResolveExtractor(src) == store.ExtractorGalleryDL)
+// isOn reports whether a host is that of a site, or one of its servers.
+func isOn(host, site string) bool {
+	return site != "" && (host == site || strings.HasSuffix(host, "."+site))
 }
 
 // isStreamURL reports whether an address is that of a video itself, or of a
