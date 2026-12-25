@@ -217,6 +217,20 @@ func TestVideoWithoutIDGone(t *testing.T) {
 	}
 }
 
+// 0.11.7 saved the address of the file. If that expired, the new link is the page,
+// where the player would get the first video.
+func TestVideoWithoutIDExpired(t *testing.T) {
+	r := pagesFrom(t, "0.11.2", "DELETE FROM items; DELETE FROM rejected_sources")
+	r.shows(clipsPage, "v/a.mp4", "v/b.mp4")
+	r.saves("0.11.7", pagesOf["gallery-dl"].source)
+	writeTool(t, r.mgr.cfg.YTDLPBin, `for page; do :; done
+case $page in https://cdn*) echo "HTTP Error 403: Forbidden" >&2; exit 1 ;; esac
+`+videosByID)
+	if stream, err := r.mgr.ResolveStream(t.Context(), r.titles(nil)["b"].ID); err == nil || !strings.Contains(err.Error(), "403") {
+		t.Errorf("playing = %+v, %v", stream, err)
+	}
+}
+
 // Most pages have one video, which has the address of the page. It is still known
 // when others are added, and once it is alone again.
 func TestOnlyVideoWithoutID(t *testing.T) {
