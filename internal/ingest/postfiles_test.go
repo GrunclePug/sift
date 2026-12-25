@@ -225,12 +225,12 @@ func TestUpgradeFilesWithOneID(t *testing.T) {
 // Without a number, no tool can tell which file of the post to download.
 func TestFileWithoutNumber(t *testing.T) {
 	entry, _ := decodeGalleryDLEvent([]byte(`[3, "https://cdn.test/gone.mp4", {"category": "skeb", "post_id": 5, "post_url": "https://skeb.jp/@ann/works/7", "extension": "mp4"}]`), store.PlatformGeneric, "", "")
-	entry = entry.withFile()
+	entry = entry.withFile(entry.RemoteMediaURL)
 	if want := entry.SourceURL + "#" + entry.File; entry.CanonicalURL != want || fileNumber(entry.item()) != 0 {
 		t.Errorf("address = %s, want %s", entry.CanonicalURL, want)
 	}
 	alone, _ := decodeGalleryDLEvent([]byte(`[3, "ytdl:https://cdn.test/a.m3u8", {"category": "art", "id": 5}]`), store.PlatformGeneric, "", "")
-	if alone = alone.withFile(); alone.CanonicalURL != "https://cdn.test/a.m3u8" || fileNumber(alone.item()) != 1 {
+	if alone = alone.withFile(alone.RemoteMediaURL); alone.CanonicalURL != "https://cdn.test/a.m3u8" || fileNumber(alone.item()) != 1 {
 		t.Errorf("the address of a file became %s", alone.CanonicalURL)
 	}
 	mgr, _ := reviewSetup(t, `while [ "$1" != -o ]; do shift; done; echo any > "${2%/*}/file.mp4"`, "")

@@ -74,8 +74,11 @@ type DiscoveredEntry struct {
 	Site            string // what SourceItemID starts with, if it needs one
 	Extractor       string // the one of yt-dlp that knows the site, such as TwitchVod
 	SourceItemID    string
-	File            string // what SourceItemID ends with, if other files of the post would have the same
-	VideoID         string // the ID that yt-dlp has for one of the videos of a page
+	File            string   // what SourceItemID ends with, if other files of the post would have the same
+	VideoID         string   // the ID that yt-dlp has for one of the videos of a page
+	Number          int      // where it is among the videos of a page, counting from 1, or 0 if it isn't one of several
+	Name            string   // what yt-dlp calls the video
+	Files           []string // the addresses of the file of a video that has no ID, the best one first
 	PostKey         string
 	SourceURL       string
 	CanonicalURL    string
@@ -117,8 +120,8 @@ func (e DiscoveredEntry) withSite(site string) DiscoveredEntry {
 // withFile makes the ID differ from those of the post's other files, by the
 // address of the file. If the post has an address, the entry's ends the same way
 // instead of with a number.
-func (e DiscoveredEntry) withFile() DiscoveredEntry {
-	e.File = fileKey(e.RemoteMediaURL)
+func (e DiscoveredEntry) withFile(address string) DiscoveredEntry {
+	e.File = fileKey(address)
 	e.SourceItemID += "#" + e.File
 	if fileKey(e.SourceURL) != e.File {
 		e.CanonicalURL = CanonicalizeURL(e.Platform, e.SourceURL) + "#" + e.File
@@ -158,15 +161,14 @@ func (e DiscoveredEntry) oldIDs() []string {
 	if e.File != "" {
 		ids = append(ids, shared)
 	} else if e.Extractor == "" {
-		ids = append(ids, e.withFile().SourceItemID)
+		ids = append(ids, e.withFile(e.RemoteMediaURL).SourceItemID)
 	}
 	return ids
 }
 
-// is reports whether an item found at the same address is this entry. file is
-// the address of the item's own file.
-func (e DiscoveredEntry) is(itemID, file string) bool {
-	return itemID == e.SourceItemID || slices.Contains(e.oldIDs(), itemID) && e.hasFile(file)
+// is reports whether an item found at the same address is this entry.
+func (e DiscoveredEntry) is(item store.Item) bool {
+	return item.SourceItemID == e.SourceItemID || slices.Contains(e.oldIDs(), item.SourceItemID) && e.hasFile(item.RemoteMediaURL) || e.isVideo(item)
 }
 
 // hasFile reports whether an item with an old ID can be this entry, and not
@@ -184,32 +186,88 @@ func (e DiscoveredEntry) mayBe(saved store.Item) bool {
 	return e.VideoID == "" || !ok || slices.Contains(ids, e.VideoID)
 }
 
-// listedLink is the link of one of the videos of a page. It names the video, as
-// the number that is in its canonical address can become that of another one.
-func listedLink(page, videoID string) string {
-	return "ytdl:" + page + "#id=" + url.QueryEscape(videoID)
+// isVideo reports whether an item that was found on the page of the entry is the
+// same video, for one that has no ID. Its file decides. Items of 0.11.7 and older
+// may only know their position, or what yt-dlp called the video there.
+func (e DiscoveredEntry) isVideo(item store.Item) bool {
+	if file := videoFile(item); file != "" || len(e.Files) == 0 {
+		return e.hasVideo(file)
+	}
+	ids, ok := videoIDs(item)
+	return item.CanonicalURL == numbered(CanonicalizeURL(e.Platform, e.SourceURL), e.Number) &&
+		(!ok || len(ids) == 0 || slices.Contains(ids, e.Name))
 }
 
-// listedVideo reads the listedLink of an item. It returns "" if there is none.
-func listedVideo(item store.Item) (page, videoID string) {
+// hasVideo reports whether a video without an ID has this file. A site can add
+// other sizes of it later, so that another one is the best.
+func (e DiscoveredEntry) hasVideo(file string) bool {
+	return slices.ContainsFunc(e.Files, func(address string) bool { return fileKey(address) == file })
+}
+
+// byFile makes the entry known by its file instead of its position on the page.
+func (e DiscoveredEntry) byFile() DiscoveredEntry {
+	e.RemoteMediaURL = pageLink(e.SourceURL, "file", fileKey(e.Files[0]))
+	if e.Number == 0 {
+		return e // the only one there, which the address of the page stands for
+	}
+	e.SourceItemID = addressHash(CanonicalizeURL(e.Platform, e.SourceURL))
+	return e.withFile(e.Files[0])
+}
+
+// videoFile returns the fileKey of an item's video that was found on a page and
+// has no ID. It returns "" if that isn't known.
+func videoFile(item store.Item) string {
+	if _, file := readPageLink(item, "file"); file != "" {
+		return file
+	}
+	// gallery-dl gave the address of the file until 0.11.7.
+	ids, ok := videoIDs(item)
+	link, isLinked := strings.CutPrefix(item.RemoteMediaURL, "ytdl:")
+	if !ok || !isLinked || len(ids) > 0 || CanonicalizeURL(item.Platform, link) == CanonicalizeURL(item.Platform, item.SourceURL) {
+		return ""
+	}
+	return fileKey(link)
+}
+
+// numbered returns the address of one of the videos of a page, or of the page
+// itself for the first one.
+func numbered(page string, number int) string {
+	if number > 1 {
+		return fmt.Sprintf("%s#%d", page, number)
+	}
+	return page
+}
+
+// pageLink is the link of a video that was found on a page. It says how to know
+// the video, by its "id" or its "file", as its position can become that of
+// another one.
+func pageLink(page, by, value string) string {
+	return "ytdl:" + page + "#" + by + "=" + url.QueryEscape(value)
+}
+
+// readPageLink reads the pageLink of an item. It returns "" if there is none.
+func readPageLink(item store.Item, by string) (page, value string) {
 	link, ok := strings.CutPrefix(item.RemoteMediaURL, "ytdl:")
-	i := strings.LastIndex(link, "#id=")
+	i := strings.LastIndex(link, "#"+by+"=")
 	if !ok || i < 0 || CanonicalizeURL(item.Platform, link[:i]) != CanonicalizeURL(item.Platform, item.SourceURL) {
 		return "", ""
 	}
-	videoID, err := url.QueryUnescape(link[i+len("#id="):])
+	value, err := url.QueryUnescape(link[i+len("#"+by+"="):])
 	if err != nil {
 		return "", ""
 	}
-	return link[:i], videoID
+	return link[:i], value
 }
 
 // videoIDs returns what yt-dlp may call the video of an item, which differs from
 // the item's ID by the site in front since 0.11.4. It returns nothing if the site
 // gave the video no ID. ok is false if the ID is one of gallery-dl's.
 func videoIDs(item store.Item) (ids []string, ok bool) {
-	if _, id := listedVideo(item); id != "" {
+	if _, id := readPageLink(item, "id"); id != "" {
 		return []string{id}, true
+	}
+	if _, file := readPageLink(item, "file"); file != "" {
+		return nil, true
 	}
 	id, link := item.SourceItemID, item.RemoteMediaURL
 	byYTDLP := link == "" || link == item.SourceURL || strings.HasPrefix(link, "ytdl:")
@@ -251,6 +309,65 @@ func DiscoverYTDLP(ctx context.Context, cfg config.Config, src store.Source, tar
 // invoking onEntry as each item arrives. Returning ErrStopDiscovery stops early cleanly.
 // A listing that broke off returns an error after its entries.
 func StreamYTDLP(ctx context.Context, cfg config.Config, src store.Source, target PullTarget, onEntry func(DiscoveredEntry) error) error {
+	page := pageVideos{onEntry: onEntry}
+	return flushed(streamYTDLP(ctx, cfg, src, target, page.add), page.flush)
+}
+
+// flushed passes on what is still held when a listing ended with err.
+func flushed(err error, flush func() error) error {
+	if flushErr := flush(); flushErr != nil && !errors.Is(flushErr, ErrStopDiscovery) {
+		return flushErr
+	}
+	return err
+}
+
+// pageVideos passes entries on, after telling the videos of a page apart by their
+// files if they have no ID.
+type pageVideos struct {
+	onEntry func(DiscoveredEntry) error
+	held    []DiscoveredEntry // those of the latest page so far
+}
+
+func (p *pageVideos) add(entry DiscoveredEntry) error {
+	if len(p.held) > 0 && p.held[0].SourceURL != entry.SourceURL {
+		if err := p.flush(); err != nil {
+			return err
+		}
+	}
+	if len(entry.Files) == 0 {
+		return p.onEntry(entry)
+	}
+	if entry.Number == 0 {
+		return p.onEntry(entry.byFile())
+	}
+	p.held = append(p.held, entry)
+	return nil
+}
+
+func (p *pageVideos) flush() error {
+	page := p.held
+	p.held = nil
+	for i, entry := range page {
+		if entry.Extractor == "Tagesschau" && slices.ContainsFunc(page[:i], func(e DiscoveredEntry) bool { return e.Name == entry.Name }) {
+			continue // another format of the same video
+		}
+		// Where only the parameters differ, there is no telling whether they stand
+		// for the video or for the visit.
+		if slices.ContainsFunc(page, func(e DiscoveredEntry) bool {
+			return e.Files[0] != entry.Files[0] && e.hasVideo(fileKey(entry.Files[0]))
+		}) {
+			entry.Files = nil
+		} else {
+			entry = entry.byFile()
+		}
+		if err := p.onEntry(entry); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func streamYTDLP(ctx context.Context, cfg config.Config, src store.Source, target PullTarget, onEntry func(DiscoveredEntry) error) error {
 	if _, err := exec.LookPath(cfg.YTDLPBin); err != nil {
 		return fmt.Errorf("yt-dlp binary %q not found on PATH: %w", cfg.YTDLPBin, err)
 	}
@@ -340,7 +457,6 @@ type ytdlpJSON struct {
 	Description string  `json:"description"`
 	WebpageURL  string  `json:"webpage_url"`
 	OriginalURL string  `json:"original_url"`
-	URL         string  `json:"url"`
 	UploadDate  string  `json:"upload_date"`
 	Timestamp   float64 `json:"timestamp"`
 	Duration    float64 `json:"duration"`
@@ -354,22 +470,75 @@ type ytdlpJSON struct {
 		Height int    `json:"height"`
 	} `json:"thumbnails"`
 	ExtractorKey       string `json:"extractor_key"`
+	PlaylistID         string `json:"playlist_id"`
 	PlaylistIndex      int    `json:"playlist_index"`
 	PlaylistWebpageURL string `json:"playlist_webpage_url"`
+
+	ytdlpFormat               // the one that yt-dlp would download
+	Requested   []ytdlpFormat `json:"requested_formats"` // the same, if picture and sound are apart
+	Formats     []ytdlpFormat `json:"formats"`
 }
 
-// givesIDs reports whether an extractor of yt-dlp gives videos an ID of their
-// site. The others name a video after the last part of its address, such as
-// "video" for every video.mp4.
-func givesIDs(extractorKey, id string) bool {
-	switch extractorKey {
+type ytdlpFormat struct {
+	URL         string `json:"url"`
+	ManifestURL string `json:"manifest_url"` // which lists all sizes of a stream
+}
+
+// hasID reports whether a video has an ID of its site. Some extractors of yt-dlp
+// name it after the last part of its address, such as "video" for every video.mp4,
+// or after its position on the page.
+func (rec ytdlpJSON) hasID() bool {
+	switch rec.ExtractorKey {
 	case "", "Generic", "HTML5MediaEmbed", "WordpressMiniAudioPlayerEmbed", "WordpressPlaylistEmbed":
 		return false
 	case "MDR":
-		return len(id) > 3 // the addresses of many pages end in -100.html
+		return len(rec.ID) > 3 // the addresses of many pages end in -100.html
+	case "Gab", "Tagesschau":
+		return rec.PlaylistID == "" || !strings.HasPrefix(rec.ID, rec.PlaylistID+"-")
 	default:
 		return true
 	}
+}
+
+// number returns where the video is among those that its page lists itself,
+// counting from 1. It returns 0 for any other.
+func (rec ytdlpJSON) number() int {
+	if rec.WebpageURL == "" || rec.WebpageURL != rec.PlaylistWebpageURL {
+		return 0
+	}
+	return max(1, rec.PlaylistIndex)
+}
+
+// files returns the addresses of the video's file in all sizes, the best one
+// first. It returns none if they are different with every visit.
+func (rec ytdlpJSON) files() []string {
+	var files []string
+	for _, format := range slices.Concat([]ytdlpFormat{rec.ytdlpFormat}, rec.Requested, rec.Formats) {
+		for _, address := range []string{format.ManifestURL, format.URL} {
+			address = webAddress(address)
+			u, err := url.Parse(address)
+			if err != nil || strings.Trim(u.Path, "/") == "" || address == webAddress(rec.WebpageURL) || slices.Contains(files, address) {
+				continue
+			}
+			if expires(u.Path) {
+				return nil
+			}
+			files = append(files, address)
+		}
+	}
+	return files
+}
+
+var digits = regexp.MustCompile(`[0-9]+`)
+
+// expires reports whether the path of a file says until when it works, as with
+// /<signature>/1798157287/video.mp4. Such a path is another one with every visit.
+func expires(filePath string) bool {
+	return slices.ContainsFunc(digits.FindAllString(filePath, -1), func(number string) bool {
+		seconds, err := strconv.ParseInt(number, 10, 64)
+		until := time.Until(time.Unix(seconds, 0))
+		return err == nil && len(number) == 10 && until > 0 && until < 366*24*time.Hour
+	})
 }
 
 func parseYTDLPLine(raw []byte, platform string, target PullTarget) (DiscoveredEntry, bool) {
@@ -395,16 +564,20 @@ func parseYTDLPLine(raw []byte, platform string, target PullTarget) (DiscoveredE
 			}
 		}
 	}
-	canonical, link, videoID := CanonicalizeURL(platform, sourceURL), sourceURL, ""
-	isListed := platform == store.PlatformGeneric && rec.WebpageURL != "" && rec.WebpageURL == rec.PlaylistWebpageURL
-	if isListed && rec.PlaylistIndex > 1 {
-		canonical = fmt.Sprintf("%s#%d", canonical, rec.PlaylistIndex) // one of several videos on a page
+	isGeneric, number := platform == store.PlatformGeneric, 0
+	if isGeneric {
+		number = rec.number()
 	}
+	canonical, link, videoID := numbered(CanonicalizeURL(platform, sourceURL), number), sourceURL, ""
 	itemID, site := rec.ID, siteName(rec.ExtractorKey, canonical)
-	if itemID == "" || platform == store.PlatformGeneric && !givesIDs(rec.ExtractorKey, rec.ID) {
+	var files []string
+	if itemID == "" || isGeneric && !rec.hasID() {
 		itemID, site = strings.TrimSuffix(addressHash(canonical)+"-"+rec.ID, "-"), ""
-	} else if isListed {
-		link, videoID = listedLink(sourceURL, rec.ID), rec.ID
+		if isGeneric {
+			files = rec.files()
+		}
+	} else if number > 0 {
+		link, videoID = pageLink(sourceURL, "id", rec.ID), rec.ID
 	}
 
 	mediaType := target.MediaTypeHint
@@ -439,6 +612,9 @@ func parseYTDLPLine(raw []byte, platform string, target PullTarget) (DiscoveredE
 		Platform:        platform,
 		SourceItemID:    itemID,
 		VideoID:         videoID,
+		Number:          number,
+		Name:            rec.ID,
+		Files:           files,
 		PostKey:         itemID,
 		SourceURL:       sourceURL,
 		CanonicalURL:    canonical,
@@ -475,11 +651,8 @@ func DiscoverGalleryDL(ctx context.Context, cfg config.Config, src store.Source,
 // that broke off returns an error after its entries.
 func StreamGalleryDL(ctx context.Context, cfg config.Config, src store.Source, target PullTarget, onEntry func(DiscoveredEntry) error) error {
 	files := postFiles{onEntry: onEntry}
-	err := streamGalleryDL(ctx, cfg, src, target, files.add)
-	if flushErr := files.flush(); flushErr != nil && !errors.Is(flushErr, ErrStopDiscovery) {
-		return flushErr
-	}
-	return err
+	page := pageVideos{onEntry: files.add}
+	return flushed(flushed(streamGalleryDL(ctx, cfg, src, target, page.add), page.flush), files.flush)
 }
 
 // postFiles passes entries on, after telling those in a row apart that have the
@@ -516,7 +689,7 @@ func (p *postFiles) flush() error {
 	})
 	for _, entry := range files {
 		if several {
-			entry = entry.withFile()
+			entry = entry.withFile(entry.RemoteMediaURL)
 		}
 		if err := p.onEntry(entry); err != nil {
 			return err
@@ -904,6 +1077,7 @@ func decodeGalleryDLEvent(raw json.RawMessage, platform, fallbackURL, mediaTypeH
 
 	var assetURL string
 	var meta map[string]any
+	info := raw // the same as meta
 
 	if raw[0] == '[' {
 		var tuple []json.RawMessage
@@ -918,7 +1092,8 @@ func decodeGalleryDLEvent(raw json.RawMessage, platform, fallbackURL, mediaTypeH
 			return DiscoveredEntry{}, false
 		}
 		var err error
-		meta, err = decodeJSONMap(tuple[2])
+		info = tuple[2]
+		meta, err = decodeJSONMap(info)
 		if err != nil {
 			meta = map[string]any{}
 		}
@@ -962,10 +1137,18 @@ func decodeGalleryDLEvent(raw json.RawMessage, platform, fallbackURL, mediaTypeH
 
 	baseID, site := stringField(meta, postIDFields...), gallerySite(meta, fallbackURL)
 	key := stringField(meta, "extractor_key") // if gallery-dl found it through yt-dlp
+	var video ytdlpJSON
+	var files []string
+	if key != "" {
+		_ = json.Unmarshal(info, &video) // which leaves out what it can't read
+	}
 	if platform == store.PlatformGeneric {
+		if key != "" && !video.hasID() {
+			baseID, files = "", video.files()
+		}
 		isBoard := stringField(meta, "tim", "boardUri") != ""
 		isRender := stringField(meta, "category") == "mgrenders"
-		if key != "" && !givesIDs(key, baseID) || isBoard || isRender || baseID == "0" {
+		if isBoard || isRender || baseID == "0" {
 			// On image boards, this is the ID of who posted it, and on MG Renders the
 			// number of a character's picture. Tistory posts have ID 0 if their
 			// address has no number.
@@ -983,13 +1166,13 @@ func decodeGalleryDLEvent(raw json.RawMessage, platform, fallbackURL, mediaTypeH
 		}
 	}
 	number, videoID := num, ""
-	if page := stringField(meta, "webpage_url"); key != "" && page != "" && page == stringField(meta, "playlist_webpage_url") {
-		number = intField(meta, "playlist_index") // one of several videos on a page
+	if video.number() > 0 {
+		number = video.number() // one of several videos on a page
 		if platform == store.PlatformGeneric && baseID != "" {
-			videoID = stringField(meta, "id")
+			videoID = video.ID
 		}
-		if videoID != "" && cleanAssetURL == page {
-			assetURL = listedLink(page, videoID)
+		if videoID != "" && cleanAssetURL == video.WebpageURL {
+			assetURL = pageLink(video.WebpageURL, "id", videoID)
 		}
 	}
 	if baseID == "" {
@@ -1033,6 +1216,9 @@ func decodeGalleryDLEvent(raw json.RawMessage, platform, fallbackURL, mediaTypeH
 		Platform:        platform,
 		SourceItemID:    itemID,
 		VideoID:         videoID,
+		Number:          video.number(),
+		Name:            video.ID,
+		Files:           files,
 		PostKey:         postKey,
 		SourceURL:       postURL,
 		CanonicalURL:    canonical,
@@ -1051,7 +1237,7 @@ func decodeGalleryDLEvent(raw json.RawMessage, platform, fallbackURL, mediaTypeH
 	}.withSite(site)
 	if site == "pholder" && stringField(meta, "gallery_id") != "" {
 		// Its lists are of pictures, so those of a gallery may not be in a row.
-		entry = entry.withFile()
+		entry = entry.withFile(entry.RemoteMediaURL)
 	}
 	return entry, true
 }
@@ -1227,8 +1413,9 @@ type pageVideo struct {
 	// How to know it, if there is more than its number.
 	ids    []string // what yt-dlp may call it
 	isPost bool     // whether these can also be what it calls all videos there
-	alone  bool     // whether a video that is the only one there is it, whatever its ID
+	alone  bool     // whether a video that is the only one there is it, whatever its ID or file
 	name   string   // what yt-dlp called its file, which others can be called too
+	file   string   // the videoFile, if that is all there is to go by
 }
 
 var errVideoGone = errors.New("its page doesn't have this video anymore")
@@ -1237,22 +1424,33 @@ var errVideoGone = errors.New("its page doesn't have this video anymore")
 // errNoMedia if yt-dlp found nothing. The video can be elsewhere on the page by
 // now, so open then looks for it.
 func (v pageVideo) open(ctx context.Context, cfg config.Config, src store.Source, run func(pick []string) error) error {
-	err := run(v.pick())
-	if !errors.Is(err, errNoMedia) || len(v.ids) == 0 && v.name == "" {
+	err := errNoMedia
+	if v.file == "" || v.alone { // yt-dlp can't look for a file by itself
+		err = run(v.pick())
+	}
+	if !errors.Is(err, errNoMedia) || len(v.ids) == 0 && v.name == "" && v.file == "" {
 		return err
 	}
-	if len(v.ids) > 0 {
-		src.Platform = store.PlatformGeneric // the only one where videos have a VideoID
+	if len(v.ids) > 0 || v.file != "" {
+		src.Platform = store.PlatformGeneric // the only one where videos have a VideoID or Files
 		entries, listErr := DiscoverYTDLP(ctx, cfg, src, PullTarget{URL: v.page})
-		i := slices.IndexFunc(entries, func(e DiscoveredEntry) bool { return slices.Contains(v.ids, e.VideoID) })
+		i := slices.IndexFunc(entries, func(e DiscoveredEntry) bool {
+			return slices.Contains(v.ids, e.VideoID) || e.hasVideo(v.file)
+		})
 		if i < 0 && listErr != nil {
 			return listErr
 		}
-		if v.alone && len(entries) == 1 && entries[0].VideoID != "" {
-			i, v.ids = 0, []string{entries[0].VideoID} // a list of one
+		if v.alone && len(entries) == 1 && (entries[0].VideoID != "" || v.file != "") {
+			i = 0 // a list of one
 		}
 		if i >= 0 {
-			v.number, v.isPost, v.alone = fileNumber(entries[i].item()), false, false
+			found := entries[i]
+			v = pageVideo{page: v.page, number: max(1, found.Number)}
+			if found.VideoID != "" {
+				v.ids = []string{found.VideoID}
+			} else {
+				v.name = found.Name
+			}
 			err = run(v.pick())
 		}
 	}
@@ -1286,6 +1484,8 @@ func (v pageVideo) pick() []string {
 		if v.number == 1 {
 			filter(only)
 		}
+	case v.file != "":
+		filter(only)
 	case v.number > 1:
 		// yt-dlp ignores --playlist-items if it finds a single video, which would
 		// not be this one.
