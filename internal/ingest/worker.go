@@ -292,7 +292,7 @@ func (m *Manager) approveClaimed(ctx context.Context, item store.Item, replaces 
 	// Fast path: media is already staged locally. A web page that sift 0.11.2
 	// staged for an expired link doesn't count, so that the item gets its file.
 	// A ZIP file fails below.
-	if item.StagedPath != "" && !savedAsZIP(item) {
+	if item.StagedPath != "" && filepath.Ext(item.StagedPath) != ".zip" {
 		if staged, err := media.ResolveContained(m.cfg.MediaDir, item.StagedPath); err == nil {
 			if _, err := os.Stat(staged); err == nil && !savedNotMedia(staged) {
 				approved, err := m.finalizeLocalFile(ctx, item, staged, "", categoryIDs, replaceCats)

@@ -1677,6 +1677,7 @@ func DownloadMediaGalleryDL(ctx context.Context, cfg config.Config, src store.So
 		"-o", "url-metadata=" + addressField, "-o", "metadata-url=" + addressField, // the name since 1.26.3
 		"-o", "skip=enumerate", // so that another file with the same name isn't left out
 	}
+	var env []string // sift's own
 	if isAnimation(item) {
 		if _, err := exec.LookPath(cfg.FFmpegBin); err != nil {
 			return Downloaded{}, fmt.Errorf("an animation needs ffmpeg to become a video, but %q was not found on PATH: %w", cfg.FFmpegBin, err)
@@ -1686,11 +1687,20 @@ func DownloadMediaGalleryDL(ctx context.Context, cfg config.Config, src store.So
 			return Downloaded{}, err
 		}
 		args = append(args, convert...)
+		// gallery-dl leaves the frames there if it is cancelled. They can't be in
+		// tempDir, as not every disk can keep their times, which are how long to show them.
+		frames, err := os.MkdirTemp("", "sift-")
+		if err != nil {
+			return Downloaded{}, err
+		}
+		defer func() { _ = os.RemoveAll(frames) }()
+		env = append(os.Environ(), "TMPDIR="+frames)
 	}
 	args = appendCookieArgs(args, cfg, src, false)
 	args = append(args, "--", item.SourceURL)
 
 	cmd := exec.CommandContext(ctx, cfg.GalleryDLBin, args...)
+	cmd.Env = env
 	var out bytes.Buffer
 	cmd.Stdout = &out
 	cmd.Stderr = &out

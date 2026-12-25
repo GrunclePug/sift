@@ -25,13 +25,13 @@ func isUgoira(address string) bool {
 	return isZIP(address) && strings.Contains(address, "_ugoira")
 }
 
-// isAnimation reports whether an item is such an animation, and not one that sift
-// 0.11.9 queued as a picture.
+// isAnimation reports whether an item is such an animation, and not one that an
+// older version queued as a picture.
 func isAnimation(item store.Item) bool {
 	return item.MediaType != store.MediaImage && isUgoira(item.RemoteMediaURL)
 }
 
-// savedAsZIP reports whether an item is a ZIP file, which sift 0.11.9 and older
+// savedAsZIP reports whether an item is a ZIP file, which older versions
 // queued as a picture.
 func savedAsZIP(item store.Item) bool {
 	return item.MediaType == store.MediaImage && (isZIP(item.RemoteMediaURL) || filepath.Ext(item.StagedPath) == ".zip")
@@ -74,7 +74,7 @@ func animationArgs(cfg config.Config, item store.Item) ([]string, error) {
 		// With settings of their own, users can have gallery-dl make other videos of an
 		// animation, skip one that it already had, or hide that ffmpeg failed.
 		"-o", "extractor.postprocessors=[]", "-o", "extractor.pixiv.postprocessors=[]", "-o", "extractor.pixiv.work.postprocessors=[]",
-		"-o", "postprocess=true", "-o", "archive=null", "-o", "part=true", "-o", "part-directory=null",
+		"-o", "postprocess=true", "-o", "postprocessor-options=null", "-o", "archive=null", "-o", "part=true", "-o", "part-directory=null",
 		"-o", "postprocessors=" + string(ugoira),
 	}, err
 }

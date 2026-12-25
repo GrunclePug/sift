@@ -157,7 +157,7 @@ func TestAnimations(t *testing.T) {
 	const webm = `{"name": "ugoira", "extension": "webm", "mode": "image2", "ffmpeg-args": ["-c:v", "libvpx"]}`
 	for name, own := range map[string]string{ // $1 is a folder
 		"no settings":     `"extractor": {`,
-		"own videos":      `"downloader": {"part": false}, "extractor": {"archive": "$1/archive.db", "pixiv": {"postprocessors": [` + mp4 + `]}, `,
+		"own videos":      `"downloader": {"part": false}, "extractor": {"archive": "$1/archive.db", "postprocessor-options": {"ffmpeg-args": ["-c:v", "libx264"]}, "pixiv": {"postprocessors": [` + mp4 + `]}, `,
 		"other own video": `"downloader": {"part-directory": "$1/parts"}, "extractor": {"postprocess": false, "postprocessors": [` + mp4 + `, {"name": "metadata"}], "pixiv": {"work": {"postprocessors": [` + webm + `]}}, `,
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -271,7 +271,10 @@ func TestAnimationWithoutVideo(t *testing.T) {
 	r := newPullRig(t, store.Source{Platform: store.PlatformGeneric, InputURL: "https://pixiv.test/users/1", Extractor: store.ExtractorGalleryDL, IncludeImages: true})
 	r.mgr.incrementalStopPosts = 100
 	r.mgr.cfg.FFmpegBin = "missing-ffmpeg"
-	const works = `case $options in *'"ffmpeg-location":"true"'*) echo video > "$dir/9_p0.mp4"; echo zip > "$dir/9_p0.zip" ;; *) exit 1 ;; esac
+	temp := t.TempDir()
+	t.Setenv("TMPDIR", temp)
+	const works = `echo frame > "$TMPDIR/000000.jpg"
+case $options in *'"ffmpeg-location":"true"'*) echo video > "$dir/9_p0.mp4"; echo zip > "$dir/9_p0.zip" ;; *) exit 1 ;; esac
 case $options in *'max(150-PTS'*) ;; *) exit 1 ;; esac`
 	job, _ := r.pull(ugoiraScript(site.URL, works))
 	if job.Discovered != 2 || !strings.Contains(job.ErrorMessage, `needs ffmpeg to become a video, but "missing-ffmpeg"`) {
@@ -293,6 +296,11 @@ case $options in *'max(150-PTS'*) ;; *) exit 1 ;; esac`
 	if left := append(filesIn(t, r.mgr, "tmp"), filesIn(t, r.mgr, "staging")...); len(left) != 1 {
 		t.Errorf("left %v, want only the picture", left)
 	}
+	defer func() {
+		if left, err := os.ReadDir(temp); err != nil || len(left) > 0 {
+			t.Errorf("left the frames in %v (%v)", left, err)
+		}
+	}()
 	if job, _ := r.pull(ugoiraScript(site.URL, works)); job.Discovered != 1 || job.ErrorMessage != "" {
 		t.Errorf("with ffmpeg: %s (%s)", job.Message, job.ErrorMessage)
 	}
@@ -318,7 +326,7 @@ case $options in *'max(150-PTS'*) ;; *) exit 1 ;; esac`
 	}
 }
 
-// sift 0.11.9 queued animations and attachments as ZIP files. They aren't queued
+// Older versions queued animations and attachments as ZIP files. They aren't queued
 // again, nothing touches them, and they can't be approved as pictures.
 func TestUpgradeZIPFiles(t *testing.T) {
 	site := fileSite(t)
@@ -327,9 +335,9 @@ func TestUpgradeZIPFiles(t *testing.T) {
 	r.mgr.cfg.FFmpegBin = "true"
 	content, _ := zipOfFrames(t, 60, 90)
 	content = slices.Concat([]byte("MZ"), content) // one that extracts itself, which doesn't start like others
-	save := func(id, title, address, page string, approved bool) store.Item {
+	save := func(id, title, address, page, ext string, approved bool) store.Item {
 		t.Helper()
-		rel := media.StagedRelPath("demo", store.PlatformGeneric, id, "zip")
+		rel := media.StagedRelPath("demo", store.PlatformGeneric, id, ext)
 		path := filepath.Join(r.mgr.cfg.MediaDir, rel)
 		if err := errors.Join(os.MkdirAll(filepath.Dir(path), 0o755), os.WriteFile(path, content, 0o600)); err != nil {
 			t.Fatal(err)
@@ -351,12 +359,14 @@ func TestUpgradeZIPFiles(t *testing.T) {
 	}
 	ugoira := site.URL + "/img-zip-ugoira/9_ugoira1920x1080.zip"
 	queued := []store.Item{
-		save("pixiv 9", "animation", ugoira, ugoira, false),
-		save("kemono/fanbox 5_2", "attachment", site.URL+"/a/2.zip", "https://kemono.test/post/5#2", false),
-		save("kemono/fanbox 5_3", "attachment without an extension", site.URL+"/a/3", "https://kemono.test/post/5#3", false),
+		save("pixiv 9", "animation", ugoira, ugoira, "zip", false),
+		save("kemono/fanbox 5_2", "attachment", site.URL+"/a/2.zip", "https://kemono.test/post/5#2", "zip", false),
+		save("kemono/fanbox 5_3", "attachment without an extension", site.URL+"/a/3", "https://kemono.test/post/5#3", "zip", false),
 	}
 	inLibrary := strings.Replace(ugoira, "9_", "8_", 1)
-	kept := save("pixiv 8", "in the library", inLibrary, inLibrary, true)
+	kept := save("pixiv 8", "in the library", inLibrary, inLibrary, "zip", true)
+	converted := strings.Replace(ugoira, "9_", "7_", 1) // with the user's own settings for gallery-dl
+	video := save("pixiv 7", "saved as a video", converted, converted, "webm", false)
 
 	script := ugoiraScript(site.URL, `echo video > "$dir/9_p0.mp4"; echo zip > "$dir/9_p0.zip"`)
 	if job, _ := r.pull(script); job.Discovered != 2 || job.ErrorMessage != "" { // the picture and the page with a video
@@ -367,6 +377,9 @@ func TestUpgradeZIPFiles(t *testing.T) {
 		if item.Status != store.StatusFailed || item.ErrorMessage != errZIP.Error() {
 			t.Errorf("approving %s: %s (%s)", item.Title, item.Status, item.ErrorMessage)
 		}
+	}
+	if video = r.downloaded(r.approve(video)); video.Status != store.StatusApproved || filepath.Ext(video.LibraryPath) != ".webm" {
+		t.Errorf("approving a video: %s, %s (%s)", video.Status, video.LibraryPath, video.ErrorMessage)
 	}
 	kept, _ = r.st.GetItem(t.Context(), kept.ID)
 	for _, item := range append(queued, kept) {
