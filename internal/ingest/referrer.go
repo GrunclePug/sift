@@ -25,7 +25,7 @@ var referredSites = map[string]string{
 // referrer returns what to name as the referrer when sift asks for link, a file of
 // an item or its thumbnail. Some servers refuse anyone who doesn't come from their
 // site. It is only ever the address of a site, and never that of a post. If the
-// site isn't known, it is that of the server.
+// site isn't known, it is that of the server that has the item.
 func referrer(link string, item store.Item, src store.Source) string {
 	if u, err := url.Parse(link); err == nil {
 		switch u.Hostname() {

@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/grunclepug/sift/internal/store"
@@ -63,6 +64,45 @@ func TestReferrer(t *testing.T) {
 		if got := referrer(link, post, store.Source{InputURL: "https://x.com/ann"}); got != want {
 			t.Errorf("%s gets %q, want %q", link, got, want)
 		}
+	}
+}
+
+// A server that has the files of a post never learns which post it is.
+func TestReferrerIsNoPost(t *testing.T) {
+	var mu sync.Mutex
+	requests := map[string]int{}
+	site := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		requests[r.URL.Path]++
+		if got := r.Referer(); got != "https://www.art.test/" {
+			t.Errorf("%s was requested from %q", r.URL.Path, got)
+		}
+		w.Header().Set("Content-Type", "image/jpeg")
+		_, _ = w.Write([]byte("\xff\xd8\xff" + r.URL.Path))
+	}))
+	defer site.Close()
+	count := func(path string) int {
+		mu.Lock()
+		defer mu.Unlock()
+		return requests[path]
+	}
+
+	r := newPullRig(t, store.Source{Platform: store.PlatformGeneric, InputURL: "https://feed.test/", Extractor: store.ExtractorGalleryDL, IncludeImages: true})
+	const post = `"category": "art", "id": 5, "post_url": "https://www.art.test/ann/5?key=secret"`
+	if job, _ := r.pull(listing(
+		`[3, "`+site.URL+`/1.jpg", {`+post+`, "num": 1, "extension": "jpg"}]`,
+		`[3, "`+site.URL+`/2.mp4", {`+post+`, "num": 2, "extension": "mp4", "thumbnail": "`+site.URL+`/thumb.jpg"}]`,
+	)); job.Discovered != 2 || count("/1.jpg") != 1 || count("/thumb.jpg") != 1 {
+		t.Fatal(job.Message, job.ErrorMessage, requests)
+	}
+	items := r.byID()
+	r.gets(r.approve(items["5_2"]), "\xff\xd8\xff/2.mp4")
+	if err := r.mgr.RejectItem(t.Context(), items["5_1"].ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := r.mgr.FetchRejectedPreview(t.Context(), r.rejection("5_1")); err != nil || count("/1.jpg") != 2 {
+		t.Errorf("the preview wasn't requested: %v", err)
 	}
 }
 
