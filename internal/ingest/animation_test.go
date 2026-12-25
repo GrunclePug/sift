@@ -116,7 +116,7 @@ class SiftTestPixivExtractor(Extractor):
 `
 
 // The real tools make a video of an animation that shows every frame for as long
-// as the site does, whatever the user has set gallery-dl to do with animations.
+// as the site does, whatever the user has set gallery-dl to do.
 func TestAnimations(t *testing.T) {
 	tools := map[string]string{"gallery-dl": "", "ffmpeg": "", "ffprobe": ""}
 	for name := range tools {
@@ -151,19 +151,20 @@ func TestAnimations(t *testing.T) {
 			http.NotFound(w, r)
 		}
 	}))
-	defer site.Close()
+	t.Cleanup(site.Close)
 
-	for name, own := range map[string]string{
-		"no settings": ``,
-		"own video":   `, "pixiv": {"postprocessors": [{"name": "ugoira", "extension": "webm", "ffmpeg-args": ["-c:v", "libvpx"]}]}`,
-		"own archive": `, "postprocessors": [{"name": "ugoira", "mode": "archive", "keep-files": true}, {"name": "metadata"}]`,
+	const mp4 = `{"name": "ugoira", "extension": "mp4", "ffmpeg-args": ["-c:v", "libx264", "-preset", "ultrafast"]}`
+	const webm = `{"name": "ugoira", "extension": "webm", "mode": "image2", "ffmpeg-args": ["-c:v", "libvpx"]}`
+	for name, own := range map[string]string{ // $1 is a folder
+		"no settings":     `"extractor": {`,
+		"own videos":      `"downloader": {"part": false}, "extractor": {"archive": "$1/archive.db", "pixiv": {"postprocessors": [` + mp4 + `]}, `,
+		"other own video": `"downloader": {"part-directory": "$1/parts"}, "extractor": {"postprocess": false, "postprocessors": [` + mp4 + `, {"name": "metadata"}], "pixiv": {"work": {"postprocessors": [` + webm + `]}}, `,
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			dir := t.TempDir()
-			t.Setenv("HOME", dir)
-			t.Setenv("XDG_CONFIG_HOME", dir)
 			for path, content := range map[string]string{
-				"gallery-dl/config.json":   fmt.Sprintf(`{"extractor": {"module-sources": ["%s/sites", null]%s}}`, dir, own),
+				"gallery-dl/config.json":   strings.ReplaceAll(`{`+own+`"module-sources": ["$1/sites", null]}}`, "$1", dir),
 				"sites/sift_test_pixiv.py": strings.ReplaceAll(pixivSite, "$1", site.URL),
 			} {
 				path = filepath.Join(dir, path)
@@ -172,9 +173,16 @@ func TestAnimations(t *testing.T) {
 				}
 			}
 			r := newPullRig(t, store.Source{Platform: store.PlatformGeneric, InputURL: site.URL + "/users/1", Extractor: store.ExtractorGalleryDL, IncludeImages: true})
-			r.mgr.cfg.GalleryDLBin, r.mgr.cfg.FFmpegBin, r.mgr.cfg.FFprobeBin = tools["gallery-dl"], tools["ffmpeg"], tools["ffprobe"]
+			writeTool(t, r.tool, fmt.Sprintf(`HOME='%s' XDG_CONFIG_HOME='%[1]s' exec '%s' "$@"`, dir, tools["gallery-dl"]))
+			r.mgr.cfg.FFmpegBin, r.mgr.cfg.FFprobeBin = filepath.Join(dir, "ffmpeg"), tools["ffprobe"]
 			r.mgr.incrementalStopPosts = 100
 
+			// ffmpeg can fail after it wrote a part of the video.
+			writeTool(t, r.mgr.cfg.FFmpegBin, `for video; do :; done; echo "No space left" >&2; echo half > "$video"; exit 1`)
+			if job, _ := r.finishWithin(r.start(), time.Minute); job.Discovered != 0 || !strings.Contains(job.ErrorMessage, "No space left") {
+				t.Errorf("pull with a broken ffmpeg: %s (%s)", job.Message, job.ErrorMessage)
+			}
+			r.mgr.cfg.FFmpegBin = tools["ffmpeg"]
 			if job, _ := r.finishWithin(r.start(), time.Minute); job.Discovered != len(works) || job.ErrorMessage != "" {
 				t.Fatalf("pull: %s (%s)", job.Message, job.ErrorMessage)
 			}
@@ -201,6 +209,9 @@ func TestAnimations(t *testing.T) {
 			}
 			if left := filesIn(t, r.mgr, "tmp"); len(left) > 0 {
 				t.Errorf("left %v", left)
+			}
+			if left, _ := os.ReadDir(filepath.Join(dir, "parts")); len(left) > 0 {
+				t.Errorf("left %v in a folder of the user", left)
 			}
 
 			// Approving keeps the video. If it is gone, a new one is made.
@@ -240,7 +251,9 @@ func ugoiraScript(site, download string) string {
 [3, "` + site + `/img-zip-ugoira/9_ugoira1920x1080.zip", {"category": "pixiv", "id": 9, "num": 0, "type": "ugoira", "extension": "zip", "title": "animation", "frames": [{"file": "000000.jpg", "delay": 60}, {"file": "000001.jpg", "delay": 90}]}]
 [3, "` + site + `/a/1.jpg", {"category": "kemono", "service": "fanbox", "id": "5", "num": 1, "post_url": "https://kemono.test/post/5", "extension": "jpg", "title": "picture"}]
 [3, "` + site + `/a/2.zip", {"category": "kemono", "service": "fanbox", "id": "5", "num": 2, "post_url": "https://kemono.test/post/5", "extension": "zip", "title": "attachment"}]
+[3, "` + site + `/a/4.zip", {"category": "danbooru", "id": 6, "extension": "zip", "title": "animation elsewhere", "frames": [{"file": "000000.jpg", "delay": 60}]}]
 [3, "` + site + `/a/3", {"category": "kemono", "service": "fanbox", "id": "5", "num": 3, "post_url": "https://kemono.test/post/5", "extension": "zip", "title": "attachment without an extension", "frames": []}]
+[3, "ytdl:https://archive.test/details/films.zip", {"category": "ytdl", "extractor_key": "ArchiveOrg", "id": "films.zip", "title": "page of a video", "extension": null, "webpage_url": "https://archive.test/details/films.zip"}]
 EOF
   exit ;;
   -D) dir=$2 ;;
@@ -261,7 +274,7 @@ func TestAnimationWithoutVideo(t *testing.T) {
 	const works = `case $options in *'"ffmpeg-location":"true"'*) echo video > "$dir/9_p0.mp4"; echo zip > "$dir/9_p0.zip" ;; *) exit 1 ;; esac
 case $options in *'max(150-PTS'*) ;; *) exit 1 ;; esac`
 	job, _ := r.pull(ugoiraScript(site.URL, works))
-	if job.Discovered != 1 || !strings.Contains(job.ErrorMessage, `needs ffmpeg to become a video, but "missing-ffmpeg"`) {
+	if job.Discovered != 2 || !strings.Contains(job.ErrorMessage, `needs ffmpeg to become a video, but "missing-ffmpeg"`) {
 		t.Errorf("without ffmpeg: %s (%s)", job.Message, job.ErrorMessage)
 	}
 	r.mgr.cfg.FFmpegBin = "true" // makes no thumbnail either
@@ -283,8 +296,8 @@ case $options in *'max(150-PTS'*) ;; *) exit 1 ;; esac`
 	if job, _ := r.pull(ugoiraScript(site.URL, works)); job.Discovered != 1 || job.ErrorMessage != "" {
 		t.Errorf("with ffmpeg: %s (%s)", job.Message, job.ErrorMessage)
 	}
-	// The ZIP files that come with a post are left out.
-	if items := r.allItems(); len(items) != 2 || items["1.jpg"].ID == 0 || items["9_ugoira1920x1080.zip"].MediaType != store.MediaVideo {
+	// The ZIP files that come with a post are left out, but not a page with a video.
+	if items := r.allItems(); len(items) != 3 || items["1.jpg"].ID == 0 || items["films.zip"].MediaType != store.MediaVideo || items["9_ugoira1920x1080.zip"].MediaType != store.MediaVideo {
 		t.Errorf("queued %+v", items)
 	}
 
@@ -313,6 +326,7 @@ func TestUpgradeZIPFiles(t *testing.T) {
 	r.mgr.incrementalStopPosts = 100
 	r.mgr.cfg.FFmpegBin = "true"
 	content, _ := zipOfFrames(t, 60, 90)
+	content = slices.Concat([]byte("MZ"), content) // one that extracts itself, which doesn't start like others
 	save := func(id, title, address, page string, approved bool) store.Item {
 		t.Helper()
 		rel := media.StagedRelPath("demo", store.PlatformGeneric, id, "zip")
@@ -345,7 +359,7 @@ func TestUpgradeZIPFiles(t *testing.T) {
 	kept := save("pixiv 8", "in the library", inLibrary, inLibrary, true)
 
 	script := ugoiraScript(site.URL, `echo video > "$dir/9_p0.mp4"; echo zip > "$dir/9_p0.zip"`)
-	if job, _ := r.pull(script); job.Discovered != 1 || job.ErrorMessage != "" { // the picture
+	if job, _ := r.pull(script); job.Discovered != 2 || job.ErrorMessage != "" { // the picture and the page with a video
 		t.Errorf("pull: %s (%s)", job.Message, job.ErrorMessage)
 	}
 	for _, item := range queued {
@@ -374,4 +388,24 @@ func TestUpgradeZIPFiles(t *testing.T) {
 	if got := r.byTitle("animation"); got.MediaType != store.MediaVideo || filepath.Ext(got.StagedPath) != ".mp4" {
 		t.Errorf("queued as %s, %s", got.MediaType, got.StagedPath)
 	}
+}
+
+// The page of a video can have an address like that of a ZIP file.
+func TestPageNamedLikeZIPFile(t *testing.T) {
+	r := newPullRig(t, store.Source{Platform: store.PlatformGeneric, InputURL: "https://archive.test/list"})
+	r.mgr.cfg.GalleryDLBin = "missing"
+	job, _ := r.pull(`while [ $# -gt 0 ]; do
+  case $1 in
+  --dump-json) echo '{"id": "films.zip", "extractor_key": "ArchiveOrg", "title": "films", "webpage_url": "https://archive.test/details/films.zip", "duration": 5}'; exit ;;
+  -o) dir=${2%/*} ;;
+  esac
+  shift
+done
+echo video > "$dir/films.mp4"
+`)
+	item := r.byTitle("films")
+	if job.ErrorMessage != "" || item.StagedPath != "" {
+		t.Errorf("pull: %s (%s), staged %q", job.Message, job.ErrorMessage, item.StagedPath)
+	}
+	r.gets(r.approve(item), "video\n")
 }

@@ -948,11 +948,14 @@ func decodeGalleryDLEvent(raw json.RawMessage, platform, fallbackURL, mediaTypeH
 	}
 	duration := floatField(meta, "duration")
 	animated := false
-	if ext == "zip" {
+	if ext == "zip" && cleanAssetURL == assetURL { // and not a page with a video
 		duration = animationLength(meta)
-		animated = duration > 0
+		animated = duration > 0 && isUgoira(assetURL)
+		if !animated {
+			return DiscoveredEntry{}, false
+		}
 	}
-	if isAudioOnlyExt(ext) || ext == "zip" && !animated {
+	if isAudioOnlyExt(ext) {
 		return DiscoveredEntry{}, false
 	}
 
@@ -1483,11 +1486,8 @@ var errNotMedia = errors.New("the site sent something else than a picture or vid
 func notMedia(head []byte, contentType, ext string) bool {
 	found, root := http.DetectContentType(head), rootElement(head)
 	isMedia := media.IsSupportedImageExt(ext) || media.IsSupportedVideoExt(ext)
-	if found == "application/zip" {
-		return isMedia || strings.EqualFold(ext, ".zip")
-	}
 	if len(head) > 0 && !strings.HasPrefix(found, "text/") || root == "svg" {
-		return false
+		return isMedia && found == "application/zip"
 	}
 	// Other files that come with a post can be text, but not empty or a page.
 	return isMedia || len(head) == 0 ||

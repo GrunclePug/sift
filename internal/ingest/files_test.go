@@ -533,7 +533,6 @@ func TestDownloadRefusesWebPages(t *testing.T) {
 		{"SVG with a comment", "1.svg", "", `<!-- made by hand --><svg/>`, true},
 		{"SVG with everything", "1.jpg", "text/html", "\ufeff" + `<?xml version="1.0" encoding="iso-8859-1"?>
 <!-- made by hand --><!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "svg11.dtd" [<!ENTITY a "b">]><svg/>`, true},
-		{"ZIP file", "1.zip", "application/zip", "PK\x03\x04", false},
 		{"ZIP file called a picture", "1.jpg", "image/jpeg", "PK\x03\x04", false},
 		{"document that is a ZIP file inside", "1.docx", "", "PK\x03\x04", true},
 		{"text that comes with a post", "1.txt", "text/plain", "thank you", true},

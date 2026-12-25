@@ -13,16 +13,22 @@ import (
 	"github.com/grunclepug/sift/internal/store"
 )
 
-// isZIP reports whether an address is that of a ZIP file.
+// isZIP reports whether an address ends like that of a ZIP file.
 func isZIP(address string) bool {
 	return extFromURLOrDefault(address, "") == "zip"
 }
 
-// isAnimation reports whether an item is an animation that its site only has as a
-// ZIP file with a picture for each frame, as Pixiv does. Nothing plays that, so
-// gallery-dl makes a video of it.
+// isUgoira reports whether an address is that of an animation on Pixiv, which is a
+// ZIP file with a picture for each frame. Nothing plays that, so gallery-dl makes
+// a video of it. A page with videos can have an address that ends in .zip too.
+func isUgoira(address string) bool {
+	return isZIP(address) && strings.Contains(address, "_ugoira")
+}
+
+// isAnimation reports whether an item is such an animation, and not one that sift
+// 0.11.9 queued as a picture.
 func isAnimation(item store.Item) bool {
-	return item.MediaType != store.MediaImage && isZIP(item.RemoteMediaURL)
+	return item.MediaType != store.MediaImage && isUgoira(item.RemoteMediaURL)
 }
 
 // savedAsZIP reports whether an item is a ZIP file, which sift 0.11.9 and older
@@ -31,7 +37,7 @@ func savedAsZIP(item store.Item) bool {
 	return item.MediaType == store.MediaImage && (isZIP(item.RemoteMediaURL) || filepath.Ext(item.StagedPath) == ".zip")
 }
 
-var errZIP = errors.New("this is a ZIP file, not a picture. If it is an animation from Pixiv, reject it, un-reject it and run a Full Rescan to get a video instead")
+var errZIP = errors.New("this is a ZIP file, not a picture. If it is an animation from Pixiv, reject it, take it off the rejected list, and run a Full Rescan of a source that includes videos")
 
 // animationLength returns for how many seconds the frames that gallery-dl lists
 // for an animation are shown. It returns 0 for any other file.
@@ -64,7 +70,13 @@ func animationArgs(cfg config.Config, item store.Item) ([]string, error) {
 		"name": "ugoira", "mode": "image2", "extension": "mp4", "keep-files": true,
 		"ffmpeg-location": cfg.FFmpegBin, "ffmpeg-args": encoder,
 	}})
-	return []string{"-o", "postprocessors=" + string(ugoira)}, err
+	return []string{
+		// With settings of their own, users can have gallery-dl make other videos of an
+		// animation, skip one that it already had, or hide that ffmpeg failed.
+		"-o", "extractor.postprocessors=[]", "-o", "extractor.pixiv.postprocessors=[]", "-o", "extractor.pixiv.work.postprocessors=[]",
+		"-o", "postprocess=true", "-o", "archive=null", "-o", "part=true", "-o", "part-directory=null",
+		"-o", "postprocessors=" + string(ugoira),
+	}, err
 }
 
 // animationVideo returns the video that gallery-dl made of an animation in dir.
@@ -78,7 +90,7 @@ func animationVideo(dir, output string) (Downloaded, error) {
 	if len(files) == 0 {
 		return Downloaded{}, errNoMedia
 	}
-	var videos []string // the user's settings can add some in other formats
+	var videos []string
 	failed := false
 	for _, file := range files {
 		switch strings.ToLower(filepath.Ext(file.Name())) {
