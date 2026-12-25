@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -199,7 +200,7 @@ func TestSiteInID(t *testing.T) {
 	}
 
 	// 0.11.4 took the whole host name for these.
-	if e, _ := parseYTDLPLine([]byte(`{"id":"5","extractor_key":"Txxx","webpage_url":"https://www.hdzog.com/videos/5"}`), store.PlatformGeneric, PullTarget{}); !e.is("hdzog.com 5", "") || !e.is("hdzog 5", "") || !e.is("5", "") {
+	if e, _ := parseYTDLPLine([]byte(`{"id":"5","extractor_key":"Txxx","webpage_url":"https://www.hdzog.com/videos/5"}`), store.PlatformGeneric, PullTarget{}); slices.ContainsFunc([]string{"hdzog.com 5", "hdzog 5", "5"}, func(id string) bool { return !e.is(store.Item{SourceItemID: id}) }) {
 		t.Errorf("%s has the old IDs %q", e.SourceItemID, e.oldIDs())
 	}
 

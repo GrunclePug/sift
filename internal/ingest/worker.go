@@ -629,10 +629,10 @@ func (m *Manager) runPullSource(ctx context.Context, jobID, sourceID int64, full
 					if !seenPostKeys[postKey] {
 						seenPostKeys[postKey] = true
 						knownPostStreak++
-						if knownPostStreak >= stopLimit {
-							stoppedEarlyTargets++
-							return ErrStopDiscovery
-						}
+					}
+					if knownPostStreak >= stopLimit && !entry.More {
+						stoppedEarlyTargets++
+						return ErrStopDiscovery
 					}
 				}
 			}
@@ -939,6 +939,11 @@ func (m *Manager) ingestDiscovered(ctx context.Context, src store.Source, entry 
 // isKnown reports whether an entry was saved or rejected before, under the ID it
 // has now, one that an older version gave it, or the same address.
 func (m *Manager) isKnown(ctx context.Context, src store.Source, entry DiscoveredEntry) (bool, error) {
+	if len(entry.Files) > 0 {
+		if known, err := m.isKnownVideo(ctx, src, entry); known || err != nil {
+			return known, err
+		}
+	}
 	source, canonical := entry.SourceURL, entry.CanonicalURL
 	if entry.VideoID != "" {
 		source, canonical = "", "" // others can have had the same place on the page
@@ -962,13 +967,49 @@ func (m *Manager) isKnown(ctx context.Context, src store.Source, entry Discovere
 	if entry.OldFile != "" {
 		return m.readdress(ctx, entry)
 	}
-	if entry.VideoID == "" {
+	isLink := entry.Number == 0 && len(entry.Files) == 0 && CanonicalizeURL(entry.Platform, strings.TrimPrefix(entry.RemoteMediaURL, "ytdl:")) == entry.CanonicalURL
+	if entry.VideoID == "" && !isLink {
 		return false, nil
 	}
 	saved, err := m.store.ItemsAt(ctx, entry.CanonicalURL)
 	return slices.ContainsFunc(saved, func(item store.Item) bool {
+		if isLink {
+			_, file := readPageLink(item, "file") // one of the videos that the link leads to
+			return file != ""
+		}
 		return item.CanonicalURL == entry.CanonicalURL && entry.mayBe(item)
 	}), err
+}
+
+// isKnownVideo is the part of isKnown for a video that has no ID, but a file to
+// know it by. An item that only had the position of the video gets its file if
+// that lasts, so that it is still known when others are added to the page.
+func (m *Manager) isKnownVideo(ctx context.Context, src store.Source, entry DiscoveredEntry) (bool, error) {
+	saved, err := m.store.ItemsAt(ctx, CanonicalizeURL(entry.Platform, entry.SourceURL))
+	if err != nil {
+		return false, err
+	}
+	i := slices.IndexFunc(saved, func(item store.Item) bool { return entry.hasVideo(videoFile(item)) })
+	hasFile := i >= 0
+	if !hasFile {
+		i = slices.IndexFunc(saved, entry.isVideo)
+	}
+	if i < 0 {
+		return false, nil
+	}
+	// The item of another source can be a link to the page, and keeps its address.
+	item := saved[i]
+	now := item
+	if entry.Number != 0 && (item.SourceID == src.ID || item.SourceID == 0) {
+		now.CanonicalURL = entry.CanonicalURL
+	}
+	_, file := readPageLink(entry.item(), "file")
+	_, byYTDLP := videoIDs(item) // what gallery-dl named has a file of its own
+	if file != "" && byYTDLP && (!hasFile || now.CanonicalURL != item.CanonicalURL) {
+		now.RemoteMediaURL = entry.RemoteMediaURL
+		err = m.store.SetAddress(ctx, item, now)
+	}
+	return true, err
 }
 
 func shortTargetLabel(rawURL string) string {
@@ -1051,7 +1092,7 @@ func (m *Manager) readdress(ctx context.Context, entry DiscoveredEntry) (known b
 		}
 		defer m.releaseItems(itemID)
 	}
-	return true, m.store.Readdress(ctx, oldID, entry.item())
+	return true, m.store.SetAddress(ctx, store.Item{Platform: entry.Platform, SourceItemID: oldID}, entry.item())
 }
 
 // itemSource returns the source an item came from, or what is known of it when
@@ -1089,8 +1130,11 @@ func fileNumber(item store.Item) int {
 // videoToOpen returns what yt-dlp has to open for an item. ok is false if it can't
 // tell the item's video from others there.
 func (m *Manager) videoToOpen(ctx context.Context, src store.Source, item store.Item) (video pageVideo, ok bool, err error) {
-	if page, id := listedVideo(item); id != "" {
+	if page, id := readPageLink(item, "id"); id != "" {
 		return pageVideo{page: page, number: fileNumber(item), ids: []string{id}}, true, nil
+	}
+	if page, file := readPageLink(item, "file"); file != "" {
+		return pageVideo{page: page, number: 1, file: file, alone: fileInPost(item) == ""}, true, nil
 	}
 	page, number, ok := videoPage(item)
 	video = pageVideo{page: page, number: number}
@@ -1204,7 +1248,7 @@ func (m *Manager) freshMediaURL(ctx context.Context, src store.Source, item stor
 	}
 	entries, _ := DiscoverGalleryDL(ctx, m.cfg, src, PullTarget{URL: item.SourceURL})
 	for _, e := range entries {
-		if e.is(item.SourceItemID, item.RemoteMediaURL) {
+		if e.is(item) {
 			return e.RemoteMediaURL
 		}
 	}
@@ -1250,7 +1294,7 @@ func (m *Manager) downloadFromPost(ctx context.Context, src store.Source, item s
 		}
 		if ok {
 			file, err := DownloadVideoYTDLP(ctx, m.cfg, src, video, filepath.Join(tmpDir, "yt-dlp"))
-			if err == nil || ResolveExtractor(src) != store.ExtractorGalleryDL {
+			if err == nil || video.file != "" || ResolveExtractor(src) != store.ExtractorGalleryDL { // gallery-dl has no filter for the file
 				return file, linkExpired(err)
 			}
 			ytdlpErr = err

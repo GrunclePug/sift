@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"testing"
 	"time"
@@ -898,9 +899,9 @@ func TestWaitingDownloadsComeLast(t *testing.T) {
 	}
 }
 
-// Older versions could save a file again with every pull. One of the copies gets
-// the ID that it has now.
-func TestReaddress(t *testing.T) {
+// Older versions could save a file again with every pull. A pull that finds it
+// takes one of the copies for it.
+func TestSavedFile(t *testing.T) {
 	st := openTestStore(t)
 	ctx := t.Context()
 	creator, err := st.CreateCreator(ctx, "Demo", "", nil)
@@ -932,19 +933,51 @@ func TestReaddress(t *testing.T) {
 	find("vid.mp4", "https://a.test/vid.mp4?t=1_1", ids[0])
 	find("gone.mp4", "", 0)
 
-	// A rejected item keeps its link to what is left of it.
-	now := Item{Platform: PlatformGeneric, SourceItemID: "a 5_1", SourceURL: "https://a.test/5", CanonicalURL: "https://a.test/5", RemoteMediaURL: "https://a.test/vid.mp4?t=4"}
-	if err := st.Readdress(ctx, "https://a.test/vid.mp4?t=3_1", now); err != nil {
-		t.Fatal(err)
-	}
-	rejected, _, err := st.ListRejectedFiltered(ctx, RejectedFilter{})
-	if err != nil || len(rejected) != 1 || rejected[0].ItemID != ids[2] || rejected[0].SourceItemID != now.SourceItemID || rejected[0].SourceURL != now.SourceURL || rejected[0].RemoteMediaURL != now.RemoteMediaURL {
-		t.Errorf("rejected = %+v, %v", rejected, err)
-	}
-
 	// One that was rejected on arrival was never an item.
 	if err := st.RecordRejectedSource(ctx, RejectedSource{Platform: PlatformGeneric, SourceItemID: "https://a.test/early.mp4_1", SourceURL: "https://a.test/early.mp4"}); err != nil {
 		t.Fatal(err)
 	}
 	find("early.mp4", "https://a.test/early.mp4_1", 0)
+}
+
+// An item can get another address, rejected or not, but not while it is needed.
+func TestSetAddress(t *testing.T) {
+	st, ctx := openTestStore(t), t.Context()
+	creator, err := st.CreateCreator(ctx, "Demo", "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const page = "https://a.test/clips"
+	for i, id := range []string{"pending", "rejected", "downloading", "other"} {
+		item, _, err := st.InsertPendingItem(ctx, UpsertItemInput{
+			CreatorID: creator.ID, Platform: PlatformGeneric, SourceItemID: id, SourceURL: page, CanonicalURL: page, MediaType: MediaVideo, SharesAddress: true,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		switch id {
+		case "rejected":
+			_, err = st.RejectItem(ctx, item.ID)
+		case "downloading":
+			err = st.MarkItemDownloading(ctx, item.ID, nil, false)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if id == "other" {
+			continue
+		}
+		want := Item{Platform: PlatformGeneric, SourceItemID: "a " + id, SourceURL: page + "?new", CanonicalURL: page + "#" + id, RemoteMediaURL: "ytdl:" + id}
+		if err := st.SetAddress(ctx, item, want); err != nil {
+			t.Fatal(err)
+		}
+		if id == "downloading" {
+			want = Item{Platform: PlatformGeneric, SourceItemID: id, SourceURL: page, CanonicalURL: page}
+		}
+		// A rejected item is in two tables, which have to agree.
+		saved, err := st.ItemsAt(ctx, page)
+		if err != nil || len(saved) != i+1 || !slices.ContainsFunc(saved, func(got Item) bool { return reflect.DeepEqual(got, want) }) {
+			t.Errorf("%s: %+v (%v), want %+v", id, saved, err, want)
+		}
+	}
 }

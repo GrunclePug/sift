@@ -19,7 +19,9 @@ import (
 // --playlist-items and --match-filters leave of it. It names the video in the file
 // it downloads and in the address to play. The ID of the list is the last part of
 // its address. With --no-playlist, only $LEAD is there, if that is set. Any other
-// page is a single video, which has no number.
+// page is a single video, which has no number. A video with the address of a file
+// is named after that. VISIT in the listing is something else every time.
+// $LISTING.later replaces the listing after the first time.
 const videosByID = `for page; do :; done
 filters=\|
 while [ $# -gt 0 ]; do
@@ -32,7 +34,11 @@ while [ $# -gt 0 ]; do
   esac
   shift
 done
-[ -n "$flat" ] && exec cat "$LISTING"
+if [ -n "$flat" ]; then
+  sed "s/VISIT/$$/g"';s/^\[3, "[^"]*", \(.*\)\]$/\1/' "$LISTING"
+  [ ! -e "$LISTING.later" ] || mv "$LISTING.later" "$LISTING"
+  exit
+fi
 found() {
   if [ -n "$dir" ]; then printf "video $1" > "$dir/file.mp4"; else echo '{"url":"https://cdn.a.test/'$1'"}'; fi
 }
@@ -42,7 +48,8 @@ if ! grep -q "webpage_url\":\"$page\"" "$LISTING"; then
   exit
 fi
 while read -r line; do
-  id=${line#*\"id\":\"} id=${id%%\"*}
+  id=${line#*\"id\":\"} id=${id%%\"*} name=$id
+  case $line in *'"url":"'*) name=${line#*\"url\":\"} name=${name%%\?*} name=${name%%\"*} name=${name##*/} name=${name%.*} ;; esac
   case $line in
   *playlist_index*) i=${line##*playlist_index\":} i=${i%%[!0-9]*} only= ;;
   *) i=$n only='!playlist_index' ;;
@@ -50,7 +57,7 @@ while read -r line; do
   [ -n "$lead" ] && if [ "$id" = "$lead" ]; then i=$n only=none; else continue; fi
   [ "$i" = "$n" ] || continue
   case $filters in
-  \| | *"|id=\"$id\"|"* | *"|playlist_index=$i|"* | *"|playlist_index=$i & id=\"$id\"|"* | *"|${only:-playlist_id=\"${page##*/}\"}|"*) found "$id" ;;
+  \| | *"|id=\"$id\"|"* | *"|playlist_index=$i|"* | *"|playlist_index=$i & id=\"$id\"|"* | *"|${only:-playlist_id=\"${page##*/}\"}|"*) found "$name" ;;
   esac
 done < "$LISTING"
 `
@@ -296,8 +303,8 @@ func TestVideoToOpen(t *testing.T) {
 		other                     string // the address of another item, of that source unless it says otherwise
 		want                      pageVideo
 	}{
-		{"marked", "shows s1", page + "#2", listedLink(page, "s1"), "", "", pageVideo{page: page, number: 2, ids: []string{"s1"}}},
-		{"marked, with an odd address", "shows s 1", page + "#id=4", listedLink(page+"#id=4", "s 1"), "", "", pageVideo{page: page + "#id=4", number: 1, ids: []string{"s 1"}}},
+		{"marked", "shows s1", page + "#2", pageLink(page, "id", "s1"), "", "", pageVideo{page: page, number: 2, ids: []string{"s1"}}},
+		{"marked, with an odd address", "shows s 1", page + "#id=4", pageLink(page+"#id=4", "id", "s 1"), "", "", pageVideo{page: page + "#id=4", number: 1, ids: []string{"s 1"}}},
 		{"link in a feed", "shows s1", page, page, "https://a.test/feed", "https://a.test/other", pageVideo{page: page, number: 1}},
 		{"first of a page", "shows s1", page, page, page, "", pageVideo{page: page, number: 1, ids: []string{"shows s1", "s1"}}},
 		{"first of a page with others", "s1", page, page, "https://a.test/feed", page + "#2", pageVideo{page: page, number: 1, ids: []string{"s1"}, isPost: true}},

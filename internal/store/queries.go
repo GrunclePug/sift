@@ -673,8 +673,9 @@ func (s *Store) SavedFile(ctx context.Context, platform, name string) (sourceIte
 	return sourceItemID, itemID, nil
 }
 
-// Readdress gives an item, rejected or not, the ID and the addresses of now.
-func (s *Store) Readdress(ctx context.Context, sourceItemID string, now Item) error {
+// SetAddress gives an item, rejected or not, the ID, the addresses and the link of
+// now. One that is being downloaded stays as it is.
+func (s *Store) SetAddress(ctx context.Context, item, now Item) error {
 	defer s.itemsChanged()
 	tx, err := s.write.BeginTx(ctx, nil)
 	if err != nil {
@@ -682,11 +683,12 @@ func (s *Store) Readdress(ctx context.Context, sourceItemID string, now Item) er
 	}
 	defer func() { _ = tx.Rollback() }()
 	for _, table := range []string{"items", "rejected_sources"} {
-		if _, err := tx.ExecContext(ctx, `
-			UPDATE `+table+` SET source_item_id = ?, source_url = ?, canonical_url = ?, remote_media_url = ?
-			WHERE platform = ? AND source_item_id = ?`,
-			now.SourceItemID, now.SourceURL, now.CanonicalURL, now.RemoteMediaURL, now.Platform, sourceItemID); err != nil {
-			return fmt.Errorf("change address in %s: %w", table, err)
+		query := "UPDATE " + table + " SET source_item_id = ?, source_url = ?, canonical_url = ?, remote_media_url = ? WHERE platform = ? AND source_item_id = ?"
+		if table == "items" {
+			query += " AND status <> '" + StatusDownloading + "'"
+		}
+		if _, err := tx.ExecContext(ctx, query, now.SourceItemID, now.SourceURL, now.CanonicalURL, now.RemoteMediaURL, item.Platform, item.SourceItemID); err != nil {
+			return fmt.Errorf("set address in %s: %w", table, err)
 		}
 	}
 	return tx.Commit()
