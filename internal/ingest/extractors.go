@@ -1507,12 +1507,26 @@ func quoteForYTDLP(s string) string {
 	return `"` + strings.NewReplacer(`"`, `\"`, "&", `\&`).Replace(s) + `"`
 }
 
+// addressField is where gallery-dl puts the address of a file for galleryFilter.
+const addressField = "sift_address"
+
 // galleryFilter returns the condition, in Python, for the file of an item among
-// all that gallery-dl finds at the address of its post. It returns "" if there
-// can only be one.
+// all that gallery-dl finds at the address of its post.
 func galleryFilter(item store.Item) string {
-	if item.SourceURL == item.RemoteMediaURL && isFileURL(item.SourceURL) {
-		return ""
+	// These do in Python what addressPath does.
+	const address = "str(locals().get('" + addressField + "')).partition('?')[0].partition('#')[0]"
+	file := addressPath(item.RemoteMediaURL)
+	own := address + ".split('/', 3)[3:] == [" + quoteForPython(file) + "]"
+	hasPage := item.RemoteMediaURL != "" && file != addressPath(item.SourceURL)
+	switch {
+	case strings.HasSuffix(item.SourceItemID, "#"+fileKey(item.RemoteMediaURL)):
+		return own // its ID is that of other files too
+	case !hasPage && item.RemoteMediaURL != "" && isFileURL(item.SourceURL):
+		// The item has no address of its post, but gallery-dl can take that of the
+		// file for the whole post, as with Pixiv. Some sites give the file another
+		// folder or extension then.
+		name := path.Base(file)
+		return address + ".split('/')[-1].rsplit('.', 1)[0] == " + quoteForPython(strings.TrimSuffix(name, path.Ext(name)))
 	}
 	number := strconv.Itoa(fileNumber(item))
 	const counted = "locals().get('num', locals().get('index'))"
@@ -1539,15 +1553,35 @@ func galleryFilter(item store.Item) string {
 			is = ">"
 		}
 		filter += " and (" + counted + " or 0) " + is + " 0"
+	} else if !ok && hasPage {
+		// The item had no number. A site that counts from 0 also has a file 1, and one
+		// that didn't number its files can do so by now.
+		filter += " and (not " + counted + " or " + own + ")"
 	}
 	if ids, _ := videoIDs(item); item.Platform == store.PlatformGeneric && len(ids) > 0 {
 		// What gallery-dl finds through yt-dlp has an extractor_key.
 		for i, id := range ids {
-			ids[i] = "'" + strings.NewReplacer(`\`, `\\`, "'", `\'`, "\n", `\n`, "\r", `\r`).Replace(id) + "'"
+			ids[i] = quoteForPython(id)
 		}
 		filter = "str(locals().get('id')) in (" + strings.Join(ids, ", ") + ",) if locals().get('extractor_key') else " + filter
 	}
 	return filter
+}
+
+// quoteForPython makes any text a string in Python.
+func quoteForPython(s string) string {
+	return "'" + strings.NewReplacer(`\`, `\\`, "'", `\'`, "\n", `\n`, "\r", `\r`).Replace(s) + "'"
+}
+
+// addressPath returns the path of an address as it is written there. The server
+// and the parameters don't count, as in fileKey.
+func addressPath(address string) string {
+	address, _, _ = strings.Cut(address, "?")
+	address, _, _ = strings.Cut(address, "#")
+	if parts := strings.SplitN(address, "/", 4); len(parts) == 4 {
+		return parts[3]
+	}
+	return ""
 }
 
 // plainID matches an ID that can go into a filter, with or without a site. IDs
@@ -1563,9 +1597,11 @@ func DownloadMediaGalleryDL(ctx context.Context, cfg config.Config, src store.So
 	if err := os.MkdirAll(tempDir, 0o755); err != nil {
 		return Downloaded{}, err
 	}
-	args := []string{"-D", tempDir}
-	if filter := galleryFilter(item); filter != "" {
-		args = append(args, "--filter", filter)
+	args := []string{
+		"-D", tempDir,
+		"--filter", galleryFilter(item),
+		"-o", "url-metadata=" + addressField, "-o", "metadata-url=" + addressField, // the name since 1.26.3
+		"-o", "skip=enumerate", // so that another file with the same name isn't left out
 	}
 	args = appendCookieArgs(args, cfg, src, false)
 	args = append(args, "--", item.SourceURL)
@@ -1577,7 +1613,7 @@ func DownloadMediaGalleryDL(ctx context.Context, cfg config.Config, src store.So
 	if err := cmd.Run(); err != nil {
 		return Downloaded{}, fmt.Errorf("gallery-dl download %s: %w (%s)", item.SourceURL, err, truncateText(out.String(), 400))
 	}
-	return findDownloadedFiles(tempDir)
+	return onlyDownloadedFile(tempDir, item.MediaType)
 }
 
 // downloadStall is how long a server may send nothing before its download is
@@ -1602,6 +1638,21 @@ func (r stallReader) Read(p []byte) (int, error) {
 }
 
 const userAgent = "sift/0.1"
+
+// setReferer names the page that a file is on. For Pixiv, gallery-dl gives none,
+// so page is the address of the file itself. It sends an address of the site
+// instead, for Pixiv Sketch that of the user's page.
+func setReferer(req *http.Request, page string) {
+	switch req.URL.Hostname() {
+	case "i.pximg.net":
+		page = "https://app-api.pixiv.net/"
+	case "img-sketch.pximg.net", "img-sketch.pixiv.net":
+		page = "https://sketch.pixiv.net/"
+	}
+	if page != "" {
+		req.Header.Set("Referer", page)
+	}
+}
 
 var errNotMedia = errors.New("the site sent something else than a picture or video")
 
@@ -1664,9 +1715,7 @@ func DownloadDirect(ctx context.Context, rawURL, dstPath, referer string, maxByt
 		return err
 	}
 	req.Header.Set("User-Agent", userAgent)
-	if referer != "" {
-		req.Header.Set("Referer", referer)
-	}
+	setReferer(req, referer)
 
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
@@ -1720,49 +1769,94 @@ func DownloadDirect(ctx context.Context, rawURL, dstPath, referer string, maxByt
 	return nil
 }
 
-var errNoMedia = errors.New("no supported media file found in extractor output")
+var (
+	errNoMedia      = errors.New("no supported media file found in extractor output")
+	errSeveralFiles = errors.New("gallery-dl saved several files for it")
+)
 
+// findDownloadedFiles returns the video or picture that yt-dlp saved. It can
+// leave other formats of a video and its thumbnail next to it.
 func findDownloadedFiles(dir string) (Downloaded, error) {
-	entries, err := os.ReadDir(dir)
+	videos, images, err := savedMedia(dir)
 	if err != nil {
 		return Downloaded{}, err
 	}
-	var bestVideo, bestImage string
-	var bestVideoSize, bestImageSize int64
+	if len(videos) > 0 {
+		file := Downloaded{Path: videos[0]}
+		if len(images) > 0 {
+			file.Thumb = images[0]
+		}
+		return file, nil
+	}
+	if len(images) > 0 {
+		return Downloaded{Path: images[0]}, nil
+	}
+	return Downloaded{}, errNoMedia
+}
+
+// onlyDownloadedFile returns the file that gallery-dl saved for an item. If there
+// are several, it returns errSeveralFiles instead of picking one, unless they are
+// copies. A video can come with a picture that stands for it.
+func onlyDownloadedFile(dir, mediaType string) (Downloaded, error) {
+	videos, images, err := savedMedia(dir)
+	if err != nil {
+		return Downloaded{}, err
+	}
+	own, other := videos, images
+	if mediaType == store.MediaImage {
+		own, other = images, videos
+	}
+	if len(own) == 0 {
+		own, other = other, nil // the listing can be wrong about what it is
+	}
+	if len(own) == 0 {
+		return Downloaded{}, errNoMedia
+	}
+	if len(own) > 1 {
+		content, err := media.FileSHA256(own[0])
+		if err != nil {
+			return Downloaded{}, err
+		}
+		for _, file := range own[1:] {
+			if other, err := media.FileSHA256(file); err != nil || other != content {
+				return Downloaded{}, errSeveralFiles
+			}
+		}
+	}
+	file := Downloaded{Path: own[0]}
+	if mediaType != store.MediaImage && len(other) == 1 {
+		file.Thumb = other[0]
+	}
+	return file, nil
+}
+
+// savedMedia returns the videos and pictures that a tool saved in a folder, the
+// largest first.
+func savedMedia(dir string) (videos, images []string, err error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, nil, err
+	}
+	size := map[string]int64{}
 	for _, e := range entries {
 		if e.IsDir() || strings.HasPrefix(e.Name(), ".") {
 			continue
 		}
 		full := filepath.Join(dir, e.Name())
-		ext := strings.ToLower(filepath.Ext(e.Name()))
-		if ext == ".part" || ext == ".ytdl" || ext == ".json" {
-			continue
+		if info, err := e.Info(); err == nil {
+			size[full] = info.Size()
 		}
-		info, stErr := e.Info()
-		var sz int64
-		if stErr == nil {
-			sz = info.Size()
-		}
-		switch {
+		switch ext := filepath.Ext(e.Name()); {
 		case media.IsSupportedVideoExt(ext):
-			if bestVideo == "" || sz > bestVideoSize {
-				bestVideo = full
-				bestVideoSize = sz
-			}
+			videos = append(videos, full)
 		case media.IsSupportedImageExt(ext):
-			if bestImage == "" || sz > bestImageSize {
-				bestImage = full
-				bestImageSize = sz
-			}
+			images = append(images, full)
 		}
 	}
-	if bestVideo != "" {
-		return Downloaded{Path: bestVideo, Thumb: bestImage}, nil
-	}
-	if bestImage != "" {
-		return Downloaded{Path: bestImage}, nil
-	}
-	return Downloaded{}, errNoMedia
+	bySize := func(a, b string) int { return cmp.Compare(size[b], size[a]) }
+	slices.SortStableFunc(videos, bySize)
+	slices.SortStableFunc(images, bySize)
+	return videos, images, nil
 }
 
 func appendCookieArgs(args []string, cfg config.Config, src store.Source, isYTDLP bool) []string {

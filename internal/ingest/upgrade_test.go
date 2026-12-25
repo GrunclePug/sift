@@ -40,7 +40,7 @@ const (
 )
 
 // upgraded opens a copy of the library of a release. gallery-dl downloads
-// "picture <address>" or, with a filter, "file <number> of <address>". The edits
+// "picture <address>" or, for a file of a post, "file <number> of <address>". The edits
 // are SQL to run before the upgrade.
 func upgraded(t *testing.T, release string, edits ...string) *pullRig {
 	t.Helper()
@@ -76,9 +76,10 @@ func upgraded(t *testing.T, release string, edits ...string) *pullRig {
 	}
 	writeTool(t, cfg.YTDLPBin, numberedVideos)
 	writeTool(t, cfg.GalleryDLBin, `for page; do :; done
+file=${page%%\?*} file=${file##*/} file=${file%.*}
 while [ $# -gt 0 ]; do
   case $1 in
-  --filter) n=${2#*== } n=${n%% *} ;;
+  --filter) case $2 in "str("*"== '$file'") ;; *) n=${2#*== } n=${n%% *} ;; esac ;;
   -D) dir=$2 ;;
   esac
   shift
