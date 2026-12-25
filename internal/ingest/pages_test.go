@@ -21,6 +21,7 @@ import (
 // its address. With --no-playlist, only $LEAD is there, if that is set. Any other
 // page is a single video, which has no number. A video with the address of a file
 // is named after that. VISIT in the listing is something else every time.
+// $LISTING.later replaces the listing after the first time.
 const videosByID = `for page; do :; done
 filters=\|
 while [ $# -gt 0 ]; do
@@ -33,7 +34,11 @@ while [ $# -gt 0 ]; do
   esac
   shift
 done
-[ -n "$flat" ] && exec sed "s/VISIT/$$/g"';s/^\[3, "[^"]*", \(.*\)\]$/\1/' "$LISTING"
+if [ -n "$flat" ]; then
+  sed "s/VISIT/$$/g"';s/^\[3, "[^"]*", \(.*\)\]$/\1/' "$LISTING"
+  [ ! -e "$LISTING.later" ] || mv "$LISTING.later" "$LISTING"
+  exit
+fi
 found() {
   if [ -n "$dir" ]; then printf "video $1" > "$dir/file.mp4"; else echo '{"url":"https://cdn.a.test/'$1'"}'; fi
 }

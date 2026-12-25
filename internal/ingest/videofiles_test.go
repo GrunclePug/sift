@@ -41,6 +41,17 @@ func (r *pullRig) shows(page string, paths ...string) {
 	r.t.Setenv("LISTING", listing)
 }
 
+// showsLater is what the page has after it was listed once.
+func (r *pullRig) showsLater(page string, paths ...string) {
+	r.t.Helper()
+	first := os.Getenv("LISTING")
+	r.shows(page, paths...)
+	if err := os.Rename(os.Getenv("LISTING"), first+".later"); err != nil {
+		r.t.Fatal(err)
+	}
+	r.t.Setenv("LISTING", first)
+}
+
 func nameOf(path string) string {
 	name, _, _ := strings.Cut(path[strings.LastIndex(path, "/")+1:], ".")
 	return name
@@ -593,6 +604,7 @@ func TestVideoFiles(t *testing.T) {
 		{"time and hash", `{"url":"https://cdn.test/202612241530/0123456789abcdef0123456789abcdef/a.mp4"}`, nil},
 		{"hash and time", `{"url":"https://cdn.test/v/0123456789abcdef0123456789abcdef/6b2f1a07/a.mp4"}`, nil},
 		{"list with a number as its ID", `{"playlist_id":7,"url":"https://cdn.test/a.mp4"}`, []string{"https://cdn.test/a.mp4"}},
+		{"hash and date", `{"url":"https://cdn.test/v/0123456789abcdef0123456789abcdef/20261224/a.mp4"}`, []string{"https://cdn.test/v/0123456789abcdef0123456789abcdef/20261224/a.mp4"}},
 		{"date", `{"url":"https://cdn.test/1500000000/a.mp4"}`, []string{"https://cdn.test/1500000000/a.mp4"}},
 		{"numbers", `{"url":"https://cdn.test/9999999999/` + soon + `0/99999999999999999999.mp4"}`, []string{"https://cdn.test/9999999999/" + soon + "0/99999999999999999999.mp4"}},
 	} {
@@ -603,24 +615,79 @@ func TestVideoFiles(t *testing.T) {
 	}
 }
 
-// The addresses that a second listing doesn't have are different with every visit.
+// A site can make other addresses for every visit, which a second listing shows.
 func TestLastingFiles(t *testing.T) {
-	const stream, large, small = "https://cdn.test/x1/all.m3u8", "https://cdn.test/large/a.mp4", "https://cdn.test/small/a.mp4"
-	a := DiscoveredEntry{Number: 2, Files: []string{stream, large, small}}
+	video := func(name string) DiscoveredEntry {
+		return DiscoveredEntry{Files: []string{"https://cdn.test/" + name + "/large.mp4", "https://cdn.test/" + name + "/small.mp4"}}
+	}
+	small := video("a")
+	slices.Reverse(small.Files)
+	both, all, none := []DiscoveredEntry{video("a"), video("b")}, []bool{true, true}, []bool{false, false}
 	for name, c := range map[string]struct {
 		later []DiscoveredEntry
-		want  []string
+		want  []bool
 	}{
-		"same":           {[]DiscoveredEntry{{Number: 2, Files: a.Files}}, a.Files},
-		"elsewhere":      {[]DiscoveredEntry{{Number: 2, Files: []string{"https://cdn.test/new.mp4"}}, {Number: 3, Files: a.Files}}, a.Files},
-		"other stream":   {[]DiscoveredEntry{{Number: 2, Files: []string{"https://cdn.test/x2/all.m3u8", small, "https://cdn2.test/large/a.mp4?t=1"}}}, []string{large, small}},
-		"all others":     {[]DiscoveredEntry{{Number: 2, Files: []string{"https://cdn.test/x2/all.m3u8"}}}, nil},
-		"no files":       {[]DiscoveredEntry{{Number: 2}}, nil},
-		"broke off":      {[]DiscoveredEntry{{Number: 1, Files: []string{"https://cdn.test/new.mp4"}}}, a.Files},
-		"nothing listed": {nil, a.Files},
+		"same":                    {both, all},
+		"other order":             {[]DiscoveredEntry{video("b"), video("a")}, all},
+		"other server":            {[]DiscoveredEntry{{Files: []string{"https://cdn2.test/a/large.mp4?t=1"}}, video("b")}, all},
+		"new one":                 {[]DiscoveredEntry{video("new"), video("a"), video("b")}, all},
+		"one is missing":          {[]DiscoveredEntry{video("b")}, all},
+		"others":                  {[]DiscoveredEntry{video("a2"), video("b2")}, none},
+		"others, and one missing": {[]DiscoveredEntry{video("a2")}, none},
+		"one is another":          {[]DiscoveredEntry{video("a"), video("b2")}, []bool{true, false}},
+		"one has no file":         {[]DiscoveredEntry{video("a"), {}}, all},
 	} {
-		if got := a.lasting(c.later); !slices.Equal(got, c.want) {
-			t.Errorf("%s: %q, want %q", name, got, c.want)
+		page := []DiscoveredEntry{video("a"), video("b")}
+		if got := lastingFiles(page, c.later); !slices.Equal(got, c.want) || !slices.Equal(page[0].Files, video("a").Files) {
+			t.Errorf("%s: %v, want %v, files %q", name, got, c.want, page[0].Files)
 		}
+	}
+	page := []DiscoveredEntry{video("a")}
+	if got := lastingFiles(page, []DiscoveredEntry{{Files: []string{small.Files[0], "https://cdn.test/a/other.mp4"}}}); !got[0] || !slices.Equal(page[0].Files, small.Files) {
+		t.Errorf("one size: %v, files %q, want %q", got, page[0].Files, small.Files)
+	}
+}
+
+// The second listing of a page can lack videos, or have others.
+func TestSecondListing(t *testing.T) {
+	for tool, page := range pagesOf {
+		for _, release := range []string{"0.11.7", "now"} {
+			t.Run(tool+", "+release, func(t *testing.T) {
+				r, rejected := videosWithoutID(t, tool, release)
+				first := []string{"v/a.mp4", "v/b.mp4", "v/c.mp4"}
+				for _, later := range [][]string{{"v/a.mp4", "v/b.mp4"}, {"v/b.mp4", "v/c.mp4"}, {"v/c.mp4"}, {"v/x.mp4", "v/y.mp4", "v/z.mp4"}, {"v/x.mp4", "v/c.mp4"}} {
+					r.shows(page.page, first...)
+					r.showsLater(page.page, later...)
+					r.adds(page.source)
+				}
+				r.shows(page.page, "v/new.mp4", "v/a.mp4", "v/b.mp4", "v/c.mp4")
+				r.showsLater(page.page, first...)
+				r.adds(page.source, "new")
+				r.shows(page.page, "v/new.mp4", "v/a.mp4", "v/b.mp4", "v/c.mp4")
+				r.gets(r.approve(r.titles(nil)["new"]), "video new")
+				r.gets(r.approve(r.titles(nil)["a"]), "video a")
+				r.restores(rejected, "video c")
+			})
+		}
+
+		// Without one, nothing is saved, as the addresses may not last.
+		t.Run(tool+", none", func(t *testing.T) {
+			r := pagesFrom(t, "0.11.2", "DELETE FROM items; DELETE FROM rejected_sources")
+			for _, want := range []int{0, 2, 0} {
+				r.shows(page.page, "v/a.mp4", "v/b.mp4")
+				if want == 0 {
+					r.showsLater(page.page)
+				}
+				id, err := r.mgr.EnqueuePullSource(t.Context(), page.source)
+				if err != nil {
+					t.Fatal(err)
+				}
+				r.src.ID = page.source
+				job, _ := r.finish(id)
+				if failed := strings.Contains(job.ErrorMessage, "again: "+errNoMedia.Error()); job.Discovered != want || failed != (want == 0) {
+					t.Errorf("%s (%s), want %d queued", job.Message, job.ErrorMessage, want)
+				}
+			}
+		})
 	}
 }

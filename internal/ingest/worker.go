@@ -979,8 +979,8 @@ func (m *Manager) isKnown(ctx context.Context, src store.Source, entry Discovere
 }
 
 // isKnownVideo is the part of isKnown for a video that has no ID, but a file to
-// know it by. An item that only had the position of the video gets its file, so
-// that it is still known when others are added to the page.
+// know it by. An item that only had the position of the video gets its file if
+// that lasts, so that it is still known when others are added to the page.
 func (m *Manager) isKnownVideo(ctx context.Context, src store.Source, entry DiscoveredEntry) (bool, error) {
 	saved, err := m.store.ItemsAt(ctx, CanonicalizeURL(entry.Platform, entry.SourceURL))
 	if err != nil {
@@ -999,8 +999,9 @@ func (m *Manager) isKnownVideo(ctx context.Context, src store.Source, entry Disc
 	if entry.Number == 0 || item.SourceID != src.ID && item.SourceID != 0 {
 		canonical = item.CanonicalURL
 	}
+	_, file := readPageLink(entry.item(), "file")
 	_, byYTDLP := videoIDs(item) // what gallery-dl named has a file of its own
-	if byYTDLP && (!hasFile || canonical != item.CanonicalURL) {
+	if file != "" && byYTDLP && (!hasFile || canonical != item.CanonicalURL) {
 		err = m.store.SetAddress(ctx, item, canonical, entry.RemoteMediaURL)
 	}
 	return true, err
