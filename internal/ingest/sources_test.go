@@ -567,14 +567,15 @@ func TestThumbnailFromRemoteVideo(t *testing.T) {
 		}
 	}
 	const post = "https://x.com/demo/status/1"
+	host := ""
 	files := http.FileServer(http.Dir(dir))
 	site := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("X-Added") != "" {
 			t.Errorf("an address added a header to the request for %s", r.URL)
 		}
-		want := post
+		want := "https://x.com/"
 		if r.URL.Path == "/split.mp4" {
-			want = ""
+			want = host + "/"
 		}
 		if r.Referer() != want || r.UserAgent() != userAgent {
 			t.Errorf("asked with referer %q and user agent %q", r.Referer(), r.UserAgent())
@@ -585,6 +586,7 @@ func TestThumbnailFromRemoteVideo(t *testing.T) {
 		files.ServeHTTP(w, r)
 	}))
 	defer site.Close()
+	host = site.URL
 
 	mgr, _ := reviewSetup(t, "", "")
 	mgr.cfg.FFmpegBin = ffmpeg

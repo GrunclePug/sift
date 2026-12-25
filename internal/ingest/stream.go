@@ -46,7 +46,7 @@ func (m *Manager) ResolveStream(ctx context.Context, itemID int64) (Stream, erro
 	}
 	src := m.itemSource(ctx, item)
 	if isDirectVideoURL(item.RemoteMediaURL, item.SourceURL) {
-		direct := StreamInput{URL: item.RemoteMediaURL, Headers: map[string]string{"Referer": item.SourceURL}}
+		direct := StreamInput{URL: item.RemoteMediaURL, Headers: map[string]string{"Referer": referrer(item.RemoteMediaURL, item, src)}}
 		if m.playable(ctx, direct) {
 			return Stream{Video: direct}, nil
 		}

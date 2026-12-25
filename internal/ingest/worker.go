@@ -875,7 +875,7 @@ func (m *Manager) ingestDiscovered(ctx context.Context, src store.Source, entry 
 
 	default:
 		// Hybrid default for videos/shorts: cache thumbnail only; defer full video download until Approve.
-		if thumbRel, tErr := m.cacheThumb(ctx, src.CreatorSlug, entry); tErr == nil {
+		if thumbRel, tErr := m.cacheThumb(ctx, src, entry); tErr == nil {
 			in.ThumbPath = thumbRel
 			if abs, rErr := media.ResolveContained(m.cfg.MediaDir, thumbRel); rErr == nil {
 				in.PHash, _ = media.ThumbPHash(ctx, m.cfg.FFmpegBin, abs)
@@ -1075,6 +1075,9 @@ func (m *Manager) videoToOpen(ctx context.Context, src store.Source, item store.
 	}
 	page, number, ok := videoPage(item)
 	video = pageVideo{page: page, number: number}
+	if isStreamURL(page) {
+		video.referrer = itemSite(item, src)
+	}
 	address := CanonicalizeURL(item.Platform, item.SourceURL)
 	if !ok || item.Platform != store.PlatformGeneric || CanonicalizeURL(item.Platform, page) != address {
 		return video, ok, nil
@@ -1194,10 +1197,10 @@ func (m *Manager) downloadApprovedMedia(ctx context.Context, src store.Source, i
 	if isImage || isDirectVideoURL(item.RemoteMediaURL, item.SourceURL) {
 		// The file's own address needs no request to the site, which could count
 		// against its limits.
-		if p, err := downloadOwnFile(ctx, item, item.RemoteMediaURL, tmpDir); err == nil {
+		if p, err := downloadOwnFile(ctx, src, item, item.RemoteMediaURL, tmpDir); err == nil {
 			return Downloaded{Path: p}, nil
 		}
-		if p, err := downloadOwnFile(ctx, item, m.freshMediaURL(ctx, src, item), tmpDir); err == nil {
+		if p, err := downloadOwnFile(ctx, src, item, m.freshMediaURL(ctx, src, item), tmpDir); err == nil {
 			return Downloaded{Path: p}, nil
 		}
 	}
@@ -1205,13 +1208,13 @@ func (m *Manager) downloadApprovedMedia(ctx context.Context, src store.Source, i
 }
 
 // downloadOwnFile downloads an item from link, the address of the file itself.
-func downloadOwnFile(ctx context.Context, item store.Item, link, dir string) (string, error) {
+func downloadOwnFile(ctx context.Context, src store.Source, item store.Item, link, dir string) (string, error) {
 	ext, maxBytes := "mp4", int64(maxVideoBytes)
 	if item.MediaType == store.MediaImage {
 		ext, maxBytes = "jpg", maxImageBytes
 	}
 	dst := filepath.Join(dir, media.SafeFilename(item.SourceItemID)+"."+extFromURLOrDefault(link, ext))
-	return dst, DownloadDirect(ctx, link, dst, item.SourceURL, maxBytes)
+	return dst, DownloadDirect(ctx, link, dst, referrer(link, item, src), maxBytes)
 }
 
 // downloadFromPost has yt-dlp or gallery-dl download an item from the address of
@@ -1328,7 +1331,7 @@ func (m *Manager) stageImage(ctx context.Context, src store.Source, entry Discov
 	}
 
 	if entry.RemoteMediaURL != "" {
-		if err := DownloadDirect(ctx, entry.RemoteMediaURL, abs, entry.SourceURL, maxImageBytes); err == nil {
+		if err := DownloadDirect(ctx, entry.RemoteMediaURL, abs, referrer(entry.RemoteMediaURL, entry.item(), src), maxImageBytes); err == nil {
 			return rel, media.Probe(ctx, m.cfg.FFprobeBin, abs), nil
 		}
 	}
@@ -1369,7 +1372,7 @@ func (m *Manager) stageVideo(ctx context.Context, src store.Source, entry Discov
 
 	var file Downloaded
 	if isDirectVideoURL(entry.RemoteMediaURL, entry.SourceURL) {
-		if own, err := downloadOwnFile(ctx, entry.item(), entry.RemoteMediaURL, tmpDir); err == nil {
+		if own, err := downloadOwnFile(ctx, src, entry.item(), entry.RemoteMediaURL, tmpDir); err == nil {
 			file.Path = own
 		}
 	}
@@ -1400,12 +1403,12 @@ const posterTimeout = 30 * time.Second
 
 // cacheThumb saves an entry's thumbnail under thumbs/, or a frame of its video
 // if the site gave none, as with videos on X.
-func (m *Manager) cacheThumb(ctx context.Context, creatorSlug string, entry DiscoveredEntry) (string, error) {
+func (m *Manager) cacheThumb(ctx context.Context, src store.Source, entry DiscoveredEntry) (string, error) {
 	ext := extFromURLOrDefault(entry.ThumbURL, "jpg")
 	if !media.IsSupportedImageExt(ext) {
 		ext = "jpg"
 	}
-	rel := media.ThumbRelPath(creatorSlug, entry.Platform, entry.SourceItemID, ext)
+	rel := media.ThumbRelPath(src.CreatorSlug, entry.Platform, entry.SourceItemID, ext)
 	abs, err := media.ResolveContained(m.cfg.MediaDir, rel)
 	if err != nil {
 		return "", err
@@ -1413,16 +1416,13 @@ func (m *Manager) cacheThumb(ctx context.Context, creatorSlug string, entry Disc
 	video := webAddress(firstNonEmpty(entry.VideoURL, entry.RemoteMediaURL))
 	switch {
 	case entry.ThumbURL != "":
-		err = DownloadDirect(ctx, entry.ThumbURL, abs, entry.SourceURL, maxThumbBytes)
+		err = DownloadDirect(ctx, entry.ThumbURL, abs, referrer(entry.ThumbURL, entry.item(), src), maxThumbBytes)
 	case isDirectVideoURL(video, ""), video != "" && entry.VideoURL != "" && media.IsSupportedVideoExt(entry.Ext):
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, posterTimeout)
 		defer cancel()
-		args := []string{"-protocol_whitelist", "http,https,tls,tcp", "-user_agent", userAgent}
-		if page := webAddress(entry.SourceURL); page != "" {
-			args = append(args, "-referer", page)
-		}
-		err = media.MakeVideoThumb(ctx, m.cfg.FFmpegBin, video, abs, args...)
+		err = media.MakeVideoThumb(ctx, m.cfg.FFmpegBin, video, abs,
+			"-protocol_whitelist", "http,https,tls,tcp", "-user_agent", userAgent, "-referer", referrer(video, entry.item(), src))
 	default:
 		err = errors.New("the site gave no thumbnail")
 	}

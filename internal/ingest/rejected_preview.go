@@ -40,7 +40,7 @@ func (m *Manager) FetchRejectedPreview(ctx context.Context, rejectedID int64) ([
 
 	// 1) In-memory preview cache (populated by earlier slides of the same post/carousel).
 	if cached, ok := m.getCachedPreview(rej.SourceURL, rej.SourceItemID); ok && cached.ThumbURL != "" {
-		if data, ct, err := m.fetchPreviewImageBytes(ctx, cached.ThumbURL, rej.SourceURL); err == nil {
+		if data, ct, err := m.fetchPreviewImageBytes(ctx, cached.ThumbURL, rej); err == nil {
 			return data, ct, nil
 		}
 	}
@@ -48,7 +48,7 @@ func (m *Manager) FetchRejectedPreview(ctx context.Context, rejectedID int64) ([
 	// 2) YouTube permanent public thumbnail (no subprocess or auth needed).
 	if rej.Platform == store.PlatformYouTube && rej.SourceItemID != "" {
 		ytThumb := fmt.Sprintf("https://i.ytimg.com/vi/%s/hqdefault.jpg", url.PathEscape(rej.SourceItemID))
-		if data, ct, err := m.fetchPreviewImageBytes(ctx, ytThumb, rej.SourceURL); err == nil {
+		if data, ct, err := m.fetchPreviewImageBytes(ctx, ytThumb, rej); err == nil {
 			m.putCachedPreview(rej.SourceURL, rej.SourceItemID, cachedPreview{ThumbURL: ytThumb})
 			return data, ct, nil
 		}
@@ -56,7 +56,7 @@ func (m *Manager) FetchRejectedPreview(ctx context.Context, rejectedID int64) ([
 
 	// 3) Stored image CDN URL fast path (works immediately for Twitter/X and unexpired Instagram images).
 	if rej.MediaType == store.MediaImage && rej.RemoteMediaURL != "" && !strings.HasPrefix(rej.RemoteMediaURL, "ytdl:") {
-		if data, ct, err := m.fetchPreviewImageBytes(ctx, rej.RemoteMediaURL, rej.SourceURL); err == nil {
+		if data, ct, err := m.fetchPreviewImageBytes(ctx, rej.RemoteMediaURL, rej); err == nil {
 			m.putCachedPreview(rej.SourceURL, rej.SourceItemID, cachedPreview{
 				ThumbURL:       rej.RemoteMediaURL,
 				RemoteMediaURL: rej.RemoteMediaURL,
@@ -70,7 +70,7 @@ func (m *Manager) FetchRejectedPreview(ctx context.Context, rejectedID int64) ([
 		return nil, "", err
 	}
 	if cached, ok := m.getCachedPreview(rej.SourceURL, rej.SourceItemID); ok && cached.ThumbURL != "" {
-		return m.fetchPreviewImageBytes(ctx, cached.ThumbURL, rej.SourceURL)
+		return m.fetchPreviewImageBytes(ctx, cached.ThumbURL, rej)
 	}
 	return nil, "", errors.New("no preview image available for rejected source")
 }
@@ -204,9 +204,7 @@ func (m *Manager) resolvePostPreviews(ctx context.Context, rej store.RejectedSou
 	// The extractor or sift may have changed how it forms IDs. Of several files,
 	// or stories, there is no telling which one it was. A video that was found with
 	// an ID of its site still has that, unless it is what a link leads to.
-	rejected := store.Item{
-		Platform: rej.Platform, SourceID: rej.SourceID, SourceItemID: rej.SourceItemID, SourceURL: rej.SourceURL, CanonicalURL: rej.CanonicalURL, RemoteMediaURL: rej.RemoteMediaURL,
-	}
+	rejected := rejectedItem(rej)
 	if matchedExact || len(entries) != 1 || fileInPost(entries[0].item()) != fileInPost(rejected) || isStory(rejected) {
 		return nil
 	}
@@ -237,7 +235,15 @@ func (m *Manager) resolvePostPreviews(ctx context.Context, rej store.RejectedSou
 	return nil
 }
 
-func (m *Manager) fetchPreviewImageBytes(ctx context.Context, rawURL, referer string) ([]byte, string, error) {
+// rejectedItem returns what is left of an item to tell where its file is.
+func rejectedItem(rej store.RejectedSource) store.Item {
+	return store.Item{
+		Platform: rej.Platform, SourceID: rej.SourceID, SourceItemID: rej.SourceItemID, SourceURL: rej.SourceURL, CanonicalURL: rej.CanonicalURL,
+		MediaType: rej.MediaType, RemoteMediaURL: rej.RemoteMediaURL,
+	}
+}
+
+func (m *Manager) fetchPreviewImageBytes(ctx context.Context, rawURL string, rej store.RejectedSource) ([]byte, string, error) {
 	u, err := url.Parse(strings.TrimSpace(rawURL))
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") {
 		return nil, "", fmt.Errorf("unsupported preview URL %q", rawURL)
@@ -247,7 +253,8 @@ func (m *Manager) fetchPreviewImageBytes(ctx context.Context, rawURL, referer st
 		return nil, "", err
 	}
 	req.Header.Set("User-Agent", "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
-	setReferer(req, referer)
+	item := rejectedItem(rej)
+	req.Header.Set("Referer", referrer(rawURL, item, m.itemSource(ctx, item)))
 
 	resp, err := m.httpClient.Do(req)
 	if err != nil {

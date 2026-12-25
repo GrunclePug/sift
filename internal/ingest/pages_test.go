@@ -312,11 +312,11 @@ func TestVideoToOpen(t *testing.T) {
 		{"gallery-dl's number, without an ID", "https://a.test/shows_2", page + "#2", "ytdl:" + page, "", "", pageVideo{page: page, number: 2, alone: true}},
 		{"ID with another number", "art 7_1", page + "#2", "ytdl:" + page, page, "", pageVideo{page: page, number: 2, ids: []string{"art 7_1", "7_1"}}},
 		{"yt-dlp's ID with a number", "shows 7_2", page + "#2", page, page, "", pageVideo{page: page, number: 2, ids: []string{"shows 7_2", "7_2"}}},
-		{"file with gallery-dl's number", "art 7_2", "https://cdn.a.test/c.mp4#2", "ytdl:https://cdn.a.test/c.mp4", page, "", pageVideo{page: "https://cdn.a.test/c.mp4", number: 2, alone: true}},
+		{"file with gallery-dl's number", "art 7_2", "https://cdn.a.test/c.mp4#2", "ytdl:https://cdn.a.test/c.mp4", page, "", pageVideo{page: "https://cdn.a.test/c.mp4", number: 2, alone: true, referrer: "https://a.test/"}},
 		{"number that two files have", "art 7_2#" + fileKey(page), page + "#2", "ytdl:" + page, page, "", pageVideo{page: page, number: 2, ids: []string{"art 7_2#" + fileKey(page), "7_2#" + fileKey(page)}, alone: true}},
-		{"page that is called like a file", page + ".mp4#2", page + ".mp4#2", "ytdl:" + page + ".mp4", page + ".mp4", "", pageVideo{page: page + ".mp4", number: 2}},
+		{"page that is called like a file", page + ".mp4#2", page + ".mp4#2", "ytdl:" + page + ".mp4", page + ".mp4", "", pageVideo{page: page + ".mp4", number: 2, referrer: "https://a.test/"}},
 		{"file without a post", "art 55", "https://cdn.a.test/c.mp4", "https://cdn.a.test/c.mp4", "", "", pageVideo{page: "https://cdn.a.test/c.mp4", number: 1}},
-		{"file", "clips c2", page + "#2", "ytdl:https://cdn.a.test/c2.mp4", page, "", pageVideo{page: "https://cdn.a.test/c2.mp4", number: 1}},
+		{"file", "clips c2", page + "#2", "ytdl:https://cdn.a.test/c2.mp4", page, "", pageVideo{page: "https://cdn.a.test/c2.mp4", number: 1, referrer: "https://a.test/"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			r := newPullRig(t, store.Source{Platform: store.PlatformGeneric, InputURL: "https://a.test/feed"})
@@ -358,6 +358,7 @@ func TestPickVideo(t *testing.T) {
 		want  []string // the filters
 	}{
 		{pageVideo{number: 1}, true, nil},
+		{pageVideo{number: 1, referrer: "https://a.test/"}, true, nil},
 		{pageVideo{number: 2}, false, []string{"playlist_index=2"}},
 		{pageVideo{number: 2, alone: true}, false, []string{"playlist_index=2", "!playlist_index"}},
 		{pageVideo{number: 1, ids: []string{"s1"}}, false, []string{`id="s1"`}},
@@ -369,6 +370,9 @@ func TestPickVideo(t *testing.T) {
 		{pageVideo{number: 2, name: "shows-2"}, false, []string{`playlist_index=2 & id="shows-2"`, `playlist_index=2 & id="shows-2-"`}},
 	} {
 		want := []string{"--playlist-items", strconv.Itoa(c.video.number)}
+		if c.video.referrer != "" {
+			want = append([]string{"--add-headers", "Referer:" + c.video.referrer}, want...)
+		}
 		for _, filter := range c.want {
 			want = append(want, "--match-filters", filter)
 		}

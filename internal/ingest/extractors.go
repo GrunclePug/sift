@@ -1229,6 +1229,8 @@ type pageVideo struct {
 	isPost bool     // whether these can also be what it calls all videos there
 	alone  bool     // whether a video that is the only one there is it, whatever its ID
 	name   string   // what yt-dlp called its file, which others can be called too
+
+	referrer string // what its server may want to be named, if page is only its address
 }
 
 var errVideoGone = errors.New("its page doesn't have this video anymore")
@@ -1265,7 +1267,7 @@ func (v pageVideo) open(ctx context.Context, cfg config.Config, src store.Source
 // pick returns the options that make yt-dlp take the video at its number.
 func (v pageVideo) pick() []string {
 	n := strconv.Itoa(v.number)
-	args := []string{"--playlist-items", n}
+	args := append(referrerArgs(v.referrer), "--playlist-items", n)
 	filter := func(condition string) { args = append(args, "--match-filters", condition) }
 	const only = "!playlist_index" // a video on a page that has no list of them
 	switch {
@@ -1439,21 +1441,6 @@ func (r stallReader) Read(p []byte) (int, error) {
 
 const userAgent = "sift/0.1"
 
-// setReferer names the page that a file is on. For Pixiv, gallery-dl gives none,
-// so page is the address of the file itself. It sends an address of the site
-// instead, for Pixiv Sketch that of the user's page.
-func setReferer(req *http.Request, page string) {
-	switch req.URL.Hostname() {
-	case "i.pximg.net":
-		page = "https://app-api.pixiv.net/"
-	case "img-sketch.pximg.net", "img-sketch.pixiv.net":
-		page = "https://sketch.pixiv.net/"
-	}
-	if page != "" {
-		req.Header.Set("Referer", page)
-	}
-}
-
 var errNotMedia = errors.New("the site sent something else than a picture or video")
 
 // notMedia reports whether an answer is a web page or a message in place of the
@@ -1515,7 +1502,7 @@ func DownloadDirect(ctx context.Context, rawURL, dstPath, referer string, maxByt
 		return err
 	}
 	req.Header.Set("User-Agent", userAgent)
-	setReferer(req, referer)
+	req.Header.Set("Referer", referer)
 
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {

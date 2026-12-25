@@ -337,23 +337,6 @@ func TestOnlyDownloadedFile(t *testing.T) {
 	}
 }
 
-func TestReferer(t *testing.T) {
-	const page = "https://a.test/post"
-	for address, want := range map[string]string{
-		"https://i.pximg.net/img-original/img/2026/123_p1.jpg": "https://app-api.pixiv.net/",
-		"https://img-sketch.pixiv.net/uploads/medium/1.jpg":    "https://sketch.pixiv.net/",
-		"https://cdn.test/i.pximg.net/1.jpg":                   page,
-	} {
-		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, address, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if setReferer(req, page); req.Referer() != want {
-			t.Errorf("%s gets %q, want %q", address, req.Referer(), want)
-		}
-	}
-}
-
 // The post can be there without the item's file.
 func TestFileGoneFromPost(t *testing.T) {
 	mgr, add := reviewSetup(t, "", "") // finds nothing
