@@ -20,7 +20,7 @@ import (
 // it downloads and in the address to play. The ID of the list is the last part of
 // its address. With --no-playlist, only $LEAD is there, if that is set. Any other
 // page is a single video, which has no number. A video with the address of a file
-// is named after that.
+// is named after that. VISIT in the listing is something else every time.
 const videosByID = `for page; do :; done
 filters=\|
 while [ $# -gt 0 ]; do
@@ -33,7 +33,7 @@ while [ $# -gt 0 ]; do
   esac
   shift
 done
-[ -n "$flat" ] && exec sed 's/^\[3, "[^"]*", \(.*\)\]$/\1/' "$LISTING"
+[ -n "$flat" ] && exec sed "s/VISIT/$$/g"';s/^\[3, "[^"]*", \(.*\)\]$/\1/' "$LISTING"
 found() {
   if [ -n "$dir" ]; then printf "video $1" > "$dir/file.mp4"; else echo '{"url":"https://cdn.a.test/'$1'"}'; fi
 }

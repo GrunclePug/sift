@@ -629,10 +629,10 @@ func (m *Manager) runPullSource(ctx context.Context, jobID, sourceID int64, full
 					if !seenPostKeys[postKey] {
 						seenPostKeys[postKey] = true
 						knownPostStreak++
-						if knownPostStreak >= stopLimit {
-							stoppedEarlyTargets++
-							return ErrStopDiscovery
-						}
+					}
+					if knownPostStreak >= stopLimit && !entry.More {
+						stoppedEarlyTargets++
+						return ErrStopDiscovery
 					}
 				}
 			}
@@ -964,11 +964,16 @@ func (m *Manager) isKnown(ctx context.Context, src store.Source, entry Discovere
 			return true, nil
 		}
 	}
-	if entry.VideoID == "" {
+	isLink := entry.Number == 0 && len(entry.Files) == 0 && CanonicalizeURL(entry.Platform, strings.TrimPrefix(entry.RemoteMediaURL, "ytdl:")) == entry.CanonicalURL
+	if entry.VideoID == "" && !isLink {
 		return false, nil
 	}
 	saved, err := m.store.ItemsAt(ctx, entry.CanonicalURL)
 	return slices.ContainsFunc(saved, func(item store.Item) bool {
+		if isLink {
+			_, file := readPageLink(item, "file") // one of the videos that the link leads to
+			return file != ""
+		}
 		return item.CanonicalURL == entry.CanonicalURL && entry.mayBe(item)
 	}), err
 }

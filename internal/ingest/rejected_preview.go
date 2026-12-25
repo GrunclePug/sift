@@ -191,8 +191,10 @@ func (m *Manager) resolvePostPreviews(ctx context.Context, rej store.RejectedSou
 		if e.File == "" {
 			ids = append(ids, e.oldIDs()...)
 		}
+		// The other files and videos there may have had the same ID.
+		ids = slices.DeleteFunc(ids, func(id string) bool { return id == rej.SourceItemID })
 		if isRejected {
-			ids = append(ids, rej.SourceItemID) // which its other files may have had too
+			ids = append(ids, rej.SourceItemID)
 		}
 		for _, id := range ids {
 			m.putCachedPreview(rej.SourceURL, id, cachedPreview{

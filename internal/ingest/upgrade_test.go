@@ -84,7 +84,7 @@ while [ $# -gt 0 ]; do
   esac
   shift
 done
-[ -z "$dir" ] && exec cat "$LISTING"
+[ -z "$dir" ] && exec sed "s/VISIT/$$/g" "$LISTING"
 case $page in
 *.jpg* | *.png) printf "${n:+file $n of }picture $page" > "$dir/file.jpg" ;;
 *) printf "file $n of $page" > "$dir/file.mp4" ;;

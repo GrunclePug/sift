@@ -66,7 +66,7 @@ func (r *pullRig) titles(before map[string]store.Item) map[string]store.Item {
 func (r *pullRig) adds(source int64, want ...string) {
 	r.t.Helper()
 	before := r.titles(nil)
-	id, err := r.mgr.EnqueuePullSourceFull(r.t.Context(), source)
+	id, err := r.mgr.EnqueuePullSource(r.t.Context(), source)
 	if err != nil {
 		r.t.Fatal(err)
 	}
@@ -249,6 +249,30 @@ func TestOnlyVideoWithoutID(t *testing.T) {
 	r.gets(r.approve(r.titles(nil)["a"]), "video moved")
 }
 
+// A pull stops after a number of known posts, but not in the middle of a page. So
+// after an update, all of its videos learn their files from the first pull.
+func TestManyVideosWithoutID(t *testing.T) {
+	for tool, page := range pagesOf {
+		t.Run(tool, func(t *testing.T) {
+			r := pagesFrom(t, "0.11.2", "DELETE FROM items; DELETE FROM rejected_sources; UPDATE sources SET last_pulled_at = '2026-12-01 00:00:00', last_error = ''")
+			var paths []string
+			for i := range 20 {
+				paths = append(paths, fmt.Sprintf("v/v%d.mp4", i+1))
+			}
+			r.shows(page.page, paths...)
+			r.saves("0.11.7", page.source)
+			rejected := r.rejects("v16")
+			r.adds(page.source)
+			r.shows(page.page, paths[1:]...)
+			r.adds(page.source)
+			r.shows(page.page, slices.Concat([]string{"v/new.mp4"}, paths)...)
+			r.adds(page.source, "new")
+			r.restores(rejected, "video v16")
+			r.plays(r.titles(nil)["v20"], "v20")
+		})
+	}
+}
+
 // Where the address of a file says nothing about the video, the position does, as
 // it did for all of these until 0.11.7. The page doesn't change here.
 func TestVideosWithoutFile(t *testing.T) {
@@ -257,6 +281,7 @@ func TestVideosWithoutFile(t *testing.T) {
 	}
 	for name, paths := range map[string]func(visit int) []string{
 		"expire":     func(n int) []string { return []string{"s1/" + expiry(n) + "/a.mp4", "s2/" + expiry(n) + "/b.mp4"} },
+		"other path": func(int) []string { return []string{"VISIT/a.mp4", "VISIT/b.mp4"} },
 		"parameters": func(int) []string { return []string{"get.mp4?id=1&", "get.mp4?id=2&"} },
 	} {
 		for tool, page := range pagesOf {
@@ -290,6 +315,11 @@ func TestVideosWithoutFile(t *testing.T) {
 						t.Fatal(err)
 					}
 					pull(3, 0)
+					if name != "parameters" { // where the stand-in calls both the same
+						r.plays(items[0], "a")
+						r.gets(r.approve(items[0]), "video a")
+						r.restores(r.rejected()["b"].ID, "video b")
+					}
 				})
 			}
 		}
@@ -364,7 +394,6 @@ func TestUpgradeVideosWithoutID(t *testing.T) {
 func TestVideosNumberedByExtractor(t *testing.T) {
 	const page = "https://www.tagesschau.de/clips"
 	r := newPullRig(t, store.Source{Platform: store.PlatformGeneric, InputURL: page})
-	r.mgr.incrementalStopPosts = 100
 	list := func(names ...string) string {
 		var out strings.Builder
 		index := 0
@@ -421,6 +450,18 @@ func TestVideoWithoutIDOfAnotherSource(t *testing.T) {
 		t.Errorf("link again: %+v, %v", res, err)
 	}
 	r.gets(r.approve(r.titles(nil)["link"]), "video a")
+
+	// It isn't queued if the videos of the page were there first.
+	for _, release := range []string{"0.11.7", "now"} {
+		r := pagesFrom(t, "0.11.2", "DELETE FROM items; DELETE FROM rejected_sources")
+		r.shows(showsPage, "v/a.mp4", "v/b.mp4")
+		r.saves(release, 2, "a", "b")
+		r.rejects("a")
+		r.adds(2)
+		if res, err := r.mgr.ingestDiscovered(t.Context(), src, link); err != nil || !res.alreadyTracked {
+			t.Errorf("link to videos of %s: %+v, %v", release, res, err)
+		}
+	}
 }
 
 func TestStagedVideoWithoutID(t *testing.T) {
@@ -448,6 +489,41 @@ func TestStagedVideoWithoutID(t *testing.T) {
 		if want := pageLink(rej.SourceURL, "file", fileKey("https://cdn.a.test/v/"+title+".mp4")); rej.RemoteMediaURL != want {
 			t.Errorf("the copy of %s has the link %s, want %s", title, rej.RemoteMediaURL, want)
 		}
+	}
+}
+
+// The only video of a page can have the ID that another one had there.
+func TestPreviewOfOnlyVideo(t *testing.T) {
+	r := pagesFrom(t, "0.11.2", "DELETE FROM items; DELETE FROM rejected_sources")
+	r.shows(showsPage, "v/a.mp4")
+	r.adds(2, "a")
+	rejected := r.rejects("a")
+	r.shows(showsPage, "v/new.mp4", "v/a.mp4")
+	r.adds(2, "new")
+	r.shows(showsPage, "v/new.mp4")
+	listing, err := os.ReadFile(os.Getenv("LISTING"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(os.Getenv("LISTING"), []byte(strings.Replace(string(listing), `"ext"`, `"thumbnail":"https://cdn.a.test/new.jpg","ext"`, 1)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rej, err := r.st.GetRejectedSource(t.Context(), rejected)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.mgr.resolvePostPreviews(t.Context(), rej); err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := r.mgr.getCachedPreview(rej.SourceURL, rej.SourceItemID); ok {
+		t.Errorf("the preview is of %s", got.ThumbURL)
+	}
+	restored, err := r.mgr.ApproveRejectedSource(t.Context(), rejected, nil, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if item := r.downloaded(restored); !strings.Contains(item.ErrorMessage, errVideoGone.Error()) {
+		t.Errorf("a is %s (%s)", item.Status, item.ErrorMessage)
 	}
 }
 
@@ -514,12 +590,37 @@ func TestVideoFiles(t *testing.T) {
 		{"no path", `{"url":"https://cdn.test/?id=1"}`, nil},
 		{"expires", `{"url":"https://cdn.test/` + soon + `/a.mp4"}`, nil},
 		{"one size expires", `{"url":"https://cdn.test/a.mp4","formats":[{"url":"https://cdn.test/exp=` + soon + `~hmac=5f/a.mp4"}]}`, nil},
+		{"time and hash", `{"url":"https://cdn.test/202612241530/0123456789abcdef0123456789abcdef/a.mp4"}`, nil},
+		{"hash and time", `{"url":"https://cdn.test/v/0123456789abcdef0123456789abcdef/6b2f1a07/a.mp4"}`, nil},
+		{"list with a number as its ID", `{"playlist_id":7,"url":"https://cdn.test/a.mp4"}`, []string{"https://cdn.test/a.mp4"}},
 		{"date", `{"url":"https://cdn.test/1500000000/a.mp4"}`, []string{"https://cdn.test/1500000000/a.mp4"}},
 		{"numbers", `{"url":"https://cdn.test/9999999999/` + soon + `0/99999999999999999999.mp4"}`, []string{"https://cdn.test/9999999999/" + soon + "0/99999999999999999999.mp4"}},
 	} {
 		entry, ok := parseYTDLPLine([]byte(strings.Replace(c.line, "{", `{"id":"p","extractor_key":"Generic",`, 1)), store.PlatformGeneric, PullTarget{})
 		if !ok || !slices.Equal(entry.Files, c.want) {
 			t.Errorf("%s: %q, want %q", c.name, entry.Files, c.want)
+		}
+	}
+}
+
+// The addresses that a second listing doesn't have are different with every visit.
+func TestLastingFiles(t *testing.T) {
+	const stream, large, small = "https://cdn.test/x1/all.m3u8", "https://cdn.test/large/a.mp4", "https://cdn.test/small/a.mp4"
+	a := DiscoveredEntry{Number: 2, Files: []string{stream, large, small}}
+	for name, c := range map[string]struct {
+		later []DiscoveredEntry
+		want  []string
+	}{
+		"same":           {[]DiscoveredEntry{{Number: 2, Files: a.Files}}, a.Files},
+		"elsewhere":      {[]DiscoveredEntry{{Number: 2, Files: []string{"https://cdn.test/new.mp4"}}, {Number: 3, Files: a.Files}}, a.Files},
+		"other stream":   {[]DiscoveredEntry{{Number: 2, Files: []string{"https://cdn.test/x2/all.m3u8", small, "https://cdn2.test/large/a.mp4?t=1"}}}, []string{large, small}},
+		"all others":     {[]DiscoveredEntry{{Number: 2, Files: []string{"https://cdn.test/x2/all.m3u8"}}}, nil},
+		"no files":       {[]DiscoveredEntry{{Number: 2}}, nil},
+		"broke off":      {[]DiscoveredEntry{{Number: 1, Files: []string{"https://cdn.test/new.mp4"}}}, a.Files},
+		"nothing listed": {nil, a.Files},
+	} {
+		if got := a.lasting(c.later); !slices.Equal(got, c.want) {
+			t.Errorf("%s: %q, want %q", name, got, c.want)
 		}
 	}
 }
