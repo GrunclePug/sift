@@ -47,7 +47,7 @@ func CheckTools(cfg config.Config) []ToolCheck {
 	}{
 		{"yt-dlp", cfg.YTDLPBin, "YouTube videos/Shorts and video downloads"},
 		{"gallery-dl", cfg.GalleryDLBin, "Twitter/X and Instagram photos/videos"},
-		{"ffmpeg", cfg.FFmpegBin, "Video merging and thumbnail generation"},
+		{"ffmpeg", cfg.FFmpegBin, "Video merging, animations and thumbnails"},
 		{"ffprobe", cfg.FFprobeBin, "Video dimensions and duration probing"},
 	}
 	out := make([]ToolCheck, 0, len(specs))
@@ -102,7 +102,7 @@ type DiscoveredEntry struct {
 func (e DiscoveredEntry) item() store.Item {
 	return store.Item{
 		Platform: e.Platform, SourceItemID: e.SourceItemID, SourceURL: e.SourceURL, CanonicalURL: e.CanonicalURL,
-		MediaType: e.MediaType, RemoteMediaURL: e.RemoteMediaURL,
+		MediaType: e.MediaType, RemoteMediaURL: e.RemoteMediaURL, DurationSeconds: e.DurationSeconds,
 	}
 }
 
@@ -1188,6 +1188,15 @@ func decodeGalleryDLEvent(raw json.RawMessage, platform, fallbackURL, mediaTypeH
 			ext = strings.ToLower(strings.TrimPrefix(path.Ext(u.Path), "."))
 		}
 	}
+	duration := floatField(meta, "duration")
+	animated := false
+	if ext == "zip" && cleanAssetURL == assetURL { // and not a page with a video
+		duration = animationLength(meta)
+		animated = duration > 0 && isUgoira(assetURL)
+		if !animated {
+			return DiscoveredEntry{}, false
+		}
+	}
 	if isAudioOnlyExt(ext) {
 		return DiscoveredEntry{}, false
 	}
@@ -1195,7 +1204,7 @@ func decodeGalleryDLEvent(raw json.RawMessage, platform, fallbackURL, mediaTypeH
 	oldFile := findPost(meta, cleanAssetURL)
 	rawType := strings.ToLower(stringField(meta, "type"))
 	mediaType := store.MediaImage
-	if media.IsSupportedVideoExt(ext) || rawType == "video" || rawType == "animated_gif" || strings.HasPrefix(assetURL, "ytdl:") {
+	if media.IsSupportedVideoExt(ext) || animated || rawType == "video" || rawType == "animated_gif" || strings.HasPrefix(assetURL, "ytdl:") {
 		mediaType = store.MediaVideo
 		if mediaTypeHint == store.MediaShort ||
 			(platform == store.PlatformInstagram && strings.Contains(strings.ToLower(stringField(meta, "post_url", "subcategory")), "reel")) {
@@ -1299,7 +1308,7 @@ func decodeGalleryDLEvent(raw json.RawMessage, platform, fallbackURL, mediaTypeH
 		Ext:             ext,
 		Width:           intField(meta, "width"),
 		Height:          intField(meta, "height"),
-		DurationSeconds: floatField(meta, "duration"),
+		DurationSeconds: duration,
 		Pinned:          boolField(meta, "pinned"),
 		Extractor:       key,
 		OldFile:         oldFile,
@@ -1708,15 +1717,38 @@ func DownloadMediaGalleryDL(ctx context.Context, cfg config.Config, src store.So
 		"-o", "url-metadata=" + addressField, "-o", "metadata-url=" + addressField, // the name since 1.26.3
 		"-o", "skip=enumerate", // so that another file with the same name isn't left out
 	}
+	var env []string // sift's own
+	if isAnimation(item) {
+		if _, err := exec.LookPath(cfg.FFmpegBin); err != nil {
+			return Downloaded{}, fmt.Errorf("an animation needs ffmpeg to become a video, but %q was not found on PATH: %w", cfg.FFmpegBin, err)
+		}
+		convert, err := animationArgs(cfg, item)
+		if err != nil {
+			return Downloaded{}, err
+		}
+		args = append(args, convert...)
+		// gallery-dl leaves the frames there if it is cancelled. They can't be in
+		// tempDir, as not every disk can keep their times, which are how long to show them.
+		frames, err := os.MkdirTemp("", "sift-")
+		if err != nil {
+			return Downloaded{}, err
+		}
+		defer func() { _ = os.RemoveAll(frames) }()
+		env = append(os.Environ(), "TMPDIR="+frames)
+	}
 	args = appendCookieArgs(args, cfg, src, false)
 	args = append(args, "--", item.SourceURL)
 
 	cmd := exec.CommandContext(ctx, cfg.GalleryDLBin, args...)
+	cmd.Env = env
 	var out bytes.Buffer
 	cmd.Stdout = &out
 	cmd.Stderr = &out
 	if err := cmd.Run(); err != nil {
 		return Downloaded{}, fmt.Errorf("gallery-dl download %s: %w (%s)", item.SourceURL, err, truncateText(out.String(), 400))
+	}
+	if isAnimation(item) {
+		return animationVideo(tempDir, out.String())
 	}
 	return onlyDownloadedFile(tempDir, item.MediaType)
 }
@@ -1746,17 +1778,19 @@ const userAgent = "sift/0.1"
 
 var errNotMedia = errors.New("the site sent something else than a picture or video")
 
-// notMedia reports whether an answer is a web page or a message in place of the
-// file, as some sites send for an expired link instead of an error. contentType
-// can be missing or wrong, so it takes head, the start of the answer, to tell:
-// no picture or video that sift supports is text. ext is that of the file.
+// notMedia reports whether an answer is a ZIP file, or a web page or a message in
+// place of the file, as some sites send for an expired link instead of an error.
+// contentType can be missing or wrong, so it takes head, the start of the answer,
+// to tell: no picture or video that sift supports is text. ext is that of the
+// file.
 func notMedia(head []byte, contentType, ext string) bool {
 	found, root := http.DetectContentType(head), rootElement(head)
+	isMedia := media.IsSupportedImageExt(ext) || media.IsSupportedVideoExt(ext)
 	if len(head) > 0 && !strings.HasPrefix(found, "text/") || root == "svg" {
-		return false
+		return isMedia && found == "application/zip"
 	}
 	// Other files that come with a post can be text, but not empty or a page.
-	return media.IsSupportedImageExt(ext) || media.IsSupportedVideoExt(ext) || len(head) == 0 ||
+	return isMedia || len(head) == 0 ||
 		root == "html" || strings.HasPrefix(found, "text/html") || strings.Contains(strings.ToLower(contentType), "html")
 }
 

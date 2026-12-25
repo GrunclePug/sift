@@ -45,6 +45,9 @@ func (m *Manager) ResolveStream(ctx context.Context, itemID int64) (Stream, erro
 	if item.MediaType == store.MediaImage {
 		return Stream{}, errors.New("item is not a video")
 	}
+	if isAnimation(item) {
+		return Stream{}, errors.New("an animation only plays once it is downloaded")
+	}
 	src := m.itemSource(ctx, item)
 	if isDirectVideoURL(item.RemoteMediaURL, item.SourceURL) {
 		direct := StreamInput{URL: item.RemoteMediaURL, Headers: map[string]string{"Referer": referrer(item.RemoteMediaURL, item, src)}}

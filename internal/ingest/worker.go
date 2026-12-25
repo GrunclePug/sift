@@ -259,7 +259,8 @@ func (m *Manager) EnqueueSingleURL(ctx context.Context, creatorID int64, rawURL 
 }
 
 // ApproveItem approves a queued/failed item.
-// If a staged media file already exists on disk (all images and pre-staged videos),
+// If a staged media file already exists on disk (all images and pre-staged videos,
+// but not a ZIP file),
 // it moves atomically into the approved library immediately.
 // Otherwise (hybrid deferred video), it marks the item downloading and dispatches
 // a background download job.
@@ -291,7 +292,8 @@ func (m *Manager) approveClaimed(ctx context.Context, item store.Item, replaces 
 
 	// Fast path: media is already staged locally. A web page that sift 0.11.2
 	// staged for an expired link doesn't count, so that the item gets its file.
-	if item.StagedPath != "" {
+	// A ZIP file fails below.
+	if item.StagedPath != "" && filepath.Ext(item.StagedPath) != ".zip" {
 		if staged, err := media.ResolveContained(m.cfg.MediaDir, item.StagedPath); err == nil {
 			if _, err := os.Stat(staged); err == nil && !savedNotMedia(staged) {
 				approved, err := m.finalizeLocalFile(ctx, item, staged, "", categoryIDs, replaceCats)
@@ -788,7 +790,8 @@ func (m *Manager) runPullSingleURL(ctx context.Context, task workerTask) {
 // ingestDiscovered applies rejection memory and the hybrid staging model:
 //   - Rejected or already tracked items are skipped before downloading anything.
 //   - Images are staged directly into MEDIA_DIR/staging/ on pull.
-//   - Videos/Shorts cache only a lightweight thumbnail unless src.StageVideos is true.
+//   - Videos/Shorts cache only a lightweight thumbnail unless src.StageVideos is true
+//     or the video has to be made first, as for animations.
 func (m *Manager) ingestDiscovered(ctx context.Context, src store.Source, entry DiscoveredEntry) (ingestResult, error) {
 	// Two pulls can meet the same post, and would use the same file for it.
 	key, saved := entry.Platform+" "+entry.SourceItemID, make(chan struct{})
@@ -862,8 +865,9 @@ func (m *Manager) ingestDiscovered(ctx context.Context, src store.Source, entry 
 		}
 		downloaded = true
 
-	case src.StageVideos:
-		// Per-source override: download full video upfront into staging.
+	case src.StageVideos, isAnimation(entry.item()):
+		// Per-source override: download full video upfront into staging. An animation
+		// always is, as nothing can show it before gallery-dl made a video of it.
 		staged, probeRes, dlErr := m.stageVideo(ctx, src, entry)
 		if dlErr != nil {
 			return ingestResult{}, dlErr
@@ -1258,6 +1262,9 @@ func (m *Manager) freshMediaURL(ctx context.Context, src store.Source, item stor
 }
 
 func (m *Manager) downloadApprovedMedia(ctx context.Context, src store.Source, item store.Item, tmpDir string) (Downloaded, error) {
+	if savedAsZIP(item) {
+		return Downloaded{}, errZIP
+	}
 	isImage := item.MediaType == store.MediaImage
 	if isImage || isDirectVideoURL(item.RemoteMediaURL, item.SourceURL) {
 		// The file's own address needs no request to the site, which could count
@@ -1289,7 +1296,7 @@ func (m *Manager) downloadFromPost(ctx context.Context, src store.Source, item s
 		return Downloaded{}, errLinkExpired
 	}
 	var ytdlpErr error
-	if item.MediaType != store.MediaImage {
+	if item.MediaType != store.MediaImage && !isAnimation(item) {
 		video, ok, err := m.videoToOpen(ctx, src, item)
 		if err != nil {
 			return Downloaded{}, err
@@ -1569,10 +1576,11 @@ func isDirectVideoURL(remoteURL, sourceURL string) bool {
 	return media.IsSupportedVideoExt(path.Ext(linkedPath(remoteURL)))
 }
 
-// isFileURL reports whether an address is that of a picture or video itself.
+// isFileURL reports whether an address is that of a picture, video or animation
+// itself.
 func isFileURL(address string) bool {
 	ext := extFromURLOrDefault(address, "")
-	return media.IsSupportedImageExt(ext) || media.IsSupportedVideoExt(ext)
+	return media.IsSupportedImageExt(ext) || media.IsSupportedVideoExt(ext) || isUgoira(address)
 }
 
 func extFromURLOrDefault(rawURL, fallback string) string {

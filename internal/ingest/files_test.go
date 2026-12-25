@@ -267,6 +267,8 @@ func TestGalleryFilterByAddress(t *testing.T) {
 		{"pixiv 123_1", work, "", work, "'id': 123, 'num': 1, 'sift_address': 'https://i2.test/img/2026/123_p1.jpg?t=2#x'", "True"},
 		{"pixiv 123_1", work, "", work, "'id': 123, 'num': 2, 'sift_address': 'https://i.test/img/2026/123_p2.jpg'", "False"},
 		{"pixiv 123_1", work, "", work, "'id': 123, 'num': 11, 'sift_address': 'https://i.test/img/2026/123_p11.jpg'", "False"},
+		{"pixiv 123", "https://i.test/img/123_ugoira1920x1080.zip", "", "https://i.test/img/123_ugoira1920x1080.zip", "'id': 123, 'num': 0, 'sift_address': 'https://i.test/img/123_ugoira1920x1080.zip'", "True"},
+		{"pixiv 123", "https://i.test/img/123_ugoira1920x1080.zip", "", "https://i.test/img/123_ugoira1920x1080.zip", "'id': 124, 'num': 0, 'sift_address': 'https://i.test/img/124_ugoira1920x1080.zip'", "False"},
 		{"X_1", "https://i.test/i/X.jpeg", "", "https://i.test/i/X.jpeg", "'id': 'X', 'sift_address': 'https://i.test/X.jpg'", "True"}, // Lensdump and Imgur
 		{"X_1", "https://i.test/i/X.jpg", "", "https://i.test/i/X.jpg", "'id': 'X', 'sift_address': 'https://i.test/i/X?format=jpg'", "True"},
 		{"a.b_1", "https://i.test/a.b.jpg", "", "https://i.test/a.b.jpg", "'sift_address': 'https://i.test/a.c.jpg'", "False"},
@@ -518,6 +520,8 @@ func TestDownloadRefusesWebPages(t *testing.T) {
 		{"SVG with a comment", "1.svg", "", `<!-- made by hand --><svg/>`, true},
 		{"SVG with everything", "1.jpg", "text/html", "\ufeff" + `<?xml version="1.0" encoding="iso-8859-1"?>
 <!-- made by hand --><!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "svg11.dtd" [<!ENTITY a "b">]><svg/>`, true},
+		{"ZIP file called a picture", "1.jpg", "image/jpeg", "PK\x03\x04", false},
+		{"document that is a ZIP file inside", "1.docx", "", "PK\x03\x04", true},
 		{"text that comes with a post", "1.txt", "text/plain", "thank you", true},
 	} {
 		t.Run(c.name, func(t *testing.T) {

@@ -294,14 +294,20 @@ func MakeVideoThumb(ctx context.Context, ffmpegBin, videoPath, thumbPath string,
 		args := append([]string{"-y", "-v", "error", "-ss", start}, inputArgs...)
 		return exec.CommandContext(ctx, ffmpegBin, append(args, "-i", videoPath, "-frames:v", "1", "-vf", "scale=480:-2", thumbPath)...)
 	}
-	if out, err := frame("1").CombinedOutput(); err != nil {
-		// Retry at t=0 for clips shorter than 1 second.
-		if out2, err2 := frame("0").CombinedOutput(); err2 != nil {
-			_ = os.Remove(thumbPath)
-			return fmt.Errorf("ffmpeg thumb: %w (%s / %s)", err2, strings.TrimSpace(string(out)), strings.TrimSpace(string(out2)))
+	_ = os.Remove(thumbPath) // or it could pass for the new one
+	var errs []error
+	for _, start := range []string{"1", "0"} { // a clip shorter than 1 second has no frame there
+		out, err := frame(start).CombinedOutput()
+		if err == nil {
+			// ffmpeg also succeeds if it found no frame to write.
+			if _, err = os.Stat(thumbPath); err == nil {
+				return nil
+			}
 		}
+		errs = append(errs, fmt.Errorf("at %s s: %w (%s)", start, err, strings.TrimSpace(string(out))))
 	}
-	return nil
+	_ = os.Remove(thumbPath)
+	return fmt.Errorf("ffmpeg thumb: %w", errors.Join(errs...))
 }
 
 // IsSupportedImageExt reports whether ext is an image format supported by the viewer.

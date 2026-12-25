@@ -82,8 +82,13 @@ func (r *pullRig) start() int64 {
 
 func (r *pullRig) finish(id int64) (store.Job, store.Source) {
 	r.t.Helper()
+	return r.finishWithin(id, 5*time.Second)
+}
+
+func (r *pullRig) finishWithin(id int64, limit time.Duration) (store.Job, store.Source) {
+	r.t.Helper()
 	var done store.Job
-	waitUntil(r.t, 5*time.Second, func() bool {
+	waitUntil(r.t, limit, func() bool {
 		jobs, _ := r.st.ListJobs(r.t.Context(), 10)
 		for _, job := range jobs {
 			if job.ID == id && (job.Status == store.JobCompleted || job.Status == store.JobFailed) {
