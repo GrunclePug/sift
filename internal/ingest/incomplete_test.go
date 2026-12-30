@@ -331,6 +331,118 @@ class SiftTestExtractor(Extractor):
 	}
 }
 
+// sift's module says when gallery-dl failed for want of a login, and only then.
+func TestGalleryDLReportsMissingLogin(t *testing.T) {
+	bin, err := exec.LookPath("gallery-dl")
+	if err != nil {
+		t.Skip("gallery-dl is not installed")
+	}
+	dir := t.TempDir()
+	t.Setenv("HOME", dir)
+	t.Setenv("XDG_CONFIG_HOME", dir)
+	for path, content := range map[string]string{
+		"gallery-dl/config.json": fmt.Sprintf(`{"extractor": {"module-sources": ["%s/sites", null]}}`, dir),
+		"with.txt":               "# Netscape HTTP Cookie File\n.login.test\tTRUE\t/\tTRUE\t4102444800\tsession\tx\n",
+		"without.txt":            "# Netscape HTTP Cookie File\n.login.test\tTRUE\t/\tTRUE\t4102444800\tother\tx\n",
+		"sites/sift_login_site.py": `from gallery_dl import exception
+from gallery_dl.extractor.common import Extractor, Message
+
+
+class SiftLoginExtractor(Extractor):
+    category = "siftlogin"
+    subcategory = "posts"
+    pattern = r"https://login\.test/(\w+)"
+    example = "https://login.test/auth"
+    cookies_domain = ".login.test"
+    cookies_names = ("session",)
+
+    def items(self):
+        how = self.groups[0]
+        if how == "auth":
+            raise exception.AuthRequired("cookies", "timeline")
+        if how == "gone":
+            raise exception.NotFoundError("user")
+        if how == "redirect":
+            raise exception.AbortExtraction("HTTP redirect to login page (https://login.test/)")
+        raise exception.HttpError("timed out")
+        yield Message.Directory, "", {}
+
+
+class SiftGramExtractor(SiftLoginExtractor):
+    category = "instagram"
+    pattern = r"https://gram\.login\.test/(\w+)"
+    example = "https://gram.login.test/auth"
+`,
+	} {
+		path = filepath.Join(dir, path)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, c := range []struct {
+		address string
+		missing bool // without a login, that is what the error is about
+		said    string
+	}{
+		{"https://login.test/auth", true, "AuthRequired"},
+		{"https://login.test/gone", false, "NotFoundError"},
+		{"https://login.test/timeout", false, "timed out"},
+		{"https://gram.login.test/auth", true, "AuthRequired"},
+		{"https://gram.login.test/gone", true, "user could not be found"},
+		{"https://gram.login.test/redirect", true, "redirect to login page"},
+		{"https://gram.login.test/timeout", false, "timed out"},
+	} {
+		for _, cookies := range []string{"with.txt", "without.txt"} {
+			cfg := config.Config{GalleryDLBin: bin, CookiesFile: filepath.Join(dir, cookies)}
+			_, err := DiscoverGalleryDL(t.Context(), cfg, store.Source{Platform: store.PlatformGeneric}, PullTarget{URL: c.address})
+			if err == nil || !strings.Contains(err.Error(), c.said) {
+				t.Errorf("%s %s: error %v, want %q", c.address, cookies, err, c.said)
+				continue
+			}
+			if missing := strings.HasPrefix(err.Error(), NotLoggedIn+" to "); missing != (c.missing && cookies == "without.txt") {
+				t.Errorf("%s %s: %v", c.address, cookies, err)
+			}
+		}
+	}
+}
+
+func TestMissingLoginSaysWhere(t *testing.T) {
+	const said = `echo '[-1, {"error": "NotFoundError", "message": "no such user", "needs_login": true}]'`
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	profile := filepath.Join(home, ".config", "zen", "me")
+	if err := os.MkdirAll(profile, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for name, content := range map[string]string{"../profiles.ini": "[Profile0]\nName=me\nPath=me\nDefault=1\n", "cookies.sqlite": ""} {
+		if err := os.WriteFile(filepath.Join(profile, name), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, c := range []struct {
+		browser, file, want string
+	}{
+		{"zen", "", "not logged in to instagram.com in zen (me): log in there and pull again (gallery-dl: NotFoundError: no such user)"},
+		{"", "/tmp/cookies.txt", "not logged in to instagram.com with the cookies in /tmp/cookies.txt: save new ones there and pull again (gallery-dl: NotFoundError: no such user)"},
+		{"none", "", "not logged in to instagram.com: edit this source to set Cookies from browser, e.g. zen or firefox, or a Cookies file (gallery-dl: NotFoundError: no such user)"},
+	} {
+		r := newPullRig(t, store.Source{
+			Platform: store.PlatformInstagram, InputURL: "https://www.instagram.com/demo", IncludeShorts: true, IncludeImages: true,
+			CookiesFromBrowser: c.browser, CookiesFile: c.file,
+		})
+		if n := len(BuildPullTargets(r.src)); n < 2 {
+			t.Fatalf("%d addresses to pull, want some that fail alike", n)
+		}
+		if job, src := r.pull(said); src.LastError != c.want || job.ErrorMessage != c.want {
+			t.Errorf("source error %q\njob error %q\nwant %q", src.LastError, job.ErrorMessage, c.want)
+		}
+	}
+}
+
 // A link that starts with a dash must not be read as an option.
 func TestLinksAreNotOptions(t *testing.T) {
 	dir := t.TempDir()

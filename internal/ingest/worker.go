@@ -652,7 +652,9 @@ func (m *Manager) runPullSource(ctx context.Context, jobID, sourceID int64, full
 			return
 		}
 		if dErr != nil {
-			errs = append(errs, dErr.Error())
+			if !slices.Contains(errs, dErr.Error()) { // each page of a site says so if the login is missing
+				errs = append(errs, dErr.Error())
+			}
 			m.logger.Warn("discover failed", "source_id", sourceID, "url", target.URL, "err", dErr)
 		}
 	}

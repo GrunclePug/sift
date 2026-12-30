@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/grunclepug/sift/internal/ingest"
 	"github.com/grunclepug/sift/internal/store"
 )
 
@@ -258,32 +259,76 @@ func TestPanelLeadsEverywhere(t *testing.T) {
 	}
 }
 
-func TestPullErrorsInPanel(t *testing.T) {
+func TestPullTroubleInPanel(t *testing.T) {
 	source := func(id int64, creator, err string, on bool) store.Source {
 		return store.Source{ID: id, CreatorName: creator, Platform: store.PlatformTwitter, InputURL: "https://x.com/" + creator, LastError: err, Enabled: on}
 	}
-	broken, other := source(1, "alice", "login required", true), source(2, "bob", "timed out", true)
+	const login = ingest.NotLoggedIn + " to x.com in zen (me)"
+	broken, other := source(1, "alice", "gone", true), source(2, "bob", "timed out", true)
 	fine, off := source(3, "cleo", "", true), source(4, "dan", "gone", false)
+	outside, outside2 := source(5, "eve", login, true), source(6, "fay", login, true)
+	cut, cut2 := source(7, "gus", store.PullInterrupted, true), source(8, "hal", store.PullInterrupted, true)
 	jobs := []store.Job{{Kind: store.JobKindPull, SourceID: 1}}
 	for _, c := range []struct {
-		sources    []store.Source
-		jobs       []store.Job
-		want, page string
+		sources          []store.Source
+		jobs             []store.Job
+		want, tone, page string
 	}{
-		{[]store.Source{fine, off}, nil, "", ""},
-		{[]store.Source{broken, fine}, nil, "The last pull of alice on Twitter / X @alice had errors.", "source/1"},
-		{[]store.Source{broken, fine}, jobs, "", ""},
-		{[]store.Source{broken, other, fine}, nil, "The last pulls of 2 sources had errors.", "creators"},
+		{[]store.Source{fine, off}, nil, "", "", ""},
+		{[]store.Source{broken, fine}, nil, "The last pull of alice on Twitter / X @alice had errors.", "error", "source/1"},
+		{[]store.Source{broken, fine}, jobs, "", "", ""},
+		{[]store.Source{broken, other, fine}, nil, "The last pulls of 2 sources had errors.", "error", "creators"},
+		{[]store.Source{outside}, nil, "The last pull of eve on Twitter / X @eve had errors: not logged in.", "error", "source/5"},
+		{[]store.Source{outside, outside2, cut}, nil, "The last pulls of 2 sources had errors: not logged in.", "error", "creators"},
+		{[]store.Source{outside, broken}, nil, "The last pulls of 2 sources had errors.", "error", "creators"},
+		{[]store.Source{cut, fine}, nil, "The last pull of gus on Twitter / X @gus was interrupted.", "", "source/7"},
+		{[]store.Source{cut, cut2}, nil, "The last pulls of 2 sources were interrupted.", "", "creators"},
+		{[]store.Source{cut, broken}, nil, "The last pull of alice on Twitter / X @alice had errors.", "error", "source/1"},
 	} {
-		var text, page string
-		for _, w := range pullErrors([]store.Creator{{Sources: c.sources}}, c.jobs) {
+		var text, tone, page string
+		for _, w := range troubledPulls([]store.Creator{{Sources: c.sources}}, c.jobs) {
 			if w.Kind == "text" {
-				text = w.Text
+				text, tone = w.Text, w.Tone
 			}
 			page = w.Open
 		}
-		if text != c.want || page != c.page {
-			t.Errorf("pullErrors(%d sources, %d jobs) = %q to %q, want %q to %q", len(c.sources), len(c.jobs), text, page, c.want, c.page)
+		if text != c.want || tone != c.tone || page != c.page {
+			t.Errorf("troubledPulls = %q (%s) to %q, want %q (%s) to %q", text, tone, page, c.want, c.tone, c.page)
+		}
+	}
+}
+
+// The pages of creators and sources say what went wrong with a pull.
+func TestTroubleOnPages(t *testing.T) {
+	t.Parallel()
+	l := newLibrary(t)
+	h := startPlugin(t, l.cfg)
+	for i, c := range []struct{ err, label, tone string }{
+		{"timed out", "pull errors", "error"},
+		{ingest.NotLoggedIn + " to x.com in zen (me): log in there", "not logged in", "error"},
+		{store.PullInterrupted, "pull interrupted", ""},
+	} {
+		var src store.Source
+		l.edit(func(ctx context.Context, st *store.Store) {
+			creator, err := st.CreateCreator(ctx, fmt.Sprint("Person ", i), "", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			src, err = st.CreateSource(ctx, store.Source{CreatorID: creator.ID, Platform: store.PlatformTwitter, InputURL: "https://x.com/person", Enabled: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := st.MarkSourcePulled(ctx, src, c.err); err != nil {
+				t.Fatal(err)
+			}
+		})
+		if text := says(h.press(pageCreators, "", nil)); !strings.Contains(text, "0 to review, "+c.label) {
+			t.Errorf("the creators page doesn't say %q:\n%s", c.label, text)
+		}
+		for page, text := range map[string]string{join(pageCreator, src.CreatorID): c.label, join(pageSource, src.ID): c.err} {
+			if w, ok := find(h.press(page, "", nil), text); !ok || w.Tone != c.tone {
+				t.Errorf("%s with %q: found %v, tone %q, want %q", page, text, ok, w.Tone, c.tone)
+			}
 		}
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -60,7 +61,7 @@ func (p *panel) reviewPage(ctx context.Context) ([]widget, error) {
 		page = append(page, text("To save one link, open its creator."))
 	}
 
-	page = append(page, pullErrors(creators, jobs)...)
+	page = append(page, troubledPulls(creators, jobs)...)
 	if len(jobs) > 0 {
 		page = append(page, text(short(jobs[0].Message, maxJobText)))
 	}
@@ -183,31 +184,37 @@ func linkForm(creatorID int64) []widget {
 	return []widget{link, toggle("stage", "Download videos before review", false), button("Save link", do)}
 }
 
-// pullErrors leads to the sources that had errors in their last pull, unless
-// they are off or being pulled again.
-func pullErrors(creators []store.Creator, jobs []store.Job) []widget {
+// troubledPulls leads to the sources whose last pull went wrong, unless they are
+// off or being pulled again. Those that were only interrupted can wait for the others.
+func troubledPulls(creators []store.Creator, jobs []store.Job) []widget {
 	var failed []store.Source
 	for _, creator := range creators {
 		for _, src := range creator.Sources {
-			if hasError(src) && !pulling(jobs, src.ID) {
+			if pullTrouble(src) != "" && !pulling(jobs, src.ID) {
 				failed = append(failed, src)
 			}
 		}
 	}
-	switch len(failed) {
-	case 0:
+	trouble := worstTrouble(failed)
+	if trouble == "" {
 		return nil
-	case 1:
-		return []widget{
-			problem("The last pull of " + short(failed[0].CreatorName, maxNameText) + " on " + sourceName(failed[0]) + " had errors."),
-			open("Show", join(pageSource, failed[0].ID)),
-		}
-	default:
-		return []widget{
-			problem(fmt.Sprintf("The last pulls of %d sources had errors.", len(failed))),
-			open("Show", pageCreators),
-		}
 	}
+	if trouble != pullInterrupted {
+		failed = slices.DeleteFunc(failed, func(src store.Source) bool { return pullTrouble(src) == pullInterrupted })
+	}
+	which, was, page := fmt.Sprintf("The last pulls of %d sources", len(failed)), "were", pageCreators
+	if len(failed) == 1 {
+		src := failed[0]
+		which, was, page = "The last pull of "+short(src.CreatorName, maxNameText)+" on "+sourceName(src), "was", join(pageSource, src.ID)
+	}
+	line := problem(which + " had errors.")
+	switch trouble {
+	case pullNoLogin:
+		line = problem(which + " had errors: not logged in.")
+	case pullInterrupted:
+		line = text(which + " " + was + " interrupted.")
+	}
+	return []widget{line, open("Show", page)}
 }
 
 func (p *panel) pullAll(ctx context.Context) (outcome, error) {

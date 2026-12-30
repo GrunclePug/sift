@@ -3,6 +3,8 @@ package views
 import (
 	"fmt"
 	"strconv"
+
+	"github.com/grunclepug/sift/internal/store"
 )
 
 templ CreatorsPage(d CreatorsPageData) {
@@ -161,7 +163,9 @@ templ CreatorsPage(d CreatorsPageData) {
 															· cookies: { d.GlobalCookies } (default)
 														}
 													</div>
-													if src.LastError != "" {
+													if src.LastError == store.PullInterrupted {
+														<div class="text-xs font-mono text-mute break-words">{ src.LastError }</div>
+													} else if src.LastError != "" {
 														<div class="text-xs font-mono text-bad break-words">{ src.LastError }</div>
 													}
 												</div>

@@ -1353,12 +1353,13 @@ func (s *Store) listJobs(ctx context.Context, clauses string, args ...any) ([]Jo
 // RecoverInterruptedJobs closes the jobs a previous run left unfinished. A
 // source whose pull was cut short gets an error, so that its next pull is a
 // full one: an incremental pull would take the newest posts, already saved, as
-// a sign that it had caught up, and miss the ones after them.
+// a sign that it had caught up, and miss the ones after them. It replaces the
+// error of an earlier pull, which this one may have got past.
 func (s *Store) RecoverInterruptedJobs(ctx context.Context) error {
 	if _, err := s.write.ExecContext(ctx, `
-		UPDATE sources SET last_error = 'the last pull was interrupted, so the next one checks every post'
-		WHERE last_error = '' AND id IN (SELECT source_id FROM jobs WHERE kind = ? AND status = ?)`,
-		JobKindPull, JobRunning); err != nil {
+		UPDATE sources SET last_error = ?
+		WHERE id IN (SELECT source_id FROM jobs WHERE kind = ? AND status = ?)`,
+		PullInterrupted, JobKindPull, JobRunning); err != nil {
 		return err
 	}
 	_, err := s.write.ExecContext(ctx, `

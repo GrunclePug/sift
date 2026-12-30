@@ -968,12 +968,30 @@ func discoverGalleryDLResolve(ctx context.Context, cfg config.Config, src store.
 	return entries, nil
 }
 
+// NotLoggedIn starts the error of a pull that failed for want of a login.
+const NotLoggedIn = "not logged in"
+
 func formatGalleryDLError(cfg config.Config, src store.Source, targetURL string, gdlErrs []string) error {
 	msg := strings.Join(gdlErrs, "; ")
 	cookies := ResolveCookies(cfg, src)
+	const setCookies = "edit this source to set Cookies from browser, e.g. zen or firefox, or a Cookies file"
+	if said, ok := strings.CutPrefix(msg, NotLoggedIn+": "); ok {
+		site := targetURL
+		if u, err := url.Parse(targetURL); err == nil && u.Host != "" {
+			site = strings.TrimPrefix(u.Host, "www.")
+		}
+		where, advice := " in "+cookies.Display, "log in there and pull again"
+		switch {
+		case !cookies.Active():
+			where, advice = "", setCookies
+		case cookies.File != "":
+			where, advice = " with the cookies in "+cookies.File, "save new ones there and pull again"
+		}
+		return fmt.Errorf("%s to %s%s: %s (gallery-dl: %s)", NotLoggedIn, site, where, advice, said)
+	}
 	lower := strings.ToLower(msg)
 	if !cookies.Active() && (strings.Contains(lower, "authrequired") || strings.Contains(lower, "cookie") || strings.Contains(lower, "login")) {
-		msg += " (edit this source to set Cookies from browser, e.g. zen or firefox, or a Cookies file)"
+		msg += " (" + setCookies + ")"
 	}
 	return fmt.Errorf("gallery-dl %s: %s", targetURL, msg)
 }
@@ -1084,6 +1102,8 @@ func parseGalleryDLTopArray(topArray []json.RawMessage, platform, fallbackURL, m
 	return out, errs, sawQueue, true
 }
 
+// decodeGalleryDLError returns the error in an entry of gallery-dl's, starting
+// with NotLoggedIn if gallerydl/sift_report_errors.py says that a login is missing.
 func decodeGalleryDLError(raw json.RawMessage) (string, bool) {
 	raw = bytes.TrimSpace(raw)
 	if len(raw) == 0 || raw[0] != '[' {
@@ -1098,11 +1118,15 @@ func decodeGalleryDLError(raw json.RawMessage) (string, bool) {
 		return "", false
 	}
 	var payload struct {
-		Error   string `json:"error"`
-		Message string `json:"message"`
+		Error      string `json:"error"`
+		Message    string `json:"message"`
+		NeedsLogin bool   `json:"needs_login"`
 	}
 	if err := json.Unmarshal(tuple[1], &payload); err != nil {
 		return strings.TrimSpace(string(tuple[1])), true
+	}
+	if payload.NeedsLogin {
+		payload.Error = NotLoggedIn + ": " + payload.Error
 	}
 	switch {
 	case payload.Error != "" && payload.Message != "":

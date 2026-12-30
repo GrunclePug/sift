@@ -91,6 +91,9 @@ printf clip > "$(dirname "$out")/clip.mp4"
 		return src
 	}
 	cut, idle := source("@cut"), source("@idle")
+	if err := a.Store.MarkSourcePulled(ctx, cut, "an error of the pull before"); err != nil {
+		t.Fatal(err)
+	}
 	item, _, err := a.Store.InsertPendingItem(ctx, store.UpsertItemInput{
 		CreatorID: creator.ID, SourceID: cut.ID, Platform: store.PlatformYouTube, SourceItemID: "clip",
 		SourceURL: "https://www.youtube.com/watch?v=clip", MediaType: store.MediaVideo,
@@ -117,8 +120,8 @@ printf clip > "$(dirname "$out")/clip.mp4"
 	if got := status(a, item.ID); got != store.StatusApproved {
 		t.Errorf("the interrupted download is %q, want it finished", got)
 	}
-	if src := must[store.Source](t)(a.Store.GetSource(ctx, cut.ID)); src.LastError == "" {
-		t.Error("the interrupted source would be pulled incrementally and miss posts")
+	if src := must[store.Source](t)(a.Store.GetSource(ctx, cut.ID)); src.LastError != store.PullInterrupted {
+		t.Errorf("the interrupted source has error %q", src.LastError)
 	}
 	if src := must[store.Source](t)(a.Store.GetSource(ctx, idle.ID)); src.LastError != "" {
 		t.Errorf("a source that was not being pulled has error %q", src.LastError)

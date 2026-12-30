@@ -71,6 +71,9 @@ type Creator struct {
 	ApprovedCount int
 }
 
+// PullInterrupted is the last error of a source whose pull was cut short.
+const PullInterrupted = "the last pull was interrupted, so the next one checks every post"
+
 // Source represents one platform feed/channel/profile belonging to a Creator.
 type Source struct {
 	ID                 int64

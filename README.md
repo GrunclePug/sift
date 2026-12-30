@@ -72,7 +72,7 @@ Add the **Sift library** source in the viewer. See [Viewer Plugin](#viewer-plugi
 | `FFMPEG_BIN` | | `ffmpeg` | Path or name of the `ffmpeg` executable |
 | `FFPROBE_BIN` | | `ffprobe` | Path or name of the `ffprobe` executable |
 | `COOKIES_FILE` | | | Optional Netscape-format cookies file passed to extractors |
-| `COOKIES_FROM_BROWSER` | `-cookies-from-browser` | `auto` | Browser session for cookies (`auto` detects local Zen/Firefox, or `zen`, `firefox`, `chrome`, `none`). `zen:<profile>` picks a profile by its name or folder. If both `~/.zen` and `~/.config/zen` have it, the one used last counts |
+| `COOKIES_FROM_BROWSER` | `-cookies-from-browser` | `auto` | Browser session for cookies (`auto` detects local Zen/Firefox, or `zen`, `firefox`, `chrome`, `none`). `zen:<profile>` picks a profile by its name or folder. If both `~/.zen` and `~/.config/zen` have it, the one used last counts. After you log in to a site, a pull may not see that for a few minutes, or until you restart the browser |
 | `LOG_LEVEL` | | `info` | Structured stderr log level (`debug`, `info`, `warn`, `error`) |
 | | `-env` | `.env` | Optional `.env` file to load before reading environment variables |
 | | `-version` | | Print version and exit |
@@ -99,7 +99,7 @@ Mixed-Media-Spatial-Renderer starts sift itself and stops it on exit. Pulls and 
   * **Rejected** shows up to 24 rejected items at a time in the scene, to restore them or let pulls find them again. sift gets their pictures from their sites and deletes them when the viewer closes. Items whose picture is gone show their title. Copies you decided against are listed on request.
   * **Go to them**, on both pages, moves the camera to the items. It needs the **sift** layout.
   * **Library** lists the categories, to add, rename or delete them. Select up to 64 items and press **Edit** there or on **Review** to sort them into categories or delete them from the library. Deleting asks for a second click. The items then stand under **Rejected**, or a later pull can get them again if you switch that off.
-  * **Creators** adds, edits and deletes creators and their sources, and pulls one of them. **Save link** gets a single video or post for a creator; with only one creator, the form is on **Review** too. **Categories**, under **Edit**, chooses what new items of a creator start with. Deleting a creator deletes their files too, so it asks for a second click.
+  * **Creators** adds, edits and deletes creators and their sources, and pulls one of them. **Save link** gets a single video or post for a creator; with only one creator, the form is on **Review** too. Next to a source stands what went wrong with its last pull: **pull errors**, **not logged in**, or **pull interrupted** if sift closed before it was done. **Categories**, under **Edit**, chooses what new items of a creator start with. Deleting a creator deletes their files too, so it asks for a second click.
   * **Jobs** lists what sift is doing and did lately, with the errors, and says which of the external tools and cookies it found.
 * **Web UI**: it stays available at `ADDR`, and **Open sift** in the right-click menu opens it. You need it only to choose the color of a category.
 

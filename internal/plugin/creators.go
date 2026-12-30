@@ -37,8 +37,8 @@ func (p *panel) creatorsPage(ctx context.Context, at int) ([]widget, error) {
 	shown, at := part(creators, at, shownCreators)
 	for _, creator := range shown {
 		about := fmt.Sprintf("%d to review", creator.PendingCount)
-		if slices.ContainsFunc(creator.Sources, hasError) {
-			about += ", pull errors"
+		if trouble := worstTrouble(creator.Sources); trouble != "" {
+			about += ", " + trouble
 		}
 		page = append(page, row(open(short(creator.Name, maxNameText), join(pageCreator, creator.ID)), text(about)))
 	}
@@ -69,11 +69,13 @@ func (p *panel) creatorPage(ctx context.Context, id int64, at int) ([]widget, er
 	shown, at := part(creator.Sources, at, shownSources)
 	for _, src := range shown {
 		line := row(open(sourceName(src), join(pageSource, src.ID)))
-		switch {
+		switch trouble := pullTrouble(src); {
 		case !src.Enabled:
 			line.Items = append(line.Items, text("off"))
-		case hasError(src):
-			line.Items = append(line.Items, problem("errors"))
+		case trouble == pullInterrupted:
+			line.Items = append(line.Items, text(trouble))
+		case trouble != "":
+			line.Items = append(line.Items, problem(trouble))
 		}
 		page = append(page, line)
 	}
@@ -253,7 +255,11 @@ func (p *panel) sourcePage(ctx context.Context, id int64) ([]widget, error) {
 	if err == nil {
 		pulls.Items = append(pulls.Items, button("Full rescan", join("rescan-source", id)))
 	}
-	if src.LastError != "" {
+	switch src.LastError {
+	case "":
+	case store.PullInterrupted:
+		page = append(page, text(src.LastError))
+	default:
 		page = append(page, problem(short(src.LastError, maxErrorText)))
 	}
 	return append(page, pulls, divider(),
@@ -345,9 +351,34 @@ func (p *panel) removeSource(ctx context.Context, id int64) (outcome, error) {
 	return outcome{page: join(pageCreator, src.CreatorID), notice: "Removed " + sourceName(src), saved: true}, nil
 }
 
-// hasError reports whether a source sift pulls had errors the last time.
-func hasError(src store.Source) bool {
-	return src.Enabled && src.LastError != ""
+// What can have gone wrong with the last pull of a source, from bad to worse.
+const (
+	pullInterrupted = "pull interrupted"
+	pullNoLogin     = "not logged in"
+	pullErrors      = "pull errors"
+)
+
+// pullTrouble says what went wrong the last time with a source sift pulls.
+func pullTrouble(src store.Source) string {
+	switch {
+	case !src.Enabled || src.LastError == "":
+		return ""
+	case src.LastError == store.PullInterrupted:
+		return pullInterrupted
+	case strings.HasPrefix(src.LastError, ingest.NotLoggedIn):
+		return pullNoLogin
+	default:
+		return pullErrors
+	}
+}
+
+func worstTrouble(sources []store.Source) string {
+	for _, trouble := range []string{pullErrors, pullNoLogin, pullInterrupted} {
+		if slices.ContainsFunc(sources, func(src store.Source) bool { return pullTrouble(src) == trouble }) {
+			return trouble
+		}
+	}
+	return ""
 }
 
 func pulling(jobs []store.Job, sourceID int64) bool {

@@ -2,15 +2,33 @@
 
 With output.jsonl, gallery-dl ends such a listing like a complete one: nothing on
 stdout or stderr, and exit status 0. It keeps the error, though, and without
-output.jsonl it would write it as a [-1, {...}] entry. This writes that entry.
+output.jsonl it would write it as a [-1, {...}] entry. This writes that entry, and
+adds whether the listing failed because sift has no login for the site.
 """
 
-from gallery_dl import config, job
+from gallery_dl import config, exception, job
+
+
+def needs_login(extractor, error):
+    names = getattr(extractor, "cookies_names", None)
+    if not names or extractor.cookies_check(names):
+        return False
+    if isinstance(error, (exception.AuthenticationError, exception.AuthorizationError)):
+        return True
+    if extractor.category != "instagram":
+        return False
+    # Instagram shows its login page instead, or a page without the user.
+    return isinstance(error, exception.NotFoundError) or "login page" in str(error)
 
 
 def run(self, _run=job.DataJob.run):
     status = _run(self)
-    if getattr(self, "exception", None) is not None and self.file:
+    error = getattr(self, "exception", None)
+    if error is not None and self.file:
+        try:
+            self.data[-1][-1]["needs_login"] = needs_login(self.extractor, error)
+        except Exception:  # another gallery-dl may not have all of this
+            pass
         self.out(self.data[-1])
     return status
 
